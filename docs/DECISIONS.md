@@ -15,6 +15,7 @@ cannot see.
 | R-D6 | `resolver = "2"` although edition 2024 defaults to resolver 3 | in force |
 | R-D7 | The engine's dependencies are declared before they are used | in force |
 | R-D8 | Deviations from the plan's literal signatures | in force |
+| R-D9 | WP 1.1 ports `BanglaChars` only; `uBufferTransform` is the DRM unit | in force |
 
 ---
 
@@ -166,3 +167,38 @@ choice.
 unchanged.
 
 **What would change it.** A plan revision that moves the layout types.
+
+---
+
+## R-D9: WP 1.1 ports `BanglaChars` only; `uBufferTransform` is the DRM unit
+
+**Decision.** Work package 1.1 ports `BanglaChars.pas` — 98 code-point
+constants and four predicates — into `avro_core::chars`. The second unit the
+plan names, `uBufferTransform`, is **not** ported.
+
+**Why.** In the Delphi tree, `Units/uBufferTransform.pas` is not a text-buffer
+transform at all: it is the crypto layer of the AvroEnco/DRM subsystem —
+`TransformBuffer` is AES-256-GCM decryption, `SealBuffer` the matching
+encryption, plus HMAC-SHA512 and an obfuscated constant-time compare inside
+`uAvroShieldVM`. Its only callers are `uAvroShield.pas` and
+`uAvroShieldCodec.pas`, and it depends on `uAvroShieldTypes` and
+`uEncoReader`. Porting it would put a subsystem the plan excludes (`D6`:
+AvroEnco/DRM excluded from the Rust build) into a public repository, and would
+drag maintainer-only units along with it.
+
+The *text* buffer behaviour the WP name suggests has no unit of its own: it
+lives in the layout classes the plan already schedules as WP 1.3
+(`clsGenericLayoutModern`) and WP 1.4 (`clsGenericLayoutOld`).
+
+**What it binds.** WP 1.1 is closed by `chars` alone: constants and
+`is_vowel`, `is_pure_consonant`, `is_kar`, `is_modifier_or_joiner`, each with
+unit tests. No behaviour of the engine changes, so no corpus case is added.
+
+**What would change it.** A maintainer decision to port the DRM layer as a
+separate, explicitly scoped package — which is a licensing and security
+decision, not a port. Absent that, any future "buffer transform" work is named
+after the unit it actually ports.
+
+**Evidence.** `BanglaChars.pas` (288 lines, MPL-2.0) and the `uses` clause of
+`uBufferTransform.pas` (`uAvroShieldTypes`, `uEncoReader`); `plan §1.2`, `D6`
+of `HANDOFF_FOR_AI.md`.

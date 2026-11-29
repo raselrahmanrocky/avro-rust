@@ -17,9 +17,13 @@
 //! Phase 0 ships the shape of the state machine only: [`StubEngine::key`]
 //! returns [`Edit::noop`]. `docs/PARITY.md` lists the ten behaviours that turn
 //! it into an engine, each with the corpus cases that will prove it.
+//!
+//! [`chars`] holds the ported Bengali character table (work package 1.1). It is
+//! data and four predicates, and the first thing the engine will consult.
 
 #![forbid(unsafe_code)]
 
+pub mod chars;
 mod edit;
 mod engine;
 mod key;
