@@ -2,7 +2,9 @@
 //! later (plan §7.4).
 
 mod corpus;
+mod oracle;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -12,6 +14,7 @@ USAGE:
     avro-cli --version
     avro-cli corpus validate <path>...
     avro-cli corpus run <path>... [--report-only] [--engine rust] [--compare rust]
+    avro-cli oracle import <keys.tsv> <edits.tsv> --layout <id> --style <modern|old> --out <file>
 
 ARGS:
     <path>            a corpus file, or a directory of *.jsonl files
@@ -20,6 +23,9 @@ OPTIONS:
     --report-only     report mismatches but exit 0 (Phase 0: the engine is a stub)
     --engine rust     the only engine that exists
     --compare delphi  needs the oracle corpus, which does not exist yet
+
+  `oracle import` transcribes a capture from oracle/AvroOracle.exe into corpus
+  lines labelled \"source\": \"delphi\"; see oracle/README.md.
 ";
 
 fn main() -> ExitCode {
@@ -44,6 +50,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Some("corpus") => corpus_command(&args[1..]),
+        Some("oracle") => oracle_command(&args[1..]),
         Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
         None => Err(format!("missing command\n\n{USAGE}")),
     }
@@ -103,6 +110,68 @@ fn corpus_command(args: &[String]) -> Result<ExitCode, String> {
         "run" => run_corpus(&paths, report_only),
         other => Err(format!("unknown corpus verb `{other}`")),
     }
+}
+
+fn oracle_command(args: &[String]) -> Result<ExitCode, String> {
+    let Some((verb, rest)) = args.split_first() else {
+        return Err(format!("missing oracle verb\n\n{USAGE}"));
+    };
+
+    match verb.as_str() {
+        "import" => oracle_import(rest),
+        other => Err(format!("unknown oracle verb `{other}`")),
+    }
+}
+
+fn oracle_import(args: &[String]) -> Result<ExitCode, String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut layout = None;
+    let mut style = None;
+    let mut out = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        index += 1;
+        match arg {
+            "--layout" | "--style" | "--out" => {
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("`{arg}` needs a value"))?;
+                index += 1;
+                match arg {
+                    "--layout" => layout = Some(value.clone()),
+                    "--style" => style = Some(value.clone()),
+                    _ => out = Some(value.clone()),
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => positional.push(other.to_owned()),
+        }
+    }
+
+    let [keys, edits] = positional.as_slice() else {
+        return Err(format!(
+            "`oracle import` needs a keys file and an edits file\n\n{USAGE}"
+        ));
+    };
+    let layout = layout.ok_or_else(|| "`--layout` is required".to_owned())?;
+    let style = style.ok_or_else(|| "`--style` is required".to_owned())?;
+    let out = out.ok_or_else(|| "`--out` is required".to_owned())?;
+
+    let imported = oracle::import(
+        Path::new(keys),
+        Path::new(edits),
+        &layout,
+        &style,
+        Path::new(&out),
+    )?;
+
+    println!("avro-cli oracle import");
+    println!("  cases: {}", imported.cases);
+    println!("  wrote: {}", imported.path.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 fn validate(paths: &[String]) -> Result<ExitCode, String> {

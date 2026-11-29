@@ -11,3 +11,7 @@
 *.user
 Thumbs.db
 desktop.ini
+
+# Delphi oracle build output
+oracle/bin/
+oracle/dcu/
