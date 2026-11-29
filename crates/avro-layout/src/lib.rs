@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod keymap;
+
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Identifier of the layout Avro ships as its default: Avro Phonetic.
@@ -88,7 +91,13 @@ impl TypingStyle {
 }
 
 /// A parsed layout document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `keys` is keyed by the legacy layout key name — `Key_A_Normal`, `Num0`,
+/// `Key_OEM1_ShiftAltGr` — because that is the vocabulary the Delphi layouts,
+/// the corpus and `keymap::key_data_name` all share. The new schema of plan
+/// Appendix B replaces the *file* format, not this vocabulary, while the
+/// corpus is generated from the Delphi engine.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Layout {
     /// The layout identifier.
     pub id: LayoutId,
@@ -96,6 +105,45 @@ pub struct Layout {
     pub name: String,
     /// The typing styles this layout supports.
     pub styles: Vec<TypingStyle>,
+    /// Key name to output string, exactly as the layout file spells them.
+    pub keys: BTreeMap<String, String>,
+}
+
+impl Layout {
+    /// A layout with no keys, named by `id`.
+    #[must_use]
+    pub fn new(id: impl Into<LayoutId>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            styles: vec![TypingStyle::Modern],
+            keys: BTreeMap::new(),
+        }
+    }
+
+    /// Adds one key entry, replacing any entry with the same name.
+    pub fn insert_key(&mut self, name: impl Into<String>, output: impl Into<String>) {
+        self.keys.insert(name.into(), output.into());
+    }
+
+    /// The text this layout produces for a keystroke, if any.
+    ///
+    /// The name is resolved by [`keymap::key_data_name`]; a name the layout
+    /// does not define gives `None`, which the caller treats as "no output"
+    /// rather than as an empty replacement.
+    #[must_use]
+    pub fn character_for(
+        &self,
+        vk_code: u32,
+        logical_shift: bool,
+        true_shift: bool,
+        alt_gr: bool,
+        numpad_bangla: bool,
+    ) -> Option<&str> {
+        let name =
+            keymap::key_data_name(vk_code, logical_shift, true_shift, alt_gr, numpad_bangla)?;
+        self.keys.get(&name).map(String::as_str)
+    }
 }
 
 /// Why a layout could not be loaded.
@@ -156,5 +204,46 @@ mod tests {
     #[test]
     fn loader_reports_the_phase_zero_stub() {
         assert_eq!(load_json(b"{}"), Err(LayoutError::NotPorted));
+    }
+
+    #[test]
+    fn a_key_entry_is_reachable_through_the_keymap() {
+        let mut layout = Layout::new("avro-jatiyo", "National (Jatiya)");
+        layout.insert_key("Key_A_Normal", "ৃ");
+        layout.insert_key("Key_A_Shift", "র");
+        layout.insert_key("Key_OEM1_Shift", "(");
+
+        assert_eq!(
+            layout.character_for(keymap::vk::LETTER_A, false, false, false, false),
+            Some("ৃ"),
+        );
+        assert_eq!(
+            layout.character_for(keymap::vk::LETTER_A, true, true, false, false),
+            Some("র"),
+        );
+        // The OEM key follows true shift, so Caps Lock alone reaches `_Normal`.
+        assert_eq!(
+            layout.character_for(keymap::vk::OEM_1, true, false, false, false),
+            None,
+        );
+        assert_eq!(
+            layout.character_for(keymap::vk::OEM_1, false, true, false, false),
+            Some("("),
+        );
+    }
+
+    #[test]
+    fn a_layout_without_the_key_produces_nothing() {
+        /// The `Q` key, offset from the letter base: the `vk` module names only
+        /// the ranges, not every letter.
+        const LETTER_Q: u32 = keymap::vk::LETTER_A + 16;
+
+        let layout = Layout::new("avro-jatiyo", "empty");
+        assert_eq!(
+            layout.character_for(LETTER_Q, false, false, false, false),
+            None,
+        );
+        // An unnamed key never reaches the map at all.
+        assert_eq!(layout.character_for(0x70, false, false, false, false), None);
     }
 }

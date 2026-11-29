@@ -11,7 +11,7 @@ corpus plumbing. Nothing types Bengali yet, and nothing here is published.
 
 | Path | What |
 | --- | --- |
-| `crates/avro-layout` | Layout model + loader (`LayoutId`, `TypingStyle`, schema v1) |
+| `crates/avro-layout` | Layout model, key-name resolution (`keymap`) and loader |
 | `crates/avro-ansi` | Unicode ↔ ANSI/Bijoy: mapping tables and the stateful reorder |
 | `crates/avro-phonetic` | Phonetic transliteration grammar |
 | `crates/avro-dict` | Trie/FST dictionary, suggestion, autocorrect |
