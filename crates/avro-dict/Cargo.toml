@@ -1,0 +1,10 @@
+[package]
+name = "avro-dict"
+description = "Trie/FST dictionary, suggestion and autocorrect for the Avro engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

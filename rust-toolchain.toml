@@ -1,0 +1,8 @@
+[toolchain]
+# "stable" resolves to each machine's host triple, which is what CI needs.
+# A Windows machine without the MSVC linker can override locally without
+# touching this file:
+#   RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

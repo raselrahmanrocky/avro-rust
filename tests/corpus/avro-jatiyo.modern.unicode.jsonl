@@ -1,0 +1,4 @@
+# source=hand — digits pass-through and punctuation commit, derived from the
+# Appendix C matrix. Not oracle output (tests/corpus/SCHEMA.md).
+{"id":"c000009","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["1","2","3"],"expected":{"edits":[{"erase":0,"text":"১২৩"}],"final":"১২৩"},"source":"hand"}
+{"id":"c000010","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["."],"expected":{"edits":[{"erase":0,"text":"।"}],"final":"।"},"source":"hand"}

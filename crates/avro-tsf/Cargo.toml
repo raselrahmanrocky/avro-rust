@@ -1,0 +1,13 @@
+[package]
+name = "avro-tsf"
+description = "Windows TSF text service shell (Phase 2 stub)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+avro-ffi.workspace = true
+
+[lints]
+workspace = true

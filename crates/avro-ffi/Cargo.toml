@@ -1,0 +1,13 @@
+[package]
+name = "avro-ffi"
+description = "C ABI surface of the Avro engine (plan Appendix A)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+avro-core.workspace = true
+
+[lints]
+workspace = true

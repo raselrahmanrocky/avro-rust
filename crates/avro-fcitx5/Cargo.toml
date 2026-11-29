@@ -1,0 +1,10 @@
+[package]
+name = "avro-fcitx5"
+description = "Linux Fcitx5 addon shell (Phase 4 stub)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

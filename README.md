@@ -1,0 +1,65 @@
+# avro-rust — Avro Keyboard, next-generation engine
+
+The Rust rewrite of Avro Keyboard: one platform-neutral engine
+(`avro-core`) shared by native input shells — Windows TSF, macOS
+InputMethodKit, Linux IBus/Fcitx5.
+
+This repository is **Phase 0**: the workspace, the engine's contracts and the
+corpus plumbing. Nothing types Bengali yet, and nothing here is published.
+
+## What is in this repo
+
+| Path | What |
+| --- | --- |
+| `crates/avro-layout` | Layout model + loader (`LayoutId`, `TypingStyle`, schema v1) |
+| `crates/avro-ansi` | Unicode ↔ ANSI/Bijoy: mapping tables and the stateful reorder |
+| `crates/avro-phonetic` | Phonetic transliteration grammar |
+| `crates/avro-dict` | Trie/FST dictionary, suggestion, autocorrect |
+| `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O |
+| `crates/avro-ffi` | The C ABI surface (plan Appendix A) |
+| `crates/avro-cli` | Corpus validator/runner and, later, the converter |
+| `crates/avro-tsf`, `avro-ui` | Phase 2/3 stubs |
+| `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Phase 4 stubs |
+| `tests/corpus/` | Golden key-script corpus (see `tests/corpus/SCHEMA.md`) |
+| `docs/DECISIONS.md` | The decisions the code cannot imply |
+| `docs/PARITY.md` | The behaviour checklist the engine is judged against |
+
+## What is NOT in this repo
+
+- **Engine behaviour.** Every crate compiles and every public type exists, but
+  `StubEngine::key` returns `Edit::noop()`. The behaviours are listed in
+  `docs/PARITY.md` and land one work package at a time.
+- **The Delphi oracle corpus.** The 10 corpus cases shipped here are
+  hand-derived from the plan (`"source": "hand"`); the parity gate needs the
+  corpus the Delphi harness emits (`"source": "delphi"`). Until then
+  `corpus run` is expected to fail and CI runs it with `--report-only`.
+- **Any shell.** No TSF DLL, no IMK bundle, no IBus engine.
+- **Anything from the private `Avro-Dev` repository** — no `keys/`, no
+  `Secrets/`, no `AvroEncoEngine/`, no maintainer tooling.
+
+## Build and test
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p avro-cli -- corpus validate tests/corpus
+cargo run -p avro-cli -- corpus run tests/corpus --report-only
+```
+
+Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual
+Studio C++ build tools for linking. Without them, either install the build
+tools or use the self-contained GNU toolchain for local runs:
+
+```bash
+RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test --workspace
+```
+
+`rust-toolchain.toml` deliberately stays on `stable` so that CI and other
+platforms resolve their own host toolchain.
+
+## Licence
+
+MPL-2.0 (`LICENSE`). No GPL-3.0 or unlicensed code may be copied into this
+repository; `deny.toml` enforces the dependency side of that rule. Reference
+projects and what each one may be used for are listed in plan §2.2.

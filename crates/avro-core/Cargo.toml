@@ -1,0 +1,18 @@
+[package]
+name = "avro-core"
+description = "The platform-neutral Avro engine: KeyEvent in, Edit out"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Dependency edges of plan §3.2. No OS crate, no async runtime, no I/O crate
+# may ever be added here.
+[dependencies]
+avro-ansi.workspace = true
+avro-dict.workspace = true
+avro-layout.workspace = true
+avro-phonetic.workspace = true
+
+[lints]
+workspace = true

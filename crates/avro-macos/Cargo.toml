@@ -1,0 +1,10 @@
+[package]
+name = "avro-macos"
+description = "macOS InputMethodKit shell and UniFFI surface (Phase 4 stub)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

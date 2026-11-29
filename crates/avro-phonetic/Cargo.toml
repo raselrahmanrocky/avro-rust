@@ -1,0 +1,10 @@
+[package]
+name = "avro-phonetic"
+description = "Phonetic transliteration grammar for the Avro engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,158 @@
+//! `avro-cli` — corpus validator and runner now; converter and layout import
+//! later (plan §7.4).
+
+mod corpus;
+
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+avro-cli — Avro engine tooling
+
+USAGE:
+    avro-cli --version
+    avro-cli corpus validate <path>...
+    avro-cli corpus run <path>... [--report-only] [--engine rust] [--compare rust]
+
+ARGS:
+    <path>            a corpus file, or a directory of *.jsonl files
+
+OPTIONS:
+    --report-only     report mismatches but exit 0 (Phase 0: the engine is a stub)
+    --engine rust     the only engine that exists
+    --compare delphi  needs the oracle corpus, which does not exist yet
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("avro-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("--help" | "-h") => {
+            print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("corpus") => corpus_command(&args[1..]),
+        Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
+        None => Err(format!("missing command\n\n{USAGE}")),
+    }
+}
+
+fn corpus_command(args: &[String]) -> Result<ExitCode, String> {
+    let Some((verb, rest)) = args.split_first() else {
+        return Err(format!("missing corpus verb\n\n{USAGE}"));
+    };
+
+    let mut paths: Vec<String> = Vec::new();
+    let mut report_only = false;
+    let mut compare = None;
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        index += 1;
+        match arg {
+            "--report-only" => report_only = true,
+            "--engine" => {
+                let value = rest
+                    .get(index)
+                    .ok_or_else(|| "`--engine` needs a value".to_owned())?;
+                index += 1;
+                if value != "rust" {
+                    return Err(format!("unknown engine `{value}`: only `rust` exists"));
+                }
+            }
+            "--compare" => {
+                let value = rest
+                    .get(index)
+                    .ok_or_else(|| "`--compare` needs a value".to_owned())?;
+                index += 1;
+                compare = Some(value.clone());
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => paths.push(other.to_owned()),
+        }
+    }
+
+    if paths.is_empty() {
+        return Err(format!("missing corpus path\n\n{USAGE}"));
+    }
+    if let Some(engine) = compare {
+        if engine != "rust" {
+            return Err(format!(
+                "comparing against `{engine}` needs the Delphi oracle corpus, which does not \
+                 exist yet (docs/DECISIONS.md R-D5)"
+            ));
+        }
+    }
+
+    match verb.as_str() {
+        "validate" => validate(&paths),
+        "run" => run_corpus(&paths, report_only),
+        other => Err(format!("unknown corpus verb `{other}`")),
+    }
+}
+
+fn validate(paths: &[String]) -> Result<ExitCode, String> {
+    let corpus = corpus::load_many(paths)?;
+    let counts = corpus.counts();
+
+    println!("avro-cli corpus validate");
+    println!("  files: {}", corpus.files().len());
+    println!(
+        "  cases: {} (hand {}, delphi {}, unlabelled {})",
+        counts.cases, counts.hand, counts.delphi, counts.unlabelled
+    );
+
+    let problems = corpus::validate(&corpus);
+    if problems.is_empty() {
+        println!("  ok");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        for problem in &problems {
+            eprintln!("  invalid: {problem}");
+        }
+        eprintln!("  {} problem(s)", problems.len());
+        Ok(ExitCode::from(2))
+    }
+}
+
+fn run_corpus(paths: &[String], report_only: bool) -> Result<ExitCode, String> {
+    let corpus = corpus::load_many(paths)?;
+    let report = corpus::run(&corpus);
+
+    println!("avro-cli corpus run (engine: rust, Phase 0 stub)");
+    println!(
+        "  cases: {}  matched: {}  mismatched: {}",
+        report.total,
+        report.matched,
+        report.mismatches.len()
+    );
+    for mismatch in report.mismatches.iter().take(5) {
+        println!("    {}: {}", mismatch.id, mismatch.detail);
+    }
+    if report.mismatches.len() > 5 {
+        println!("    ... and {} more", report.mismatches.len() - 5);
+    }
+
+    if report.mismatches.is_empty() {
+        Ok(ExitCode::SUCCESS)
+    } else if report_only {
+        println!("  report-only: a mismatch does not fail this run");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::FAILURE)
+    }
+}

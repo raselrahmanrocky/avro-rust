@@ -1,0 +1,13 @@
+/target
+**/*.rs.bk
+*.pdb
+*.ilk
+*.exp
+
+# Editor and OS scratch
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini
