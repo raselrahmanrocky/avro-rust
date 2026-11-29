@@ -115,6 +115,57 @@ fn consonant_first_typing_still_composes_the_kars() {
 }
 
 #[test]
+fn a_chandrabindu_before_a_hasanta_keeps_the_sign_after_it() {
+    let mut engine = old();
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "J", false); // ক
+    screen.press(&mut engine, "Z", false); // ঁ
+    screen.press(&mut engine, "G", false); // ্
+    assert_eq!(screen.text, "কঁ্");
+
+    screen.press(&mut engine, "X", false); // ো — the sign goes in front of the ঁ
+    assert_eq!(screen.text, "কোঁ");
+    assert_eq!(
+        screen.edits[3].erase, 2,
+        "the hasanta and the ঁ are re-typed"
+    );
+    assert_eq!(screen.edits[3].insert, "োঁ");
+}
+
+#[test]
+fn backspace_erases_a_reph_whole() {
+    let mut engine = old();
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "V", false); // র
+    screen.press(&mut engine, "G", false); // ্
+    screen.press(&mut engine, "J", false); // ক — র্ + ক is a reph tail
+    assert_eq!(screen.text, "র্ক");
+
+    screen.press_vk(&mut engine, VK_BACK, false);
+    assert_eq!(
+        screen.text, "ক",
+        "the reph goes, the letter it sat on stays"
+    );
+    assert_eq!(screen.edits[3].erase, 3);
+    assert_eq!(screen.edits[3].insert, "ক");
+}
+
+#[test]
+fn a_joiner_after_a_reph_is_kept() {
+    let mut engine = old();
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "V", false); // র
+    screen.press(&mut engine, "G", false); // ্
+    assert_eq!(screen.text, "র্");
+
+    screen.press(&mut engine, "OEM3", true); // ZWJ
+    assert_eq!(screen.text, "র্\u{200D}");
+}
+
+#[test]
 fn both_engines_read_the_same_layout_the_same_way() {
     // The two engines differ in *when* text appears, not in which keys carry
     // which characters: a plain consonant word must come out identical.
