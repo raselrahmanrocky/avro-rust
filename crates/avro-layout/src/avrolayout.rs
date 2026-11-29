@@ -284,7 +284,10 @@ mod tests {
         let parsed = parse(DOC).expect("the document is valid");
 
         let bangla = crate::keymap::KeyState {
-            numpad_bangla: true,
+            settings: crate::keymap::Settings {
+                numpad_bangla: true,
+                ..Default::default()
+            },
             ..crate::keymap::KeyState::plain()
         };
         assert_eq!(parsed.layout.character_for(vk::NUMPAD_0, bangla), Some("০"),);

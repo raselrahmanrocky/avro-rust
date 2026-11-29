@@ -253,11 +253,17 @@ mod tests {
             layout.character_for(vk::LETTER_A, KeyState::plain()),
             Some("ৃ"),
         );
-        let shift = KeyState::from_modifiers(false, true, false, false);
+        let shift = KeyState {
+            shift: true,
+            ..KeyState::plain()
+        };
         assert_eq!(layout.character_for(vk::LETTER_A, shift), Some("র"));
 
         // The OEM key follows true shift, so Caps Lock alone reaches `_Normal`.
-        let caps = KeyState::from_modifiers(true, false, false, false);
+        let caps = KeyState {
+            caps_lock: true,
+            ..KeyState::plain()
+        };
         assert_eq!(layout.character_for(vk::OEM_1, caps), None);
         assert_eq!(layout.character_for(vk::OEM_1, shift), Some("("),);
     }

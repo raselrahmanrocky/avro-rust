@@ -236,6 +236,13 @@ example if the quirk turns out to be unreachable because the shell never reports
 Caps Lock to the layout path). That would be a new decision, made with a corpus
 case, not a tidy-up.
 
+**How the two shifts are computed.** `KeyboardFunctions.pas:256` defines
+`IsLogicalShift` as `IsTrueShift xor IsKeyToggledOn(VK_CAPITAL)`, except that
+`IgnoreCapsLock = 'YES'` leaves the physical Shift alone; `IsTrueShift` is just
+`IsKeyDown(VK_SHIFT)` (lines 249–268). That derivation lives once, in
+`KeyState::logical_shift`, and `KeyState` stores the observations (Shift, Caps
+Lock) rather than the derived flags, so no shell has to re-derive them.
+
 **Evidence.** `KeyboardLayoutLoader.pas` lines 80–300 (`GetCharForKey`);
 `crates/avro-layout/src/keymap.rs`, tests
 `digits_follow_logical_shift_because_of_the_prefix_quirk` and

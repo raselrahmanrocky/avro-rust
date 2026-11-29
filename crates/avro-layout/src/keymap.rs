@@ -163,49 +163,72 @@ const NAMED_KEYS: &[(u32, &str)] = &[
     (vk::DIGIT_9, "9"),
 ];
 
-/// The modifier and setting state that decides which layout entry a keystroke
-/// reaches.
+/// Settings that change what a keystroke produces.
 ///
-/// The three shift flags are separate because Avro treats them separately:
-/// Caps Lock flips [`logical_shift`](Self::logical_shift), Shift sets both it
-/// and [`true_shift`](Self::true_shift), and the OEM keys read only the true
-/// one. Collapsing them into a bitflag or a single `shifted` bool loses the
-/// distinction that the Delphi engine makes.
+/// Both are user preferences from the Avro settings file, not key presses, so
+/// they travel with the keystroke instead of living in a global.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Settings {
+    /// `NumPadBangla`: the numpad produces Bengali digits.
+    pub numpad_bangla: bool,
+    /// `IgnoreCapsLock`: treat Caps Lock as if it were off.
+    pub ignore_caps_lock: bool,
+}
+
+/// What a shell observed for one keystroke, plus the settings in force.
+///
+/// Shift and Caps Lock are stored *as observed*, and the two shift flags the
+/// Delphi loader consumes are derived from them by [`true_shift`] and
+/// [`logical_shift`]. That is deliberate: the derivation is not "shift is
+/// shift" — `KeyboardFunctions.pas:256` defines `IsLogicalShift` as
+/// `IsTrueShift xor IsKeyToggledOn(VK_CAPITAL)`, and honours
+/// `IgnoreCapsLock = 'YES'` by dropping the Caps Lock term. Keeping the
+/// observations and deriving the flags leaves one implementation of that rule
+/// instead of one per shell.
+///
+/// [`true_shift`]: Self::true_shift
+/// [`logical_shift`]: Self::logical_shift
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyState {
-    /// Caps Lock XOR Shift — what a letter key is shifted by.
-    pub logical_shift: bool,
-    /// Shift held, ignoring Caps Lock — what an OEM key is shifted by.
-    pub true_shift: bool,
-    /// AltGr held.
+    /// The physical Shift key is down.
+    pub shift: bool,
+    /// Caps Lock is toggled on.
+    pub caps_lock: bool,
+    /// AltGr is down.
     pub alt_gr: bool,
-    /// The `NumPadBangla` setting.
-    pub numpad_bangla: bool,
+    /// The settings in force for this keystroke.
+    pub settings: Settings,
 }
 
 impl KeyState {
-    /// No modifiers, numpad output off: the ordinary state.
+    /// No modifiers, default settings: the ordinary state.
     #[must_use]
     pub const fn plain() -> Self {
         Self {
-            logical_shift: false,
-            true_shift: false,
+            shift: false,
+            caps_lock: false,
             alt_gr: false,
-            numpad_bangla: false,
+            settings: Settings {
+                numpad_bangla: false,
+                ignore_caps_lock: false,
+            },
         }
     }
 
-    /// The state a shell reports for a physical keystroke.
-    ///
-    /// `caps_lock` and `shift` are what the shell observes; the two derived
-    /// flags are computed here so that no shell has to re-derive them.
+    /// Shift held, ignoring Caps Lock — what an OEM key is shifted by.
     #[must_use]
-    pub fn from_modifiers(caps_lock: bool, shift: bool, alt_gr: bool, numpad_bangla: bool) -> Self {
-        Self {
-            logical_shift: caps_lock ^ shift,
-            true_shift: shift,
-            alt_gr,
-            numpad_bangla,
+    pub const fn true_shift(self) -> bool {
+        self.shift
+    }
+
+    /// Caps Lock XOR Shift — what a letter key is shifted by, and what the
+    /// digits follow because of the prefix quirk of R-D10.
+    #[must_use]
+    pub const fn logical_shift(self) -> bool {
+        if self.settings.ignore_caps_lock {
+            self.shift
+        } else {
+            self.shift ^ self.caps_lock
         }
     }
 }
@@ -298,17 +321,19 @@ pub fn suffix_for(vk_code: u32, state: KeyState) -> Option<Suffix> {
     // `if Pos('Num', KC_Key) > 0 then …` after the `Key_` prefix: only the
     // numpad names can contain `Num`, and they are never prefixed.
     if base.starts_with("Num") {
-        let unmodified =
-            state.numpad_bangla && !state.logical_shift && !state.true_shift && !state.alt_gr;
+        let unmodified = state.settings.numpad_bangla
+            && !state.logical_shift()
+            && !state.true_shift()
+            && !state.alt_gr;
         return unmodified.then_some(Suffix::Numpad);
     }
 
     // OEM keys follow true shift; letters — and the digits that fall through
     // because of the prefix quirk — follow logical shift.
     let shifted = if base.starts_with("OEM") {
-        state.true_shift
+        state.true_shift()
     } else {
-        state.logical_shift
+        state.logical_shift()
     };
 
     Some(match (shifted, state.alt_gr) {
@@ -347,6 +372,27 @@ pub fn legacy_name(vk_code: u32, suffix: Suffix) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The state a shell reports: Caps Lock and Shift as observed.
+    fn state(caps_lock: bool, shift: bool, alt_gr: bool) -> KeyState {
+        KeyState {
+            caps_lock,
+            shift,
+            alt_gr,
+            ..KeyState::plain()
+        }
+    }
+
+    /// Adds the `NumPadBangla` setting to a state.
+    fn bangla(state: KeyState) -> KeyState {
+        KeyState {
+            settings: Settings {
+                numpad_bangla: true,
+                ..Settings::default()
+            },
+            ..state
+        }
+    }
+
     #[test]
     fn base_names_match_the_pascal_switch() {
         assert_eq!(base_key_name(vk::LETTER_A), Some("A"));
@@ -379,9 +425,9 @@ mod tests {
     #[test]
     fn letters_follow_logical_shift() {
         let plain = KeyState::plain();
-        let shift = KeyState::from_modifiers(false, true, false, false);
-        let alt_gr = KeyState::from_modifiers(false, false, true, false);
-        let both = KeyState::from_modifiers(false, true, true, false);
+        let shift = state(false, true, false);
+        let alt_gr = state(false, false, true);
+        let both = state(false, true, true);
 
         assert_eq!(suffix_for(vk::LETTER_A, plain), Some(Suffix::Normal));
         assert_eq!(suffix_for(vk::LETTER_A, shift), Some(Suffix::Shift));
@@ -393,12 +439,12 @@ mod tests {
     fn caps_lock_changes_letters_but_not_oem_keys() {
         let letter_k = vk::LETTER_A + 10;
         // Caps on, Shift not held: logical shift true, true shift false.
-        let caps = KeyState::from_modifiers(true, false, false, false);
+        let caps = state(true, false, false);
         assert_eq!(suffix_for(letter_k, caps), Some(Suffix::Shift));
         assert_eq!(suffix_for(vk::OEM_1, caps), Some(Suffix::Normal));
 
         // Shift held, Caps on: logical shift false, true shift true.
-        let both = KeyState::from_modifiers(true, true, false, false);
+        let both = state(true, true, false);
         assert_eq!(suffix_for(vk::OEM_1, both), Some(Suffix::Shift));
     }
 
@@ -409,7 +455,7 @@ mod tests {
         // which reads logical shift (Caps Lock XOR Shift).
         //
         // Caps on, Shift off: logical shift is true, so a digit is shifted.
-        let caps = KeyState::from_modifiers(true, false, false, false);
+        let caps = state(true, false, false);
         assert_eq!(suffix_for(vk::DIGIT_1, caps), Some(Suffix::Shift));
         assert_eq!(
             suffix_for(vk::OEM_1, caps),
@@ -419,34 +465,51 @@ mod tests {
 
         // Caps on *and* Shift held: logical shift is false, true shift is true.
         // This is where a digit and an OEM key part company.
-        let both = KeyState::from_modifiers(true, true, false, false);
+        let both = state(true, true, false);
         assert_eq!(suffix_for(vk::DIGIT_1, both), Some(Suffix::Normal));
         assert_eq!(suffix_for(vk::OEM_1, both), Some(Suffix::Shift));
     }
 
     #[test]
     fn the_numpad_is_all_or_nothing() {
-        let bangla = KeyState {
-            numpad_bangla: true,
-            ..KeyState::plain()
-        };
-        assert_eq!(suffix_for(vk::NUMPAD_0, bangla), Some(Suffix::Numpad));
+        assert_eq!(
+            suffix_for(vk::NUMPAD_0, bangla(KeyState::plain())),
+            Some(Suffix::Numpad),
+        );
         assert_eq!(
             suffix_for(vk::NUMPAD_0, KeyState::plain()),
             None,
             "NumPadBangla off: the numpad produces nothing",
         );
         for modifiers in [
-            KeyState::from_modifiers(true, false, false, true),
-            KeyState::from_modifiers(false, true, false, true),
-            KeyState::from_modifiers(false, false, true, true),
+            state(true, false, false),
+            state(false, true, false),
+            state(false, false, true),
         ] {
             assert_eq!(
-                suffix_for(vk::NUMPAD_0, modifiers),
+                suffix_for(vk::NUMPAD_0, bangla(modifiers)),
                 None,
                 "a modified numpad key produces nothing",
             );
         }
+    }
+
+    #[test]
+    fn ignore_caps_lock_setting_drops_the_caps_term() {
+        // KeyboardFunctions.pas:256: with `IgnoreCapsLock = 'YES'`, logical
+        // shift is the physical Shift key alone.
+        let capped = state(true, false, false);
+        assert!(capped.logical_shift());
+
+        let ignoring = KeyState {
+            settings: Settings {
+                ignore_caps_lock: true,
+                ..Settings::default()
+            },
+            ..capped
+        };
+        assert!(!ignoring.logical_shift());
+        assert_eq!(suffix_for(vk::LETTER_A, ignoring), Some(Suffix::Normal));
     }
 
     #[test]
