@@ -28,6 +28,11 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 - Bengali digits and the full kar set (Appendix C) are engine data, not
   behaviour switches; c000009 pins only that digits pass through the engine
   path.
+- WP 1.3 implemented the modern engine in `crates/avro-core/src/modern.rs`:
+  conjuncts, hasanta rules, kars and chandrabindu order, reph, length mark,
+  word boundaries, backspace units. Those statuses stay `stubbed` because the
+  evidence is still hand-written unit tests (R-D5), not Delphi output —
+  behaviours 2, 6, 7 and 10 additionally need the old-style engine (WP 1.4).
 
 ## Sample-corpus caveat
 

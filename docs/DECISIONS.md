@@ -19,6 +19,8 @@ cannot see.
 | R-D10 | The key-name port keeps the Delphi prefix quirk and the legacy names | in force |
 | R-D11 | `quick-xml` reads the `.avrolayout` files | in force |
 | R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
+| R-D13 | The modern engine ports the Unicode half first; ANSI/Bijoy waits | in force |
+| R-D14 | `DeadKey` is not ported into the modern engine | in force |
 
 ---
 
@@ -301,3 +303,55 @@ latency and allocation budgets reachable. A different suffix set would change
 
 **Evidence.** `crates/avro-layout/src/lib.rs` (`Layout`),
 `crates/avro-layout/src/keymap.rs` (`Suffix`, `parse_legacy_name`).
+
+---
+
+## R-D13: The modern engine ports the Unicode half first
+
+**Decision.** `ModernEngine` (WP 1.3) implements `clsGenericLayoutModern` for
+Unicode output only. With [`OutputMode::Ansi`] it produces `Edit::noop` and
+leaves the buffer alone.
+
+**Why.** The ANSI half of that file is not a formatting choice: every erase
+count and every ledger entry goes through `UnicodeToBijoy2000.Convert`, and one
+Bangla letter is several Bijoy bytes (`ই` = `\xA3z`, `উ` = `v\xFEz`). Porting
+it means porting that converter and its stateful re-shaping, which is its own
+work package (plan §6.7, R-D3). Emitting logical-order Unicode into a legacy
+font would be worse than doing nothing, and emitting half-converted text would
+be worse still.
+
+**What it binds.** An ANSI shell must not be shipped against this engine yet;
+`set_mode(Ansi)` succeeds but the engine stays idle, which a shell can detect
+from the empty edits. The corpus cannot contain ANSI cases until the converter
+lands.
+
+**What would change it.** WP 1.5 porting `avro-ansi`'s converter and the ledger
+branches of `DoBackspace` and `ParseAndSendNow`.
+
+**Evidence.** `crates/avro-core/src/modern.rs`,
+`test ansi_mode_stays_idle_until_the_converter_is_ported`.
+
+---
+
+## R-D14: `DeadKey` is not ported into the modern engine
+
+**Decision.** `clsGenericLayoutModern`'s `DeadKey` field, `DeadKeyChars` table
+and `IsDeadKeyChar` are not ported.
+
+**Why.** They are dead in the source. The only branch that read `DeadKey` was
+the old `if DeadKey then` wrapper around automatic vowel formation, and the
+comment where it was removed says the wrapper is gone: the block now asks
+"is a pure consonant immediately before the cursor *now*" instead. Every
+remaining `DeadKey := True/False` writes a field nothing reads, and both arms of
+`IsDeadKeyChar` return the same string to the caller — the flag differs, the
+text does not. Porting it would add state to every crash report that cannot
+affect an edit.
+
+**What it binds.** If a future layout or corpus case shows a behaviour that
+needs the flag, the evidence has to be a Delphi observation, not this port.
+
+**What would change it.** A source revision where some branch reads `DeadKey`.
+
+**Evidence.** `clsGenericLayoutModern.pas` lines 569–1000 (`MyProcessVKeyDown`,
+where every `DeadKey` assignment lives and none is read), lines 549–566
+(`IsDeadKeyChar`, identical results in both arms).

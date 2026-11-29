@@ -14,9 +14,11 @@
 //! [`Edit`]: `erase` counts **UTF-16 code units**, and the core never asks a
 //! shell to press backspace — it asks it to replace a range.
 //!
-//! Phase 0 ships the shape of the state machine only: [`StubEngine::key`]
-//! returns [`Edit::noop`]. `docs/PARITY.md` lists the ten behaviours that turn
-//! it into an engine, each with the corpus cases that will prove it.
+//! [`StubEngine`] is the Phase 0 shape of the state machine: it returns
+//! [`Edit::noop`]. [`ModernEngine`] is the first real one (work package 1.3): it
+//! runs a fixed layout's buffer rules — conjuncts, kars, reph, hasanta, word
+//! boundaries — and reports one [`Edit`] per key. `docs/PARITY.md` lists the ten
+//! behaviours that remain, each with the corpus cases that will prove it.
 //!
 //! [`chars`] holds the ported Bengali character table (work package 1.1). It is
 //! data and four predicates, and the first thing the engine will consult.
@@ -30,6 +32,7 @@ pub mod dispatch;
 mod edit;
 mod engine;
 mod key;
+mod modern;
 mod state;
 
 pub use avro_layout::{LayoutError, LayoutId, TypingStyle};
@@ -43,6 +46,7 @@ pub use avro_phonetic as phonetic;
 pub use edit::Edit;
 pub use engine::{Engine, StubEngine};
 pub use key::{KeyEvent, Modifiers, Phase};
+pub use modern::{ModernEngine, TypingSettings};
 pub use state::{DeadKey, KarState, State};
 
 /// How committed text is encoded.
