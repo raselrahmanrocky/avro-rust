@@ -21,6 +21,8 @@ cannot see.
 | R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
 | R-D13 | The modern engine ports the Unicode half first; ANSI/Bijoy waits | in force |
 | R-D14 | `DeadKey` is not ported into the modern engine | in force |
+| R-D15 | `Edit` says whether the key is consumed (`swallow`) | in force |
+| R-D16 | Modern and old style both stay first-class | in force |
 
 ---
 
@@ -355,3 +357,59 @@ needs the flag, the evidence has to be a Delphi observation, not this port.
 **Evidence.** `clsGenericLayoutModern.pas` lines 569–1000 (`MyProcessVKeyDown`,
 where every `DeadKey` assignment lives and none is read), lines 549–566
 (`IsDeadKeyChar`, identical results in both arms).
+
+---
+
+## R-D15: `Edit` says whether the key is consumed
+
+**Decision.** `Edit` carries `swallow: bool`. `noop()` means "the host types
+this key"; `swallow()` means "change nothing and consume the key"; `passing()`
+on an edit means "apply this text **and** let the host type the key as well".
+
+**Why.** Old style has two states the previous shape could not express. A
+backspace with only a buffered kar pending changes nothing on screen, but the
+host must not delete a character — that is `swallow()`. And a delimiter with a
+buffered kar behind it needs both the kar text *and* the host's own newline or
+space — that is `passing()`. Without the flag a shell has to guess, and the two
+guesses produce either a swallowed character or a duplicated delimiter.
+
+**What it binds.** Every shell: apply the edit, then pass the key on unless
+`swallow`. The corpus runner does not model key passing, so a `swallow` with an
+empty edit is simply "no document change" there.
+
+**What would change it.** A composition API that can express "commit the
+preedit and pass the key" directly, which is what TSF shells will want anyway.
+
+**Evidence.** `crates/avro-core/src/edit.rs`; `crates/avro-core/src/old.rs`
+(backspace cancelling a kar, delimiter flush);
+`tests/jatiya_old_end_to_end.rs`.
+
+---
+
+## R-D16: Modern and old style both stay first-class
+
+**Decision.** The two typing styles keep two engines — `ModernEngine` and
+`OldEngine` — with separate state machines, both maintained. Which one a shell
+builds is decided by `dispatch::route` (the `clsLayout` rule), never by folding
+one engine into the other.
+
+**Why.** They are different algorithms, not two settings of one: modern appends
+and rewrites the tail, old holds pre-base kars in memory and pops them one press
+at a time. A layout declares which styles it supports (`TypingStyle`), and
+`FullOldStyleTyping` chooses per user. Merging them would put both state
+machines behind one flag on the hot path and make every rule read as "if old
+then… else…", which is exactly the shape the Pascal avoided by having two
+classes.
+
+**What it binds.** Shared machinery goes in `typing` (window, settings, diff,
+`InsertKar`), so the two engines cannot drift on it; anything style-specific
+stays in its own file. A layout that supports both styles needs both engines to
+agree on the character level, which `both_engines_read_the_same_layout_the_same_way`
+pins.
+
+**What would change it.** A third style, which should get a third engine rather
+than a third branch.
+
+**Evidence.** `crates/avro-core/src/{modern,old,typing}.rs`,
+`crates/avro-core/src/dispatch.rs`,
+`crates/avro-core/tests/jatiya_old_end_to_end.rs`.

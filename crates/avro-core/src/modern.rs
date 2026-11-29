@@ -31,161 +31,20 @@
 //! * Loading a layout from disk ([`avro_layout::load_json`] is still unported);
 //!   the engine takes a built [`Layout`].
 
-use avro_layout::keymap::{KeyState, Settings as KeySettings};
 use avro_layout::{Layout, LayoutError, LayoutId};
 
 use crate::chars::{
-    B_AA, B_AAKAR, B_CHANDRA, B_E, B_EKAR, B_HASANTA, B_I, B_II, B_IIKAR, B_IKAR, B_LENGTH_MARK,
-    B_O, B_OI, B_OIKAR, B_OKAR, B_OU, B_OUKAR, B_R, B_RRI, B_RRIKAR, B_U, B_UKAR, B_UU, B_UUKAR,
-    B_Z, ZWJ, ZWNJ, is_kar, is_pure_consonant,
+    B_AAKAR, B_CHANDRA, B_EKAR, B_HASANTA, B_LENGTH_MARK, B_O, B_OKAR, B_OUKAR, B_R, B_Z, ZWJ,
+    ZWNJ, is_kar, is_pure_consonant,
+};
+use crate::typing::{
+    REPH, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, Word, Z_PHALA, diff, hasanta_vowel,
+    independent_vowel, is_caret_moving_key, is_ignorable_modifier_key, single_char,
 };
 use crate::{Edit, Engine, KeyEvent, OutputMode, Phase};
 
-/// The size of the look-back window (`TrackL` in the Pascal).
-///
-/// A window, not a limit on word length: the buffer itself is unbounded, the
-/// ring only remembers the most recent characters for the attachment rules.
-pub const TRACK_LEN: usize = 100;
-
-/// The reph key's value: `র` + hasanta.
-const REPH: &str = "\u{09B0}\u{09CD}";
-/// The `্য` key's value: hasanta + `য` (the ZWJ/ZWNJ question hangs off it).
-const Z_PHALA: &str = "\u{09CD}\u{09AF}";
-
-/// The user settings this engine reads.
-///
-/// The defaults are the ones `uRegistrySettings.pas` writes on a first run
-/// (lines 289–305): every switch on, `OutputIsBijoy = 'No'`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TypingSettings {
-    /// `VowelFormating`: a kar typed with no consonant in front becomes the
-    /// independent vowel.
-    pub vowel_formatting: bool,
-    /// `AutomaticallyFixChandra`: keep the chandrabindu after the kar instead
-    /// of before it.
-    pub fix_chandra: bool,
-    /// `OldStyleReph`: the reph moves in front of the syllable when it can.
-    pub old_style_reph: bool,
-    /// `NumPadBangla`: the numpad produces Bengali digits.
-    pub numpad_bangla: bool,
-    /// `IgnoreCapsLock`: Caps Lock does not shift the layout.
-    pub ignore_caps_lock: bool,
-}
-
-impl Default for TypingSettings {
-    fn default() -> Self {
-        Self {
-            vowel_formatting: true,
-            fix_chandra: true,
-            old_style_reph: true,
-            numpad_bangla: true,
-            ignore_caps_lock: false,
-        }
-    }
-}
-
-impl TypingSettings {
-    /// The layout-side key state for one physical keystroke.
-    #[must_use]
-    pub fn key_state(self, event: &KeyEvent) -> KeyState {
-        KeyState {
-            shift: event.modifiers.shift,
-            caps_lock: event.modifiers.caps_lock,
-            // Windows reports AltGr as Control+Alt; the shell sets both.
-            alt_gr: event.modifiers.alt && event.modifiers.ctrl,
-            settings: KeySettings {
-                numpad_bangla: self.numpad_bangla,
-                ignore_caps_lock: self.ignore_caps_lock,
-            },
-        }
-    }
-}
-
-/// The text the engine is building: what is on screen plus the window.
-#[derive(Debug, Clone)]
-struct Word {
-    /// What the engine has put on screen for the word being typed.
-    shown: String,
-    /// The most recent characters, newest first, padded with `' '`.
-    last: [char; TRACK_LEN],
-}
-
-impl Default for Word {
-    fn default() -> Self {
-        Self {
-            shown: String::new(),
-            last: [' '; TRACK_LEN],
-        }
-    }
-}
-
-impl Word {
-    fn len(&self) -> usize {
-        self.shown.chars().count()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.shown.is_empty()
-    }
-
-    /// The newest character, or `' '` at the start of a word — the padding the
-    /// Pascal array always has.
-    fn last_char(&self) -> char {
-        self.last[0]
-    }
-
-    /// The `n`-th most recent character, 1-based; `' '` past the window.
-    fn nth(&self, n: usize) -> char {
-        if n == 0 || n > TRACK_LEN {
-            ' '
-        } else {
-            self.last[n - 1]
-        }
-    }
-
-    /// Pushes text into the window, newest last (`SetLastChar`).
-    fn push(&mut self, text: &str) {
-        for ch in text.chars() {
-            self.last.rotate_right(1);
-            self.last[0] = ch;
-        }
-    }
-
-    /// Drops `n` characters from the tail: the buffer and the window
-    /// (`InternalBackspace` + `DeleteLastCharSteps_Ex`).
-    fn backspace(&mut self, n: usize) {
-        if n == 0 {
-            return;
-        }
-        let keep = self.len().saturating_sub(n);
-        let cut = self
-            .shown
-            .char_indices()
-            .nth(keep)
-            .map_or(self.shown.len(), |(at, _)| at);
-        self.shown.truncate(cut);
-
-        for _ in 0..n.min(TRACK_LEN) {
-            self.last.rotate_left(1);
-            self.last[TRACK_LEN - 1] = ' ';
-        }
-    }
-
-    fn reset(&mut self) {
-        self.shown.clear();
-        self.last = [' '; TRACK_LEN];
-    }
-
-    /// The characters in front of position `i`, oldest first — the `for J := I
-    /// downto 1` loop of `InsertReph`.
-    fn tail_from(&self, i: usize) -> String {
-        let mut out = String::new();
-        for j in (1..=i).rev() {
-            out.push(self.nth(j));
-        }
-        out
-    }
-}
+/// The size of the look-back window; see [`crate::typing`].
+pub use crate::typing::TRACK_LEN;
 
 /// The buffer and the settings: everything that changes while typing.
 ///
@@ -215,37 +74,7 @@ impl Core {
     /// stays *after* the kar (`কঁ` + `ো` → `কোঁ`), the O/OU ligature replaces an
     /// e-kar instead of stacking on it, and a second kar does not stack at all.
     fn insert_kar(&mut self, kar: char) -> String {
-        if !self.settings.fix_chandra || self.word.last_char() != B_CHANDRA {
-            return String::from(kar);
-        }
-
-        // E-kar + chandrabindu + AA/OU/length mark: the kar becomes the
-        // ligature and the chandrabindu follows it.
-        if self.word.nth(2) == B_EKAR && (kar == B_AAKAR || kar == B_OUKAR || kar == B_LENGTH_MARK)
-        {
-            self.word.backspace(2);
-            let mut out = String::from(if kar == B_AAKAR { B_OKAR } else { B_OUKAR });
-            out.push(B_CHANDRA);
-            return out;
-        }
-
-        // A different kar before the chandrabindu is replaced, not stacked.
-        if is_kar(self.word.nth(2)) {
-            return String::from(kar);
-        }
-
-        // Consonant + chandrabindu: the kar goes in front of it.
-        if is_pure_consonant(self.word.nth(2)) {
-            self.word.backspace(1);
-            let mut out = String::from(kar);
-            out.push(B_CHANDRA);
-            return out;
-        }
-
-        self.word.backspace(1);
-        let mut out = String::from(kar);
-        out.push(B_CHANDRA);
-        out
+        crate::typing::insert_kar(&mut self.word, self.settings.fix_chandra, kar)
     }
 
     /// `InsertReph`: places a reph, moving it in front of the syllable when
@@ -339,32 +168,10 @@ impl Core {
     /// what was on screen, type what replaced it (`ParseAndSendNow`).
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
-
-        let mut matched = 0usize;
-        for (old, fresh) in self.previous.chars().zip(new.chars()) {
-            if old == fresh {
-                matched += 1;
-            } else {
-                break;
-            }
-        }
-
-        let erase: u32 = self
-            .previous
-            .chars()
-            .skip(matched)
-            .map(|ch| ch.len_utf16() as u32)
-            .sum();
-        let insert: String = new.chars().skip(matched).collect();
-
+        let edit = diff(&self.previous, &new);
         self.previous = new.clone();
         self.word.shown = new;
-
-        if erase == 0 && insert.is_empty() {
-            Edit::noop()
-        } else {
-            Edit::replace(erase, insert)
-        }
+        edit
     }
 
     /// `DoBackspace`, Unicode mode.
@@ -657,58 +464,6 @@ impl ModernEngine {
     pub fn committed(&self) -> &str {
         &self.core.committed
     }
-}
-
-const VK_BACK: u32 = 0x08;
-const VK_TAB: u32 = 0x09;
-const VK_RETURN: u32 = 0x0D;
-const VK_SPACE: u32 = 0x20;
-
-/// A key whose only value is one character, if that is what the layout gives.
-fn single_char(key: Option<&str>) -> Option<char> {
-    let mut chars = key?.chars();
-    let first = chars.next()?;
-    chars.next().is_none().then_some(first)
-}
-
-/// `্` + kar → the independent vowel the kar belongs to.
-fn hasanta_vowel(kar: char) -> Option<char> {
-    match kar {
-        B_AAKAR => Some(B_AA),
-        B_IKAR => Some(B_I),
-        B_IIKAR => Some(B_II),
-        B_UKAR => Some(B_U),
-        B_UUKAR => Some(B_UU),
-        B_RRIKAR => Some(B_RRI),
-        B_EKAR => Some(B_E),
-        B_OIKAR => Some(B_OI),
-        B_OKAR => Some(B_O),
-        B_OUKAR => Some(B_OU),
-        _ => None,
-    }
-}
-
-/// The independent vowel a kar becomes at a word boundary. `ৗ` is the second
-/// half of `ৌ` in some layouts' OU key, so it maps there too.
-fn independent_vowel(kar: char) -> Option<char> {
-    hasanta_vowel(kar).or_else(|| (kar == B_LENGTH_MARK).then_some(B_OU))
-}
-
-/// Shift, Control, Alt, Caps Lock and the Windows keys are modifiers, not text.
-fn is_ignorable_modifier_key(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x10 | 0x11 | 0x12 | 0x14 | 0x5B | 0x5C | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5
-    )
-}
-
-/// `IsCaretMovingKey`: after these, what sits behind the caret is no longer the
-/// text this engine committed.
-fn is_caret_moving_key(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x25 | 0x26 | 0x27 | 0x28 | 0x24 | 0x23 | 0x21 | 0x22 | 0x2E | 0x2D | 0x1B
-    )
 }
 
 impl Engine for ModernEngine {

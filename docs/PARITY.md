@@ -33,6 +33,12 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
   word boundaries, backspace units. Those statuses stay `stubbed` because the
   evidence is still hand-written unit tests (R-D5), not Delphi output —
   behaviours 2, 6, 7 and 10 additionally need the old-style engine (WP 1.4).
+- WP 1.4 ported the old-style engine (`crates/avro-core/src/old.rs`) for
+  Unicode: the kar run, pre-base buffering, the conjunct that takes a pending
+  kar, the delimiter flush, backspace that pops one press, and the hasanta
+  vowel-prefix rules. Behaviour 8's "toggle on backspace" is now implemented as
+  far as Unicode goes (cancelling a buffered kar); the ANSI visual-order toggle
+  still waits for the converter (R-D9, R-D13).
 
 ## Sample-corpus caveat
 

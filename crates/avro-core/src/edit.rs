@@ -21,6 +21,16 @@ pub struct Edit {
     /// Whether the shell should keep a composition open and show `insert` as a
     /// preedit (TSF).
     pub composing: bool,
+    /// Whether the shell must **not** pass the key on to the host.
+    ///
+    /// This is not the same as "the edit is empty": old style swallows a
+    /// backspace that only cancels a buffered kar (nothing changes on screen,
+    /// but the host must not delete a character), and it flushes a buffered kar
+    /// in front of a delimiter while the delimiter itself still belongs to the
+    /// host ([`passing`](Self::passing)). Defaults to `true` for
+    /// [`append`](Self::append) and [`replace`](Self::replace), and `false` for
+    /// [`noop`](Self::noop), which is how "the host types this key" is said.
+    pub swallow: bool,
 }
 
 impl Edit {
@@ -28,6 +38,25 @@ impl Edit {
     #[must_use]
     pub fn noop() -> Self {
         Self::default()
+    }
+
+    /// An edit that changes nothing **and consumes the key**: a backspace that
+    /// only cancels a buffered kar, a kar key that is held in memory.
+    #[must_use]
+    pub fn swallow() -> Self {
+        Self {
+            swallow: true,
+            composing: true,
+            ..Self::default()
+        }
+    }
+
+    /// Applies this edit and still lets the host handle the key: a buffered kar
+    /// is typed in front of a delimiter that the host inserts itself.
+    #[must_use]
+    pub fn passing(mut self) -> Self {
+        self.swallow = false;
+        self
     }
 
     /// Appends `text` without erasing anything, keeping the composition open.
@@ -38,6 +67,7 @@ impl Edit {
             insert: text.into(),
             commit: false,
             composing: true,
+            swallow: true,
         }
     }
 
@@ -49,6 +79,7 @@ impl Edit {
             insert: text.into(),
             commit: false,
             composing: true,
+            swallow: true,
         }
     }
 

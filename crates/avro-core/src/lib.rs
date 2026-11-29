@@ -15,10 +15,14 @@
 //! shell to press backspace — it asks it to replace a range.
 //!
 //! [`StubEngine`] is the Phase 0 shape of the state machine: it returns
-//! [`Edit::noop`]. [`ModernEngine`] is the first real one (work package 1.3): it
-//! runs a fixed layout's buffer rules — conjuncts, kars, reph, hasanta, word
-//! boundaries — and reports one [`Edit`] per key. `docs/PARITY.md` lists the ten
-//! behaviours that remain, each with the corpus cases that will prove it.
+//! [`Edit::noop`]. Two real engines sit beside it, one per typing style
+//! (`docs/DECISIONS.md` R-D16): [`ModernEngine`] (work package 1.3) appends and
+//! rewrites the tail — conjuncts, kars, reph, hasanta, word boundaries — and
+//! [`OldEngine`] (work package 1.4) holds pre-base kars in memory until their
+//! consonant arrives and pops them one press at a time. Both report one [`Edit`]
+//! per key and share the window, the settings and the diff rule in `typing`.
+//! `docs/PARITY.md` lists the ten behaviours that remain, each with the corpus
+//! cases that will prove it.
 //!
 //! [`chars`] holds the ported Bengali character table (work package 1.1). It is
 //! data and four predicates, and the first thing the engine will consult.
@@ -33,7 +37,9 @@ mod edit;
 mod engine;
 mod key;
 mod modern;
+mod old;
 mod state;
+mod typing;
 
 pub use avro_layout::{LayoutError, LayoutId, TypingStyle};
 // The engine's dependency graph (plan §3.2) is part of its public surface, so
@@ -46,8 +52,10 @@ pub use avro_phonetic as phonetic;
 pub use edit::Edit;
 pub use engine::{Engine, StubEngine};
 pub use key::{KeyEvent, Modifiers, Phase};
-pub use modern::{ModernEngine, TypingSettings};
+pub use modern::ModernEngine;
+pub use old::OldEngine;
 pub use state::{DeadKey, KarState, State};
+pub use typing::{TRACK_LEN, TypingSettings};
 
 /// How committed text is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
