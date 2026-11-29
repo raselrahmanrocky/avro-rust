@@ -1,15 +1,32 @@
-//! Layout model and loader (plan Appendix B, schema v1).
+//! Layout model, key-name resolution and the `.avrolayout` reader.
 //!
-//! Phase 0 stub: the types exist so `avro-core` can name them; nothing is
-//! loaded or parsed yet. Work package 1.2 adds the JSON loader and the importer
-//! for the existing `assets/*.json` and `Internal_Layout.rc`.
+//! Ported from `clsLayout.pas`, `KeyboardLayoutLoader.pas` and the layout files
+//! themselves (work package 1.2). Two pieces live here:
+//!
+//! * [`keymap`] — the rules of `GetCharForKey`: which layout entry a virtual
+//!   key and a modifier state reach.
+//! * [`avrolayout`] — the reader for the XML layout files Avro ships.
+//!
+//! The loader in `KeyboardLayoutLoader.pas` keeps its data in a
+//! `TDictionary<string, string>` keyed by names like `Key_A_Normal`, and builds
+//! that name with string concatenation for every keystroke. Here the map is
+//! keyed by `(virtual key, `[`Suffix`]`)` instead, so a keystroke resolves to a
+//! layout entry without allocating (plan §11.3). The legacy names still exist —
+//! in the file format, in the corpus and in [`keymap::legacy_name`] — they just
+//! are not what the key path handles.
+//!
+//! [`load_json`] is the loader for the new schema of plan Appendix B; it is not
+//! ported yet, and says so rather than pretending.
 
 #![forbid(unsafe_code)]
 
+pub mod avrolayout;
 pub mod keymap;
 
 use std::collections::BTreeMap;
 use std::fmt;
+
+use keymap::{KeyState, Suffix};
 
 /// Identifier of the layout Avro ships as its default: Avro Phonetic.
 pub const AVRO_PHONETIC: &str = "avro-phonetic";
@@ -90,13 +107,12 @@ impl TypingStyle {
     }
 }
 
-/// A parsed layout document.
+/// A parsed layout.
 ///
-/// `keys` is keyed by the legacy layout key name — `Key_A_Normal`, `Num0`,
-/// `Key_OEM1_ShiftAltGr` — because that is the vocabulary the Delphi layouts,
-/// the corpus and `keymap::key_data_name` all share. The new schema of plan
-/// Appendix B replaces the *file* format, not this vocabulary, while the
-/// corpus is generated from the Delphi engine.
+/// `keys` is keyed by the virtual key and the modifier suffix, not by the
+/// legacy key name, so [`character_for`](Self::character_for) never builds a
+/// string. Use [`insert_legacy_key`](Self::insert_legacy_key) to add an entry
+/// from a `.avrolayout` name such as `Key_A_Normal`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Layout {
     /// The layout identifier.
@@ -105,8 +121,8 @@ pub struct Layout {
     pub name: String,
     /// The typing styles this layout supports.
     pub styles: Vec<TypingStyle>,
-    /// Key name to output string, exactly as the layout file spells them.
-    pub keys: BTreeMap<String, String>,
+    /// Virtual key and modifier state to output string.
+    pub keys: BTreeMap<(u32, Suffix), String>,
 }
 
 impl Layout {
@@ -121,28 +137,31 @@ impl Layout {
         }
     }
 
-    /// Adds one key entry, replacing any entry with the same name.
-    pub fn insert_key(&mut self, name: impl Into<String>, output: impl Into<String>) {
-        self.keys.insert(name.into(), output.into());
+    /// Adds one key entry from its legacy name, replacing any entry in the same
+    /// slot.
+    ///
+    /// Returns an error for a name this build does not model, so that a loader
+    /// can report it instead of dropping it.
+    pub fn insert_legacy_key(
+        &mut self,
+        name: &str,
+        output: impl Into<String>,
+    ) -> Result<(), LayoutError> {
+        let slot = keymap::parse_legacy_name(name)
+            .ok_or_else(|| LayoutError::InvalidSchema(format!("unknown key name `{name}`")))?;
+        self.keys.insert(slot, output.into());
+        Ok(())
     }
 
     /// The text this layout produces for a keystroke, if any.
     ///
-    /// The name is resolved by [`keymap::key_data_name`]; a name the layout
-    /// does not define gives `None`, which the caller treats as "no output"
-    /// rather than as an empty replacement.
+    /// Allocates nothing: the lookup key is a virtual key and a [`Suffix`], both
+    /// `Copy`. A slot the layout does not define gives `None`, which the caller
+    /// treats as "no output" rather than as an empty replacement.
     #[must_use]
-    pub fn character_for(
-        &self,
-        vk_code: u32,
-        logical_shift: bool,
-        true_shift: bool,
-        alt_gr: bool,
-        numpad_bangla: bool,
-    ) -> Option<&str> {
-        let name =
-            keymap::key_data_name(vk_code, logical_shift, true_shift, alt_gr, numpad_bangla)?;
-        self.keys.get(&name).map(String::as_str)
+    pub fn character_for(&self, vk_code: u32, state: KeyState) -> Option<&str> {
+        let suffix = keymap::suffix_for(vk_code, state)?;
+        self.keys.get(&(vk_code, suffix)).map(String::as_str)
     }
 }
 
@@ -151,9 +170,12 @@ impl Layout {
 pub enum LayoutError {
     /// The layout id is not known to this build.
     UnknownLayout(String),
-    /// The document does not match schema v1.
+    /// The document does not match the expected schema.
     InvalidSchema(String),
-    /// The loader is not ported yet (Phase 0).
+    /// The `.avrolayout` file declares an `AvroKeyboardVersion` this build does
+    /// not read.
+    UnsupportedVersion(String),
+    /// The loader is not ported yet.
     NotPorted,
 }
 
@@ -162,14 +184,21 @@ impl fmt::Display for LayoutError {
         match self {
             Self::UnknownLayout(id) => write!(f, "unknown layout `{id}`"),
             Self::InvalidSchema(why) => write!(f, "invalid layout document: {why}"),
-            Self::NotPorted => f.write_str("layout loading is not ported yet (Phase 0)"),
+            Self::UnsupportedVersion(version) => write!(
+                f,
+                "layout version `{version}` is not supported (expected `5`)",
+            ),
+            Self::NotPorted => f.write_str("JSON layout loading is not ported yet"),
         }
     }
 }
 
 impl std::error::Error for LayoutError {}
 
-/// Loads a layout from its JSON document (schema v1).
+/// Loads a layout from the JSON schema of plan Appendix B.
+///
+/// Not ported yet: the `.avrolayout` reader in [`avrolayout`] is the format
+/// Avro ships today, and the JSON schema is what replaces it.
 pub fn load_json(_document: &[u8]) -> Result<Layout, LayoutError> {
     Err(LayoutError::NotPorted)
 }
@@ -177,6 +206,7 @@ pub fn load_json(_document: &[u8]) -> Result<Layout, LayoutError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keymap::vk;
 
     #[test]
     fn default_layout_is_avro_phonetic() {
@@ -197,53 +227,61 @@ mod tests {
         assert!(matches!(error, LayoutError::InvalidSchema(_)));
         assert_eq!(
             error.to_string(),
-            "invalid layout document: unknown style `future`"
+            "invalid layout document: unknown style `future`",
         );
     }
 
     #[test]
-    fn loader_reports_the_phase_zero_stub() {
+    fn json_loader_reports_the_gap() {
         assert_eq!(load_json(b"{}"), Err(LayoutError::NotPorted));
     }
 
     #[test]
     fn a_key_entry_is_reachable_through_the_keymap() {
         let mut layout = Layout::new("avro-jatiyo", "National (Jatiya)");
-        layout.insert_key("Key_A_Normal", "ৃ");
-        layout.insert_key("Key_A_Shift", "র");
-        layout.insert_key("Key_OEM1_Shift", "(");
+        layout
+            .insert_legacy_key("Key_A_Normal", "ৃ")
+            .expect("a known name");
+        layout
+            .insert_legacy_key("Key_A_Shift", "র")
+            .expect("a known name");
+        layout
+            .insert_legacy_key("Key_OEM1_Shift", "(")
+            .expect("a known name");
 
         assert_eq!(
-            layout.character_for(keymap::vk::LETTER_A, false, false, false, false),
+            layout.character_for(vk::LETTER_A, KeyState::plain()),
             Some("ৃ"),
         );
-        assert_eq!(
-            layout.character_for(keymap::vk::LETTER_A, true, true, false, false),
-            Some("র"),
-        );
+        let shift = KeyState::from_modifiers(false, true, false, false);
+        assert_eq!(layout.character_for(vk::LETTER_A, shift), Some("র"));
+
         // The OEM key follows true shift, so Caps Lock alone reaches `_Normal`.
-        assert_eq!(
-            layout.character_for(keymap::vk::OEM_1, true, false, false, false),
-            None,
-        );
-        assert_eq!(
-            layout.character_for(keymap::vk::OEM_1, false, true, false, false),
-            Some("("),
-        );
+        let caps = KeyState::from_modifiers(true, false, false, false);
+        assert_eq!(layout.character_for(vk::OEM_1, caps), None);
+        assert_eq!(layout.character_for(vk::OEM_1, shift), Some("("),);
     }
 
     #[test]
     fn a_layout_without_the_key_produces_nothing() {
         /// The `Q` key, offset from the letter base: the `vk` module names only
         /// the ranges, not every letter.
-        const LETTER_Q: u32 = keymap::vk::LETTER_A + 16;
+        const LETTER_Q: u32 = vk::LETTER_A + 16;
 
         let layout = Layout::new("avro-jatiyo", "empty");
-        assert_eq!(
-            layout.character_for(LETTER_Q, false, false, false, false),
-            None,
-        );
+        assert_eq!(layout.character_for(LETTER_Q, KeyState::plain()), None);
         // An unnamed key never reaches the map at all.
-        assert_eq!(layout.character_for(0x70, false, false, false, false), None);
+        assert_eq!(layout.character_for(0x70, KeyState::plain()), None);
+    }
+
+    #[test]
+    fn an_unknown_legacy_name_is_an_error_not_a_silent_drop() {
+        let mut layout = Layout::new("x", "x");
+        let error = layout.insert_legacy_key("Key_F13_Normal", "x").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid layout document: unknown key name `Key_F13_Normal`",
+        );
+        assert!(layout.keys.is_empty());
     }
 }

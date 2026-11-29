@@ -17,6 +17,8 @@ cannot see.
 | R-D8 | Deviations from the plan's literal signatures | in force |
 | R-D9 | WP 1.1 ports `BanglaChars` only; `uBufferTransform` is the DRM unit | in force |
 | R-D10 | The key-name port keeps the Delphi prefix quirk and the legacy names | in force |
+| R-D11 | `quick-xml` reads the `.avrolayout` files | in force |
+| R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
 
 ---
 
@@ -238,3 +240,57 @@ case, not a tidy-up.
 `crates/avro-layout/src/keymap.rs`, tests
 `digits_follow_logical_shift_because_of_the_prefix_quirk` and
 `caps_lock_changes_letters_but_not_oem_keys`.
+
+---
+
+## R-D11: `quick-xml` reads the `.avrolayout` files
+
+**Decision.** `avro-layout` depends on `quick-xml` (MIT) to read the legacy
+`.avrolayout` documents, instead of a hand-written scanner.
+
+**Why.** A layout file is XML with CDATA values and two embedded base64 images
+of about 2 MB; the headers are read, the images skipped. Hand-rolling that
+means owning quote handling, entity decoding, CDATA terminators and malformed
+input — a parser nobody asked for, in the one place where a mistake silently
+types the wrong character. `quick-xml` is MIT (already on the allow-list), pulls
+no unsafe-requiring dependency of its own, and is the smallest crate that does
+the job.
+
+**What it binds.** `avro-core` inherits it transitively through `avro-layout`.
+That is acceptable under plan §3.2 because it is neither an OS crate, an async
+runtime nor an I/O crate — it parses a `&str` that the caller already read. If a
+future rule says the core's dependency tree must be read-only data, this is the
+dependency to revisit first.
+
+**What would change it.** The JSON schema of plan Appendix B replacing the XML
+files entirely; then `serde_json` (already a dependency of `avro-cli`) does the
+work and `quick-xml` can go.
+
+**Evidence.** `crates/avro-layout/src/avrolayout.rs`; `deny.toml` licence list;
+`docs/DECISIONS.md` R-D12 for the shape the parsed keys take.
+
+---
+
+## R-D12: Layout keys are keyed by `(virtual key, suffix)`, not by name
+
+**Decision.** `Layout::keys` is a `BTreeMap<(u32, Suffix), String>`. The legacy
+names (`Key_A_Normal`) exist at the file boundary and in diagnostics, never on
+the key path.
+
+**Why.** The Delphi loader builds the name with string concatenation for every
+keystroke and indexes a `TDictionary<string, string>` with it. Plan §11.3 forbids
+allocation on the key path after warm-up, and a `format!` per keystroke is
+exactly that — it also puts the allocator inside a TSF edit session. A virtual
+key is a `u32` and a suffix is a cheap enum, so the lookup needs no string at
+all and `character_for` cannot allocate.
+
+**What it binds.** A loader must translate names to slots (`parse_legacy_name`)
+and report names it cannot translate instead of dropping them (`Parsed::
+ignored_keys`). Any new source of layouts has to do the same translation.
+
+**What would change it.** Nothing foreseeable: this is the shape that makes the
+latency and allocation budgets reachable. A different suffix set would change
+`Suffix`, not the keying.
+
+**Evidence.** `crates/avro-layout/src/lib.rs` (`Layout`),
+`crates/avro-layout/src/keymap.rs` (`Suffix`, `parse_legacy_name`).

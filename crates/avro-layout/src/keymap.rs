@@ -2,7 +2,7 @@
 //!
 //! Ported from `GetCharForKey` (work package 1.2). A layout file stores its
 //! output under names like `Key_A_Normal` or `Num0`; this module is the rule
-//! that turns a virtual key and a modifier state into one of those names.
+//! that turns a virtual key and a modifier state into one of those entries.
 //!
 //! Three details of the Pascal function are load-bearing and are reproduced
 //! rather than tidied up:
@@ -21,9 +21,11 @@
 //!    numpad key maps to its Bangla digit; with any modifier, or with the
 //!    setting off, it maps to nothing. There is no fallback to the layout.
 //!
-//! A missing key in the layout is `None` here. Delphi indexes a `TDictionary`
-//! and raises for a missing entry, which inside the keyboard hook is a crash;
-//! `None` is the same "no output" without the exception.
+//! Unlike the Pascal function, nothing here builds a string. The key name is
+//! resolved to a [`Suffix`] plus the virtual key itself, and a layout is keyed
+//! by exactly that pair, so a keystroke allocates nothing (plan §11.3). The
+//! legacy names survive in [`parse_legacy_name`] and [`legacy_name`], which run
+//! at load time and in diagnostics, not on the key path.
 
 /// Virtual-key codes this module names, with the values `VirtualKeyCode.pas`
 /// declares (standard Windows VK codes).
@@ -84,7 +86,7 @@ pub mod vk {
     /// `=+` key. `VK_OEM_PLUS`.
     pub const OEM_PLUS: u32 = 0xBB;
 
-    /// Number row `0`. Letters are the ASCII ranges `LETTER_A`..`LETTER_Z`.
+    /// Number row `0`.
     pub const DIGIT_0: u32 = 0x30;
     /// Number row `1`.
     pub const DIGIT_1: u32 = 0x31;
@@ -111,115 +113,234 @@ pub mod vk {
     pub const LETTER_Z: u32 = 0x5A;
 }
 
-/// The letters, in VK order, so a range lookup does not need a 26-arm match.
+/// The letters, in VK order, so a range lookup needs no 26-arm match.
 const LETTER_NAMES: [&str; 26] = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
     "T", "U", "V", "W", "X", "Y", "Z",
 ];
 
-/// The base key name for a virtual key, before any modifier suffix.
+/// The non-letter keys the loader names, as `(virtual key, base name)`.
 ///
-/// Returns `None` for a key the layout loader has no name for; the Pascal
-/// function leaves `KC_Key` empty and returns `''` in that case.
-#[must_use]
-pub fn base_key_name(vk_code: u32) -> Option<&'static str> {
-    match vk_code {
-        vk::ADD => Some("NumAdd"),
-        vk::DECIMAL => Some("NumDecimal"),
-        vk::DIVIDE => Some("NumDivide"),
-        vk::MULTIPLY => Some("NumMultiply"),
-        vk::SUBTRACT => Some("NumSubtract"),
+/// One table, read in both directions: [`base_key_name`] scans it forward and
+/// [`vk_for_base`] scans it backward, so a name cannot exist on one side and
+/// not the other. Letters are handled by range and are not listed here.
+const NAMED_KEYS: &[(u32, &str)] = &[
+    (vk::ADD, "NumAdd"),
+    (vk::DECIMAL, "NumDecimal"),
+    (vk::DIVIDE, "NumDivide"),
+    (vk::MULTIPLY, "NumMultiply"),
+    (vk::SUBTRACT, "NumSubtract"),
+    (vk::NUMPAD_0, "Num0"),
+    (vk::NUMPAD_1, "Num1"),
+    (vk::NUMPAD_2, "Num2"),
+    (vk::NUMPAD_3, "Num3"),
+    (vk::NUMPAD_4, "Num4"),
+    (vk::NUMPAD_5, "Num5"),
+    (vk::NUMPAD_6, "Num6"),
+    (vk::NUMPAD_7, "Num7"),
+    (vk::NUMPAD_8, "Num8"),
+    (vk::NUMPAD_9, "Num9"),
+    (vk::OEM_1, "OEM1"),
+    (vk::OEM_2, "OEM2"),
+    (vk::OEM_3, "OEM3"),
+    (vk::OEM_4, "OEM4"),
+    (vk::OEM_5, "OEM5"),
+    (vk::OEM_6, "OEM6"),
+    (vk::OEM_7, "OEM7"),
+    (vk::OEM_COMMA, "COMMA"),
+    (vk::OEM_MINUS, "MINUS"),
+    (vk::OEM_PERIOD, "PERIOD"),
+    (vk::OEM_PLUS, "PLUS"),
+    (vk::DIGIT_0, "0"),
+    (vk::DIGIT_1, "1"),
+    (vk::DIGIT_2, "2"),
+    (vk::DIGIT_3, "3"),
+    (vk::DIGIT_4, "4"),
+    (vk::DIGIT_5, "5"),
+    (vk::DIGIT_6, "6"),
+    (vk::DIGIT_7, "7"),
+    (vk::DIGIT_8, "8"),
+    (vk::DIGIT_9, "9"),
+];
 
-        vk::NUMPAD_0 => Some("Num0"),
-        vk::NUMPAD_1 => Some("Num1"),
-        vk::NUMPAD_2 => Some("Num2"),
-        vk::NUMPAD_3 => Some("Num3"),
-        vk::NUMPAD_4 => Some("Num4"),
-        vk::NUMPAD_5 => Some("Num5"),
-        vk::NUMPAD_6 => Some("Num6"),
-        vk::NUMPAD_7 => Some("Num7"),
-        vk::NUMPAD_8 => Some("Num8"),
-        vk::NUMPAD_9 => Some("Num9"),
+/// The modifier and setting state that decides which layout entry a keystroke
+/// reaches.
+///
+/// The three shift flags are separate because Avro treats them separately:
+/// Caps Lock flips [`logical_shift`](Self::logical_shift), Shift sets both it
+/// and [`true_shift`](Self::true_shift), and the OEM keys read only the true
+/// one. Collapsing them into a bitflag or a single `shifted` bool loses the
+/// distinction that the Delphi engine makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyState {
+    /// Caps Lock XOR Shift — what a letter key is shifted by.
+    pub logical_shift: bool,
+    /// Shift held, ignoring Caps Lock — what an OEM key is shifted by.
+    pub true_shift: bool,
+    /// AltGr held.
+    pub alt_gr: bool,
+    /// The `NumPadBangla` setting.
+    pub numpad_bangla: bool,
+}
 
-        vk::OEM_1 => Some("OEM1"),
-        vk::OEM_2 => Some("OEM2"),
-        vk::OEM_3 => Some("OEM3"),
-        vk::OEM_4 => Some("OEM4"),
-        vk::OEM_5 => Some("OEM5"),
-        vk::OEM_6 => Some("OEM6"),
-        vk::OEM_7 => Some("OEM7"),
-        vk::OEM_COMMA => Some("COMMA"),
-        vk::OEM_MINUS => Some("MINUS"),
-        vk::OEM_PERIOD => Some("PERIOD"),
-        vk::OEM_PLUS => Some("PLUS"),
+impl KeyState {
+    /// No modifiers, numpad output off: the ordinary state.
+    #[must_use]
+    pub const fn plain() -> Self {
+        Self {
+            logical_shift: false,
+            true_shift: false,
+            alt_gr: false,
+            numpad_bangla: false,
+        }
+    }
 
-        vk::DIGIT_0 => Some("0"),
-        vk::DIGIT_1 => Some("1"),
-        vk::DIGIT_2 => Some("2"),
-        vk::DIGIT_3 => Some("3"),
-        vk::DIGIT_4 => Some("4"),
-        vk::DIGIT_5 => Some("5"),
-        vk::DIGIT_6 => Some("6"),
-        vk::DIGIT_7 => Some("7"),
-        vk::DIGIT_8 => Some("8"),
-        vk::DIGIT_9 => Some("9"),
-
-        vk::LETTER_A..=vk::LETTER_Z => Some(LETTER_NAMES[(vk_code - vk::LETTER_A) as usize]),
-
-        _ => None,
+    /// The state a shell reports for a physical keystroke.
+    ///
+    /// `caps_lock` and `shift` are what the shell observes; the two derived
+    /// flags are computed here so that no shell has to re-derive them.
+    #[must_use]
+    pub fn from_modifiers(caps_lock: bool, shift: bool, alt_gr: bool, numpad_bangla: bool) -> Self {
+        Self {
+            logical_shift: caps_lock ^ shift,
+            true_shift: shift,
+            alt_gr,
+            numpad_bangla,
+        }
     }
 }
 
-/// The layout key name for a keystroke, or `None` when the key produces no
-/// layout output in this state.
-///
-/// * `logical_shift` — Caps Lock XOR Shift, as the shell computes it.
-/// * `true_shift` — Shift held, ignoring Caps Lock.
-/// * `alt_gr` — AltGr held.
-/// * `numpad_bangla` — the `NumPadBangla` setting.
-#[must_use]
-pub fn key_data_name(
-    vk_code: u32,
-    logical_shift: bool,
-    true_shift: bool,
-    alt_gr: bool,
-    numpad_bangla: bool,
-) -> Option<String> {
-    let base = base_key_name(vk_code)?;
+/// The suffix a layout entry carries, or the numpad's suffixless name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Suffix {
+    /// No modifiers.
+    Normal,
+    /// Shifted.
+    Shift,
+    /// AltGr.
+    AltGr,
+    /// Shift and AltGr together.
+    ShiftAltGr,
+    /// A numpad key with `NumPadBangla` on: the name has no suffix at all.
+    Numpad,
+}
 
-    // `if LowerCase(LeftStr(KC_Key, 3)) <> 'num' then KC_Key := 'Key_' + KC_Key;`
-    let prefixed = if base.len() >= 3 && base[..3].eq_ignore_ascii_case("num") {
-        base.to_owned()
-    } else {
-        format!("Key_{base}")
-    };
-
-    // `if Pos('Num', KC_Key) > 0 then …` — case-sensitive in Delphi, and only
-    // the numpad names can match it, because every other name was prefixed.
-    if prefixed.contains("Num") {
-        if numpad_bangla && !logical_shift && !true_shift && !alt_gr {
-            return Some(prefixed);
+impl Suffix {
+    /// The spelling used inside the legacy key names.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "_Normal",
+            Self::Shift => "_Shift",
+            Self::AltGr => "_AltGr",
+            Self::ShiftAltGr => "_ShiftAltGr",
+            Self::Numpad => "",
         }
-        return None;
     }
 
-    // OEM keys follow true shift; everything else (letters, and the digits that
-    // fall through because of the prefix — see the module docs) follows logical
-    // shift.
-    let shifted = if prefixed.contains("OEM") {
-        true_shift
+    /// Parses the suffix of a legacy key name.
+    ///
+    /// `ShiftAltGr` is tested before `Shift` and `AltGr`, because the shorter
+    /// spellings are suffixes of the longer one; getting this order wrong turns
+    /// `Key_A_ShiftAltGr` into the base `A_Shift`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        for (suffix, text) in [
+            (Self::ShiftAltGr, "_ShiftAltGr"),
+            (Self::Shift, "_Shift"),
+            (Self::AltGr, "_AltGr"),
+            (Self::Normal, "_Normal"),
+        ] {
+            if let Some(base) = value.strip_suffix(text) {
+                return if base.is_empty() { None } else { Some(suffix) };
+            }
+        }
+        None
+    }
+}
+
+/// The base key name for a virtual key, before any modifier suffix.
+///
+/// Returns `None` for a key the layout loader does not name; the Pascal
+/// function leaves `KC_Key` empty and returns `''` in that case.
+#[must_use]
+pub fn base_key_name(vk_code: u32) -> Option<&'static str> {
+    if (vk::LETTER_A..=vk::LETTER_Z).contains(&vk_code) {
+        return Some(LETTER_NAMES[(vk_code - vk::LETTER_A) as usize]);
+    }
+    NAMED_KEYS
+        .iter()
+        .find(|(code, _)| *code == vk_code)
+        .map(|(_, name)| *name)
+}
+
+/// The virtual key a base key name belongs to.
+#[must_use]
+pub fn vk_for_base(name: &str) -> Option<u32> {
+    let bytes = name.as_bytes();
+    if bytes.len() == 1 && bytes[0].is_ascii_uppercase() {
+        return Some(vk::LETTER_A + (bytes[0] - b'A') as u32);
+    }
+    NAMED_KEYS
+        .iter()
+        .find(|(_, candidate)| *candidate == name)
+        .map(|(code, _)| *code)
+}
+
+/// Which layout entry a keystroke reaches, or `None` when it reaches none.
+///
+/// This is `GetCharForKey` with the string building removed: no name is
+/// composed, so the key path allocates nothing.
+#[must_use]
+pub fn suffix_for(vk_code: u32, state: KeyState) -> Option<Suffix> {
+    let base = base_key_name(vk_code)?;
+
+    // `if Pos('Num', KC_Key) > 0 then …` after the `Key_` prefix: only the
+    // numpad names can contain `Num`, and they are never prefixed.
+    if base.starts_with("Num") {
+        let unmodified =
+            state.numpad_bangla && !state.logical_shift && !state.true_shift && !state.alt_gr;
+        return unmodified.then_some(Suffix::Numpad);
+    }
+
+    // OEM keys follow true shift; letters — and the digits that fall through
+    // because of the prefix quirk — follow logical shift.
+    let shifted = if base.starts_with("OEM") {
+        state.true_shift
     } else {
-        logical_shift
+        state.logical_shift
     };
 
-    let suffix = match (shifted, alt_gr) {
-        (false, false) => "_Normal",
-        (true, false) => "_Shift",
-        (false, true) => "_AltGr",
-        (true, true) => "_ShiftAltGr",
-    };
+    Some(match (shifted, state.alt_gr) {
+        (false, false) => Suffix::Normal,
+        (true, false) => Suffix::Shift,
+        (false, true) => Suffix::AltGr,
+        (true, true) => Suffix::ShiftAltGr,
+    })
+}
 
-    Some(format!("{prefixed}{suffix}"))
+/// Parses a legacy key name such as `Key_A_ShiftAltGr` or `Num0`.
+///
+/// This runs when a layout file is loaded, not on the key path, so it may
+/// allocate. Returns `None` for a name this build does not model.
+#[must_use]
+pub fn parse_legacy_name(name: &str) -> Option<(u32, Suffix)> {
+    if let Some(rest) = name.strip_prefix("Key_") {
+        let suffix = Suffix::parse(rest)?;
+        let base = &rest[..rest.len() - suffix.as_str().len()];
+        return Some((vk_for_base(base)?, suffix));
+    }
+    Some((vk_for_base(name)?, Suffix::Numpad))
+}
+
+/// The legacy name of a layout entry. Allocates; for diagnostics and tests.
+#[must_use]
+pub fn legacy_name(vk_code: u32, suffix: Suffix) -> Option<String> {
+    let base = base_key_name(vk_code)?;
+    Some(match suffix {
+        Suffix::Numpad => base.to_owned(),
+        other => format!("Key_{base}{}", other.as_str()),
+    })
 }
 
 #[cfg(test)]
@@ -244,81 +365,84 @@ mod tests {
     }
 
     #[test]
-    fn letters_follow_logical_shift() {
-        assert_eq!(
-            key_data_name(vk::LETTER_A, false, false, false, false).as_deref(),
-            Some("Key_A_Normal"),
-        );
-        assert_eq!(
-            key_data_name(vk::LETTER_A, true, true, false, false).as_deref(),
-            Some("Key_A_Shift"),
-        );
-        assert_eq!(
-            key_data_name(vk::LETTER_A, false, false, true, false).as_deref(),
-            Some("Key_A_AltGr"),
-        );
-        assert_eq!(
-            key_data_name(vk::LETTER_A, true, true, true, false).as_deref(),
-            Some("Key_A_ShiftAltGr"),
-        );
+    fn name_and_virtual_key_round_trip_both_ways() {
+        for &(code, name) in NAMED_KEYS {
+            assert_eq!(base_key_name(code), Some(name));
+            assert_eq!(vk_for_base(name), Some(code), "{name} should reverse");
+        }
+        for code in vk::LETTER_A..=vk::LETTER_Z {
+            let name = base_key_name(code).expect("every letter is named");
+            assert_eq!(vk_for_base(name), Some(code));
+        }
     }
 
-    /// The `K` key, expressed through the letter base so no extra constant is
-    /// added to the public `vk` module just for a test.
-    const LETTER_K: u32 = vk::LETTER_A + 10;
+    #[test]
+    fn letters_follow_logical_shift() {
+        let plain = KeyState::plain();
+        let shift = KeyState::from_modifiers(false, true, false, false);
+        let alt_gr = KeyState::from_modifiers(false, false, true, false);
+        let both = KeyState::from_modifiers(false, true, true, false);
+
+        assert_eq!(suffix_for(vk::LETTER_A, plain), Some(Suffix::Normal));
+        assert_eq!(suffix_for(vk::LETTER_A, shift), Some(Suffix::Shift));
+        assert_eq!(suffix_for(vk::LETTER_A, alt_gr), Some(Suffix::AltGr));
+        assert_eq!(suffix_for(vk::LETTER_A, both), Some(Suffix::ShiftAltGr));
+    }
 
     #[test]
     fn caps_lock_changes_letters_but_not_oem_keys() {
+        let letter_k = vk::LETTER_A + 10;
         // Caps on, Shift not held: logical shift true, true shift false.
-        assert_eq!(
-            key_data_name(LETTER_K, true, false, false, false).as_deref(),
-            Some("Key_K_Shift"),
-        );
-        assert_eq!(
-            key_data_name(vk::OEM_1, true, false, false, false).as_deref(),
-            Some("Key_OEM1_Normal"),
-        );
+        let caps = KeyState::from_modifiers(true, false, false, false);
+        assert_eq!(suffix_for(letter_k, caps), Some(Suffix::Shift));
+        assert_eq!(suffix_for(vk::OEM_1, caps), Some(Suffix::Normal));
+
         // Shift held, Caps on: logical shift false, true shift true.
-        assert_eq!(
-            key_data_name(vk::OEM_1, false, true, false, false).as_deref(),
-            Some("Key_OEM1_Shift"),
-        );
+        let both = KeyState::from_modifiers(true, true, false, false);
+        assert_eq!(suffix_for(vk::OEM_1, both), Some(Suffix::Shift));
     }
 
     #[test]
     fn digits_follow_logical_shift_because_of_the_prefix_quirk() {
         // The Pascal function prefixes `Key_1` before testing `KC_Key = '1'`,
-        // so the digit branch is unreachable and digits take the letter path.
-        // With Caps Lock on and Shift not held, a digit is therefore "shifted".
+        // so the digit branch is unreachable and digits take the letter path,
+        // which reads logical shift (Caps Lock XOR Shift).
+        //
+        // Caps on, Shift off: logical shift is true, so a digit is shifted.
+        let caps = KeyState::from_modifiers(true, false, false, false);
+        assert_eq!(suffix_for(vk::DIGIT_1, caps), Some(Suffix::Shift));
         assert_eq!(
-            key_data_name(vk::DIGIT_1, true, false, false, false).as_deref(),
-            Some("Key_1_Shift"),
+            suffix_for(vk::OEM_1, caps),
+            Some(Suffix::Normal),
+            "the OEM key reads true shift, which Caps Lock does not set",
         );
-        assert_eq!(
-            key_data_name(vk::DIGIT_1, false, true, false, false).as_deref(),
-            Some("Key_1_Normal"),
-            "Shift alone does not shift a digit, because true shift is ignored here",
-        );
+
+        // Caps on *and* Shift held: logical shift is false, true shift is true.
+        // This is where a digit and an OEM key part company.
+        let both = KeyState::from_modifiers(true, true, false, false);
+        assert_eq!(suffix_for(vk::DIGIT_1, both), Some(Suffix::Normal));
+        assert_eq!(suffix_for(vk::OEM_1, both), Some(Suffix::Shift));
     }
 
     #[test]
     fn the_numpad_is_all_or_nothing() {
+        let bangla = KeyState {
+            numpad_bangla: true,
+            ..KeyState::plain()
+        };
+        assert_eq!(suffix_for(vk::NUMPAD_0, bangla), Some(Suffix::Numpad));
         assert_eq!(
-            key_data_name(vk::NUMPAD_0, false, false, false, true).as_deref(),
-            Some("Num0"),
-        );
-        assert_eq!(
-            key_data_name(vk::NUMPAD_0, false, false, false, false),
+            suffix_for(vk::NUMPAD_0, KeyState::plain()),
             None,
             "NumPadBangla off: the numpad produces nothing",
         );
         for modifiers in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
+            KeyState::from_modifiers(true, false, false, true),
+            KeyState::from_modifiers(false, true, false, true),
+            KeyState::from_modifiers(false, false, true, true),
         ] {
             assert_eq!(
-                key_data_name(vk::NUMPAD_0, modifiers.0, modifiers.1, modifiers.2, true),
+                suffix_for(vk::NUMPAD_0, modifiers),
                 None,
                 "a modified numpad key produces nothing",
             );
@@ -326,7 +450,40 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_key_has_no_layout_name() {
-        assert_eq!(key_data_name(0x70, false, false, false, true), None);
+    fn an_unnamed_key_has_no_layout_entry() {
+        assert_eq!(suffix_for(0x70, KeyState::plain()), None);
+    }
+
+    #[test]
+    fn legacy_names_parse_and_round_trip() {
+        let cases = [
+            (vk::LETTER_A, Suffix::Normal, "Key_A_Normal"),
+            (vk::LETTER_A, Suffix::ShiftAltGr, "Key_A_ShiftAltGr"),
+            (vk::OEM_1, Suffix::AltGr, "Key_OEM1_AltGr"),
+            (vk::DIGIT_1, Suffix::Shift, "Key_1_Shift"),
+            (vk::NUMPAD_0, Suffix::Numpad, "Num0"),
+            (vk::ADD, Suffix::Numpad, "NumAdd"),
+        ];
+        for (code, suffix, name) in cases {
+            assert_eq!(legacy_name(code, suffix).as_deref(), Some(name));
+            assert_eq!(parse_legacy_name(name), Some((code, suffix)));
+        }
+    }
+
+    #[test]
+    fn shift_alt_gr_is_not_read_as_shift() {
+        // The order of suffix tests decides this: `Key_A_ShiftAltGr` must not
+        // become base `A_Shift`.
+        assert_eq!(
+            parse_legacy_name("Key_A_ShiftAltGr"),
+            Some((vk::LETTER_A, Suffix::ShiftAltGr)),
+        );
+    }
+
+    #[test]
+    fn unknown_names_do_not_parse() {
+        assert_eq!(parse_legacy_name("Key_F1_Normal"), None);
+        assert_eq!(parse_legacy_name("Key_A"), None, "no suffix");
+        assert_eq!(parse_legacy_name("Nonsense"), None);
     }
 }

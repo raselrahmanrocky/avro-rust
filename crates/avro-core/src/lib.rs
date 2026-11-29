@@ -20,10 +20,13 @@
 //!
 //! [`chars`] holds the ported Bengali character table (work package 1.1). It is
 //! data and four predicates, and the first thing the engine will consult.
+//! [`dispatch`] holds the layout routing of `clsLayout` (work package 1.2):
+//! which engine a layout id selects, and the on/off mode the user toggles.
 
 #![forbid(unsafe_code)]
 
 pub mod chars;
+pub mod dispatch;
 mod edit;
 mod engine;
 mod key;
