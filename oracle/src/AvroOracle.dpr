@@ -30,6 +30,7 @@ uses
   System.Classes,
   System.Generics.Collections,
   Winapi.Windows,
+  Vcl.Forms,
   uRegistrySettings,
   KeyboardLayoutLoader,
   clsLayout,
@@ -137,6 +138,12 @@ begin
   OutFile := ParamStr(4);
 
   ApplyDefaultSettings;
+
+  { LoadLayout uses the VCL XML document, whose MSXML backend needs COM and a
+    TApplication; a console process has neither otherwise. It also assumes
+    Init_KeyboardLayout has already created the KeyData dictionary. }
+  Application.Initialize;
+  Init_KeyboardLayoutData;
 
   if not LoadLayout(LayoutPath) then
   begin

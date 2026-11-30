@@ -52,32 +52,45 @@ capture that does not replay cleanly (erase past the start of the document, a
 surrogate split in half, a different number of edits than keys) is an error: the
 transcription may not repair the oracle.
 
-## Status: the checkout does not compile
+## Status: it builds and runs
 
-`oracle/build.sh` fails inside the Avro checkout, before it reaches this harness:
+`oracle/build.sh` compiles the harness against the checkout (Delphi 36.0,
+57874 lines) and `oracle/bin/AvroOracle.exe` captures both styles.
+
+It used to stop at
 
 ```
 Classes\clsEnglishToBangla.pas(335) Error: E2003 Undeclared identifier: 'EnableJoNukta'
-Classes\clsEnglishToBangla.pas(616) Error: E2003 Undeclared identifier: 'EnableJoNukta'
-Classes\clsE2BCharBased.pas(30) Fatal: F2063 Could not compile used unit 'clsEnglishToBangla.pas'
 ```
 
-The unit's interface `uses` only `classes`, `sysutils`, `StrUtils`
-(`clsEnglishToBangla.pas:5-8`), but it reads `EnableJoNukta` at
-`clsEnglishToBangla.pas:335` and `clsEnglishToBangla.pas:616`. The identifier is
-declared in `Units/uRegistrySettings.pas:87` and used nowhere else in that
-unit's scope. Adding `uRegistrySettings` to that `uses` clause fixes both
-errors, and that is the maintainer's call — this repository is read-only and
-must not patch it.
+which looked like a missing `uses`, and was not. `SpellChecker/` carries its own
+smaller `uRegistrySettings.pas` (and its own `clsRegistry_XMLSetting.pas`,
+`uDBase.pas`, `ufrmAbout.pas`); dcc32 takes the first match on the search path,
+so the layout classes were compiling against the spell checker's unit, which has
+no `EnableJoNukta`. `build.sh` therefore puts `Units/`, `Classes/` and `Forms/`
+first and `SpellChecker/` last. Nothing in the checkout is patched.
 
-Two smaller obstacles were already cleared and are encoded in `build.sh`:
-`clsRegistry_XMLSetting.pas` includes `../ProjectDefines.inc`, which dcc32
-resolves against the *project* directory (so the compiler runs with
-`Keyboard and Spell checker/` as its cwd), and `jpeg`/`pngimage` need the
-`Vcl.Imaging` namespaces to resolve from the precompiled units.
+Two other things the script encodes: `clsRegistry_XMLSetting.pas` includes
+`../ProjectDefines.inc`, which dcc32 resolves against the *project* directory
+(so the compiler runs with `Keyboard and Spell checker/` as its cwd), and
+`jpeg`/`pngimage` need the `Vcl.Imaging` namespaces. The harness itself calls
+`Application.Initialize` and `Init_KeyboardLayoutData` before `LoadLayout`,
+because the VCL XML document needs COM and the key dictionary.
 
-Until the checkout compiles, no case may be labelled `delphi`, and every row in
-`docs/PARITY.md` stays `stubbed` — which is where it is now.
+## Reproducing the Jatiya capture
+
+```
+./oracle/build.sh
+LAYOUT="$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")"
+./oracle/bin/AvroOracle.exe "$LAYOUT" old    oracle/capture/keys.old.tsv    oracle/capture/edits.old.tsv
+./oracle/bin/AvroOracle.exe "$LAYOUT" modern oracle/capture/keys.modern.tsv oracle/capture/edits.modern.tsv
+avro-cli oracle import oracle/capture/keys.old.tsv oracle/capture/edits.old.tsv \
+    --layout avro-jatiyo --style old --out tests/corpus/avro-jatiyo.old.unicode.jsonl
+```
+
+`oracle/capture/keys.*.tsv` is the key script (decimal virtual keys); the
+`edits.*.tsv` beside it is what the Delphi engine answered. The corpus cases
+`c0002xx` (old) and `c0003xx` (modern) are those captures, imported.
 
 ## Limits of what this can capture
 

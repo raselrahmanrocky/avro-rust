@@ -66,8 +66,10 @@ pub fn render(
         return Err("the layout id must not be empty".to_owned());
     }
 
-    let keys = parse_keys(keys_tsv)?;
-    let captures = parse_edits(edits_tsv)?;
+    // Delphi's TStringList.SaveToFile writes a UTF-8 BOM; it is not part of
+    // the first case id.
+    let keys = parse_keys(keys_tsv.strip_prefix('\u{feff}').unwrap_or(keys_tsv))?;
+    let captures = parse_edits(edits_tsv.strip_prefix('\u{feff}').unwrap_or(edits_tsv))?;
 
     let mut out = String::new();
     for (id, fields) in &captures {
@@ -268,6 +270,16 @@ mod tests {
         assert_eq!(key_name(0x20).expect("space"), "space");
         assert_eq!(key_name(0x4A).expect("J"), "j");
         assert_eq!(key_name(0x60).expect("numpad 0"), "num0");
+    }
+
+    #[test]
+    fn a_utf8_bom_on_the_capture_is_not_part_of_the_first_id() {
+        let keys = "\u{feff}c1\t74\n";
+        let edits = "\u{feff}c1\t0|ক\n";
+        let body = render(keys, edits, "avro-jatiyo", "modern").expect("the BOM is ignored");
+        let case: serde_json::Value =
+            serde_json::from_str(body.lines().next().expect("a line")).expect("valid JSON");
+        assert_eq!(case["id"], "c1");
     }
 
     #[test]
