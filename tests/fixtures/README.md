@@ -4,7 +4,9 @@
 
 The `National (Jatiya)` layout Avro ships, used by
 `crates/avro-core/tests/jatiya_end_to_end.rs` to run the real reader and the real
-engine against a real key map.
+engine against a real key map. `corpus run` reaches it through the corpus id
+`avro-jatiyo`; the alias lives in `crates/avro-cli/src/corpus.rs` because the
+file is named after the layout, not the shorter corpus id.
 
 **Provenance.** `assets/keyboard-layouts/National (Jatiya).avrolayout` from the
 Avro source tree, which is MPL-2.0 (see `LICENSE`). The file is otherwise

@@ -24,7 +24,7 @@ writing one is a sign the file was edited by hand.
 | `layout` | Layout id (plan Appendix B). |
 | `style` | `modern` or `old`. |
 | `mode` | `unicode` or `ansi`. |
-| `keys` | Logical key names, not scancodes, so the corpus is portable: `"k"`, `"sh"`, `"backspace"`. |
+| `keys` | Logical key names, not scancodes, so the corpus is portable: `"j"`, `"oem3"`, `"num0"`, `"backspace"`, `"space"`. |
 | `expected.edits` | The **edit stream**: what the engine hands the shell, in order. |
 | `expected.final` | The text the document holds after all edits are applied. |
 | `source` | `hand` (written from the plan, provisional) or `delphi` (emitted by the oracle harness). Absent means `hand`. |
@@ -38,6 +38,25 @@ writing one is a sign the file was edited by hand.
    erase/append split is a regression even when the final text matches,
    because it changes what the host application sees — the whole point of the
    rewrite is to stop hosts seeing backspaces.
+
+## Empty edits
+
+There is exactly one edit per key, so a key that changes nothing is written as
+`{"erase":0,"text":""}` rather than omitted. That covers a swallowed key (a
+buffered old-style kar, a backspace that only cancels one) and a key the engine
+passes to the host (space, an unmapped character). `final` is the document the
+*engine's* edits produce; text the host types itself is not in it.
+
+## Layout fixtures
+
+`corpus run` loads `<layout>.avrolayout` from `tests/fixtures/`, with one
+alias: `avro-jatiyo` is the shipped `national-jatiya.avrolayout`. A layout with
+no fixture is an error, not a skip. The `avrophonetic*` id routes to the
+phonetic engine, which is not ported, so it cannot be a `corpus run` case yet.
+
+The `avro-phonetic` cases that described the phonetic grammar live in
+`tests/corpus-phonetic/` and are outside the runnable gate; see the README
+there.
 
 ## Provenance, and why it is a field
 

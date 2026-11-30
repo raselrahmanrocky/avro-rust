@@ -1,0 +1,7 @@
+# source=hand — old-style fixed-layout scaffolding on the shipped National
+# (Jatiya) layout, derived from the ported rules and docs/PARITY.md. A key that
+# produces no visible edit is written as {"erase":0,"text":""}. Not oracle
+# output (tests/corpus/SCHEMA.md).
+{"id":"c000102","layout":"avro-jatiyo","style":"old","mode":"unicode","keys":["v","g","j"],"expected":{"edits":[{"erase":0,"text":"র"},{"erase":0,"text":"্"},{"erase":0,"text":"ক"}],"final":"র্ক"},"source":"hand"}
+{"id":"c000107","layout":"avro-jatiyo","style":"old","mode":"unicode","keys":["d","j"],"expected":{"edits":[{"erase":0,"text":""},{"erase":0,"text":"কি"}],"final":"কি"},"source":"hand"}
+{"id":"c000108","layout":"avro-jatiyo","style":"old","mode":"unicode","keys":["j","d","backspace"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":""},{"erase":0,"text":""}],"final":"ক"},"source":"hand"}

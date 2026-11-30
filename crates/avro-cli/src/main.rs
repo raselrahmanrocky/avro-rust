@@ -20,9 +20,9 @@ ARGS:
     <path>            a corpus file, or a directory of *.jsonl files
 
 OPTIONS:
-    --report-only     report mismatches but exit 0 (Phase 0: the engine is a stub)
+    --report-only     report mismatches but exit 0
     --engine rust     the only engine that exists
-    --compare delphi  needs the oracle corpus, which does not exist yet
+    --compare delphi  needs at least one `\"source\": \"delphi\"` case
 
   `oracle import` transcribes a capture from oracle/AvroOracle.exe into corpus
   lines labelled \"source\": \"delphi\"; see oracle/README.md.
@@ -96,18 +96,17 @@ fn corpus_command(args: &[String]) -> Result<ExitCode, String> {
     if paths.is_empty() {
         return Err(format!("missing corpus path\n\n{USAGE}"));
     }
-    if let Some(engine) = compare {
-        if engine != "rust" {
+    if let Some(engine) = &compare {
+        if engine != "rust" && engine != "delphi" {
             return Err(format!(
-                "comparing against `{engine}` needs the Delphi oracle corpus, which does not \
-                 exist yet (docs/DECISIONS.md R-D5)"
+                "unknown comparison target `{engine}`: expected `rust` or `delphi`"
             ));
         }
     }
 
     match verb.as_str() {
         "validate" => validate(&paths),
-        "run" => run_corpus(&paths, report_only),
+        "run" => run_corpus(&paths, report_only, compare.as_deref()),
         other => Err(format!("unknown corpus verb `{other}`")),
     }
 }
@@ -198,11 +197,22 @@ fn validate(paths: &[String]) -> Result<ExitCode, String> {
     }
 }
 
-fn run_corpus(paths: &[String], report_only: bool) -> Result<ExitCode, String> {
+fn run_corpus(
+    paths: &[String],
+    report_only: bool,
+    compare: Option<&str>,
+) -> Result<ExitCode, String> {
     let corpus = corpus::load_many(paths)?;
+    if compare == Some("delphi") && corpus.counts().delphi == 0 {
+        return Err(
+            "comparing against `delphi` needs at least one corpus case with \
+             `\"source\": \"delphi\"`; none were loaded (docs/DECISIONS.md R-D5)"
+                .to_owned(),
+        );
+    }
     let report = corpus::run(&corpus);
 
-    println!("avro-cli corpus run (engine: rust, Phase 0 stub)");
+    println!("avro-cli corpus run (engine: rust)");
     println!(
         "  cases: {}  matched: {}  mismatched: {}",
         report.total,

@@ -4,11 +4,28 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use avro_core::{Edit, Engine, KeyEvent, LayoutId, OutputMode, Phase, StubEngine, TypingStyle};
+use avro_core::layout::keymap::{self, Suffix};
+use avro_core::layout::{Layout, avrolayout};
+use avro_core::{
+    Edit, Engine, KeyEvent, LayoutId, ModernEngine, OldEngine, OutputMode, Phase, TypingStyle,
+    dispatch,
+};
 use serde::Deserialize;
 
 /// Virtual key of Backspace, as the shells will normalise it.
 const BACKSPACE_VK: u32 = 0x08;
+
+/// Virtual key of Space. The engines distinguish it from a text event.
+const SPACE_VK: u32 = 0x20;
+
+/// Where the shipped `.avrolayout` fixtures live, relative to the repo root.
+const FIXTURES: &str = "tests/fixtures";
+
+/// Corpus layout ids whose fixture file is not named after the id.
+///
+/// `avro-jatiyo` is the id the oracle importer and the corpus use; the file is
+/// the shipped layout, named after the layout itself.
+const LAYOUT_FILES: &[(&str, &str)] = &[("avro-jatiyo", "national-jatiya.avrolayout")];
 
 /// One corpus case: a key script and the edit stream it must produce.
 #[derive(Debug, Deserialize)]
@@ -188,14 +205,10 @@ pub fn validate(corpus: &Corpus) -> Vec<String> {
                 case.id
             )),
         }
-        for (index, edit) in case.expected.edits.iter().enumerate() {
-            if edit.erase == 0 && edit.text.is_empty() {
-                problems.push(format!(
-                    "{}: edit {index} erases nothing and inserts nothing",
-                    case.id
-                ));
-            }
-        }
+        // An empty edit is meaningful: the engine consumed the key (a buffered
+        // kar, a backspace that only cancels one) or passed it to the host.
+        // There is exactly one edit per key, so leaving it out would misalign
+        // the stream; `{erase:0, text:""}` is how it is written down.
     }
 
     problems
@@ -222,12 +235,22 @@ pub struct RunReport {
 }
 
 /// Replays every case through the Rust engine.
+///
+/// The fixture directory defaults to `tests/fixtures` under the current
+/// directory, then to the one next to this crate — enough for `cargo run` from
+/// the repo root and for `cargo test`.
 #[must_use]
 pub fn run(corpus: &Corpus) -> RunReport {
+    run_with(corpus, &default_fixtures())
+}
+
+/// Replays every case through the Rust engine, reading layouts from `fixtures`.
+#[must_use]
+pub fn run_with(corpus: &Corpus, fixtures: &Path) -> RunReport {
     let mut report = RunReport::default();
     for case in corpus.cases() {
         report.total += 1;
-        match run_case(case) {
+        match run_case(case, fixtures) {
             None => report.matched += 1,
             Some(detail) => report.mismatches.push(Mismatch {
                 id: case.id.clone(),
@@ -239,24 +262,75 @@ pub fn run(corpus: &Corpus) -> RunReport {
 }
 
 /// Runs one case; `None` means it matched.
-fn run_case(case: &Case) -> Option<String> {
+fn run_case(case: &Case, fixtures: &Path) -> Option<String> {
     let Some(mode) = OutputMode::parse(&case.mode) else {
         return Some(format!("unknown mode `{}`", case.mode));
     };
-    if let Err(error) = TypingStyle::parse(&case.style) {
-        return Some(error.to_string());
+    let Ok(style) = TypingStyle::parse(&case.style) else {
+        return Some(format!("unknown style `{}`", case.style));
+    };
+    if mode != OutputMode::Unicode {
+        return Some(
+            "ANSI corpus cases cannot run until the UnicodeToBijoy2000 converter is ported"
+                .to_owned(),
+        );
     }
 
-    let mut engine = StubEngine::new();
-    let _ = engine.set_layout(LayoutId::new(case.layout.as_str()));
+    // The corpus style is the setting the Delphi dispatcher reads, so route
+    // through the same rule rather than picking an engine by hand.
+    let layout_id = LayoutId::new(case.layout.as_str());
+    match dispatch::route(&layout_id, style == TypingStyle::Old) {
+        dispatch::EngineRoute::Phonetic => {
+            return Some(format!(
+                "layout `{}` routes to the phonetic engine, which is not ported",
+                case.layout,
+            ));
+        }
+        dispatch::EngineRoute::Fixed { style: routed } if routed != style => {
+            return Some(format!(
+                "style `{}` does not match the routed style `{}`",
+                case.style,
+                routed.as_str(),
+            ));
+        }
+        dispatch::EngineRoute::Fixed { .. } => {}
+    }
+
+    let layout = match load_fixture(fixtures, &case.layout) {
+        Ok(layout) => layout,
+        Err(error) => return Some(error),
+    };
+    if !layout.styles.contains(&style) {
+        return Some(format!(
+            "layout `{}` does not declare the `{}` style",
+            case.layout,
+            style.as_str(),
+        ));
+    }
+
+    let mut engine: Box<dyn Engine> = match style {
+        TypingStyle::Modern => Box::new(ModernEngine::new(layout)),
+        TypingStyle::Old => Box::new(OldEngine::new(layout)),
+    };
     engine.set_mode(mode);
 
+    // One edit per key. A swallowed key (a buffered kar, a backspace that only
+    // cancels one) has no text and is written `{erase:0, text:""}`, exactly like
+    // a key the engine passes to the host; `swallow` is a shell concern and is
+    // not part of the corpus contract (tests/corpus/SCHEMA.md).
     let mut edits = Vec::with_capacity(case.keys.len());
     for key in &case.keys {
-        edits.push(engine.key(key_event(key)));
+        let event = match key_event(key) {
+            Ok(event) => event,
+            Err(error) => return Some(error),
+        };
+        edits.push(engine.key(event));
     }
 
-    let document = replay(&edits);
+    let document = match replay(&edits) {
+        Ok(document) => document,
+        Err(error) => return Some(error),
+    };
     if document != case.expected.final_text {
         return Some(format!(
             "expected final {:?}, got {:?}",
@@ -281,32 +355,228 @@ fn run_case(case: &Case) -> Option<String> {
     None
 }
 
-/// Translates a logical key name into an event.
-fn key_event(key: &str) -> KeyEvent {
-    match key {
-        "backspace" => KeyEvent::key(BACKSPACE_VK, Phase::Down),
-        "space" => KeyEvent::text(' '),
-        other => other
-            .chars()
-            .next()
-            .map_or_else(|| KeyEvent::key(0, Phase::Down), KeyEvent::text),
+/// The fixture directory used when the caller does not name one.
+fn default_fixtures() -> PathBuf {
+    let from_cwd = PathBuf::from(FIXTURES);
+    if from_cwd.is_dir() {
+        from_cwd
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
     }
 }
 
-/// Replays an edit stream onto a document.
+/// Finds and parses the `.avrolayout` fixture for a corpus layout id.
+fn load_fixture(fixtures: &Path, layout: &str) -> Result<Layout, String> {
+    let mut candidates = vec![format!("{layout}.avrolayout")];
+    for (id, file) in LAYOUT_FILES {
+        if *id == layout {
+            candidates.push((*file).to_owned());
+        }
+    }
+
+    for candidate in candidates {
+        let path = fixtures.join(&candidate);
+        if !path.is_file() {
+            continue;
+        }
+        let xml = fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let parsed =
+            avrolayout::parse(&xml).map_err(|error| format!("{}: {error}", path.display()))?;
+        if !parsed.ignored_keys.is_empty() {
+            return Err(format!(
+                "{}: the build does not model these keys: {}",
+                path.display(),
+                parsed.ignored_keys.join(", "),
+            ));
+        }
+        return Ok(parsed.layout);
+    }
+
+    Err(format!(
+        "no `.avrolayout` fixture for layout `{layout}` under {}",
+        fixtures.display(),
+    ))
+}
+
+/// Translates a logical key name into an event.
+fn key_event(key: &str) -> Result<KeyEvent, String> {
+    match key {
+        "backspace" => Ok(KeyEvent::key(BACKSPACE_VK, Phase::Down)),
+        "space" => Ok(KeyEvent::key(SPACE_VK, Phase::Down)),
+        other => vk_for_logical_name(other)
+            .map(|vk| KeyEvent::key(vk, Phase::Down))
+            .ok_or_else(|| format!("unknown key name `{other}`")),
+    }
+}
+
+/// The inverse of [`keymap::legacy_name`] for a corpus's logical key names.
 ///
-/// Phase 0 approximates TSF's UTF-16 unit count with characters: every corpus
-/// case today is Bengali BMP text, where the two are the same. The real host
-/// model counts code units, and the difference is recorded in
-/// `tests/corpus/SCHEMA.md`.
-fn replay(edits: &[Edit]) -> String {
+/// The corpus spells a key the way the importer does: the legacy base name
+/// without `Key_`/`_Normal`, lower-cased (`j`, `oem3`, `num0`). Scanning the
+/// named keys once per lookup is fine here; this is the CLI, not the key path.
+fn vk_for_logical_name(name: &str) -> Option<u32> {
+    for vk in 0x00..=0xFF {
+        for suffix in [Suffix::Normal, Suffix::Numpad] {
+            let Some(legacy) = keymap::legacy_name(vk, suffix) else {
+                continue;
+            };
+            let base = legacy.strip_prefix("Key_").unwrap_or(&legacy);
+            let base = base.strip_suffix("_Normal").unwrap_or(base);
+            if base.eq_ignore_ascii_case(name) {
+                return Some(vk);
+            }
+        }
+    }
+    None
+}
+
+/// Replays an edit stream onto a document, in UTF-16 code units.
+fn replay(edits: &[Edit]) -> Result<String, String> {
     let mut document = String::new();
-    for edit in edits {
-        let mut kept: Vec<char> = document.chars().collect();
-        let keep = kept.len().saturating_sub(edit.erase as usize);
-        kept.truncate(keep);
-        document = kept.into_iter().collect();
+    for (index, edit) in edits.iter().enumerate() {
+        let mut left = edit.erase as usize;
+        while left > 0 {
+            let ch = document.chars().next_back().ok_or_else(|| {
+                format!("edit {index}: erase goes past the start of the document")
+            })?;
+            if ch.len_utf16() > left {
+                return Err(format!("edit {index}: erase splits a surrogate pair"));
+            }
+            left -= ch.len_utf16();
+            document.pop();
+        }
         document.push_str(&edit.insert);
     }
-    document
+    Ok(document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+    }
+
+    fn edit(erase: u32, text: &str) -> ExpectedEdit {
+        ExpectedEdit {
+            erase,
+            text: text.to_owned(),
+        }
+    }
+
+    fn case(
+        id: &str,
+        layout: &str,
+        style: &str,
+        keys: &[&str],
+        edits: Vec<ExpectedEdit>,
+        text: &str,
+    ) -> Case {
+        Case {
+            id: id.to_owned(),
+            layout: layout.to_owned(),
+            style: style.to_owned(),
+            mode: "unicode".to_owned(),
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+            expected: Expected {
+                edits,
+                final_text: text.to_owned(),
+            },
+            source: Some("hand".to_owned()),
+        }
+    }
+
+    #[test]
+    fn the_shipped_jatiya_fixture_runs_through_the_real_modern_engine() {
+        let case = case(
+            "t-modern",
+            "avro-jatiyo",
+            "modern",
+            &["j", "g", "k"],
+            vec![edit(0, "ক"), edit(0, "্"), edit(0, "ত")],
+            "ক্ত",
+        );
+        assert_eq!(run_case(&case, &fixtures()), None);
+    }
+
+    #[test]
+    fn an_old_case_records_a_swallowed_key_as_an_empty_edit() {
+        let case = case(
+            "t-old",
+            "avro-jatiyo",
+            "old",
+            &["j", "d", "backspace"],
+            vec![edit(0, "ক"), edit(0, ""), edit(0, "")],
+            "ক",
+        );
+        assert_eq!(run_case(&case, &fixtures()), None);
+    }
+
+    #[test]
+    fn an_unknown_key_name_is_an_error() {
+        let case = case(
+            "t-unknown",
+            "avro-jatiyo",
+            "modern",
+            &["sh"],
+            vec![edit(0, "ক্ষ")],
+            "ক্ষ",
+        );
+        let error = run_case(&case, &fixtures()).expect("the unknown key must be refused");
+        assert!(error.contains("unknown key name `sh`"), "{error}");
+    }
+
+    #[test]
+    fn a_phonetic_layout_is_refused_instead_of_run_on_a_fixed_engine() {
+        let case = case(
+            "t-phonetic",
+            "avrophonetic*",
+            "modern",
+            &["k"],
+            vec![edit(0, "ক")],
+            "ক",
+        );
+        let error = run_case(&case, &fixtures()).expect("the phonetic route must be refused");
+        assert!(error.contains("phonetic engine"), "{error}");
+    }
+
+    #[test]
+    fn logical_names_are_the_inverse_of_the_legacy_names() {
+        for (name, vk) in [("j", 0x4A), ("oem3", 0xC0), ("num0", 0x60), ("1", 0x31)] {
+            assert_eq!(vk_for_logical_name(name), Some(vk), "{name}");
+        }
+        assert_eq!(vk_for_logical_name("sh"), None);
+        assert_eq!(key_event("backspace").expect("backspace").vk, BACKSPACE_VK);
+        assert_eq!(key_event("space").expect("space").vk, SPACE_VK);
+    }
+
+    #[test]
+    fn replay_counts_utf16_code_units_not_characters() {
+        // A non-BMP character is two UTF-16 units; an erase of one is invalid.
+        let edits = vec![Edit::replace(0, "𝄞"), Edit::replace(1, "")];
+        let error = replay(&edits).expect_err("a split surrogate must be refused");
+        assert!(error.contains("splits a surrogate pair"), "{error}");
+
+        let edits = vec![Edit::replace(0, "𝄞"), Edit::replace(2, "ক")];
+        assert_eq!(replay(&edits).expect("a whole pair erases"), "ক");
+    }
+
+    #[test]
+    fn the_shipped_corpus_runs_clean() {
+        let corpus = load_many(&[Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus")
+            .display()
+            .to_string()])
+        .expect("the corpus loads");
+        let report = run_with(&corpus, &fixtures());
+        assert_eq!(
+            report.mismatches.len(),
+            0,
+            "mismatches: {:#?}",
+            report.mismatches,
+        );
+        assert_eq!(report.total, corpus.cases().len());
+    }
 }

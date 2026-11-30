@@ -109,9 +109,11 @@ the Delphi engine's edit stream on a corpus the Delphi harness produced
 otherwise. Hand-written cases encode what we *believe* the Delphi engine does,
 which is exactly the assumption a rewrite must not be graded against.
 
-**What it binds.** `corpus run` exits non-zero while any case mismatches; CI
-runs it with `--report-only` only until the oracle corpus exists (see the CI
-comment). Phase 1 cannot be declared done without the oracle.
+**What it binds.** `corpus run` exits non-zero while any case mismatches. The
+hand scaffolding now runs through the real fixed-layout engines and can be
+gated without `--report-only`, but that is still not parity: Phase 1 cannot be
+declared done without the oracle, and `--compare delphi` refuses to run until a
+`"source": "delphi"` case exists.
 
 **What would change it.** Nothing — this is the mechanism that makes the port
 safe. Only the harness itself can change.

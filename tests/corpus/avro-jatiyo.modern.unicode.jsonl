@@ -1,4 +1,11 @@
-# source=hand — digits pass-through and punctuation commit, derived from the
-# Appendix C matrix. Not oracle output (tests/corpus/SCHEMA.md).
-{"id":"c000009","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["1","2","3"],"expected":{"edits":[{"erase":0,"text":"১২৩"}],"final":"১২৩"},"source":"hand"}
-{"id":"c000010","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["."],"expected":{"edits":[{"erase":0,"text":"।"}],"final":"।"},"source":"hand"}
+# source=hand — fixed-layout scaffolding on the shipped National (Jatiya)
+# layout, derived from the ported rules and docs/PARITY.md. Not oracle output
+# (tests/corpus/SCHEMA.md).
+{"id":"c000009","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["1","2","3"],"expected":{"edits":[{"erase":0,"text":"১"},{"erase":0,"text":"২"},{"erase":0,"text":"৩"}],"final":"১২৩"},"source":"hand"}
+{"id":"c000010","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","space"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":""}],"final":"ক"},"source":"hand"}
+{"id":"c000101","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","g","k"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"ত"}],"final":"ক্ত"},"source":"hand"}
+{"id":"c000103","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","d"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ি"}],"final":"কি"},"source":"hand"}
+{"id":"c000104","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","c","h"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ে"},{"erase":1,"text":"ো"}],"final":"কো"},"source":"hand"}
+{"id":"c000105","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","g","oem3"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"\u200c"}],"final":"ক্\u200c"},"source":"hand"}
+{"id":"c000106","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","z","x"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ঁ"},{"erase":1,"text":"োঁ"}],"final":"কোঁ"},"source":"hand"}
+{"id":"c000110","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","period"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"."}],"final":"ক."},"source":"hand"}
