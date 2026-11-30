@@ -25,6 +25,12 @@
 //!    consumed ([`Edit::swallow`]).
 //! 3. **A kar is *spent* on one consonant.** After `ি` + `ক`, the next consonant
 //!    must not pull the same kar again: `জ্বি` + `ত` is `জ্বিত`, not `জ্বতি`.
+//!
+//! The Delphi oracle now covers most of these: space flush (c000208), word-start
+//! backspace (c000212), reph-tail backspace (c000210), double hasanta ZWNJ
+//! (c000207), chandrabindu reorder (c000205), the e-kar→e-kar commit
+//! (c000211), the hasanta→vowel precedence (c000202, c000212). The ANSI
+//! converter and post-base kars still have no oracle evidence.
 
 use avro_layout::{Layout, LayoutError, LayoutId};
 
@@ -461,8 +467,7 @@ impl Core {
                 // space, and a space with no pending kar emits nothing at all.
                 // Typing the space here would spend the key twice, once in the
                 // edit and once in the host.
-                let had = self.kar_active();
-                let run = if had {
+                let run = if self.kar_active() {
                     self.kar_run(false)
                 } else {
                     String::new()

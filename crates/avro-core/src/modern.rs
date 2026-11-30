@@ -214,6 +214,23 @@ impl Core {
                 return Edit::noop();
             }
 
+            // A word behind the caret with no Bengali text to delete (only a
+            // hasanta / joiner / reph run that was never put on the screen):
+            // the press cancels the pending run and the host deletes the saved
+            // consonant behind it. Captured from the Delphi engine (corpus
+            // c000503, c000510, c000511, c000512, c000513, c000514, c000516):
+            // `j, g, j, backspace` → `ক্` then nothing, `j, g, x, backspace` →
+            // `ও` then nothing, `j, d, backspace` → `ই` then nothing.
+            //
+            // The pending run is always empty here: the only backspace a pending
+            // hasanta can meet before a consonant is the reph-tail case, which
+            // deletes the consonant itself and is handled above.
+            let pending = self.word.shown.chars().filter(|c| matches!(*c, B_HASANTA | ZWJ | ZWNJ)).count();
+            if pending == len && !self.word.is_empty() && self.pending_host_chars == 0 {
+                self.reset_word();
+                return Edit::swallow();
+            }
+
             // Nothing of ours behind the caret but the word just typed: the
             // engine forgets the word and lets the host's own backspace remove
             // the character. Captured from the Delphi engine: `j, backspace`

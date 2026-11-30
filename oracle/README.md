@@ -86,11 +86,14 @@ LAYOUT="$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")"
 ./oracle/bin/AvroOracle.exe "$LAYOUT" modern oracle/capture/keys.modern.tsv oracle/capture/edits.modern.tsv
 avro-cli oracle import oracle/capture/keys.old.tsv oracle/capture/edits.old.tsv \
     --layout avro-jatiyo --style old --out tests/corpus/avro-jatiyo.old.unicode.jsonl
+avro-cli oracle import oracle/capture/keys.modern.tsv oracle/capture/edits.modern.tsv \
+    --layout avro-jatiyo --style modern --out tests/corpus/avro-jatiyo.modern.unicode.jsonl
 ```
 
 `oracle/capture/keys.*.tsv` is the key script (decimal virtual keys); the
 `edits.*.tsv` beside it is what the Delphi engine answered. The corpus cases
-`c0002xx` (old) and `c0003xx` (modern) are those captures, imported.
+`c0002xx` (old) and `c0003xx` (modern) are the first capture block; `c0004xx`
+(old) and `c0005xx` (modern) are the second, added in this step.
 
 ## Limits of what this can capture
 

@@ -83,6 +83,9 @@ pub fn render(
                 fields.len(),
             ));
         }
+        if virtual_keys.iter().copied().any(|vk| vk == 0xFF) {
+            return Err(format!("`{id}` mentions a reserved probe key (0xFF)"));
+        }
 
         let names = virtual_keys
             .iter()

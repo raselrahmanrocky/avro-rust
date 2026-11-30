@@ -401,13 +401,12 @@ fn load_fixture(fixtures: &Path, layout: &str) -> Result<Layout, String> {
 
 /// Translates a logical key name into an event.
 fn key_event(key: &str) -> Result<KeyEvent, String> {
-    match key {
-        "backspace" => Ok(KeyEvent::key(BACKSPACE_VK, Phase::Down)),
-        "space" => Ok(KeyEvent::key(SPACE_VK, Phase::Down)),
-        other => vk_for_logical_name(other)
-            .map(|vk| KeyEvent::key(vk, Phase::Down))
-            .ok_or_else(|| format!("unknown key name `{other}`")),
-    }
+    let vk = match key {
+        "backspace" => BACKSPACE_VK,
+        "space" => SPACE_VK,
+        other => vk_for_logical_name(other).ok_or_else(|| format!("unknown key name `{other}`"))?,
+    };
+    Ok(KeyEvent::key(vk, Phase::Down))
 }
 
 /// The inverse of [`keymap::legacy_name`] for a corpus's logical key names.
