@@ -47,6 +47,12 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
   fixture instead of `StubEngine`. That makes the hand cases executable, not
   observed: every row above remains `stubbed` until a `"source": "delphi"`
   case exists (R-D5).
+- c000102 types `v g j`, the natural logical reph sequence; the Jatiya fixture
+  has no single reph key, so this case does not exercise the separate
+  "reph moves in front of the consonant" path (the unit test does). c000105
+  covers `্` + ZWNJ only; ZWJ and the other Shift-dependent variants stay out
+  of capture for the reason in `oracle/README.md` ("Limits of what this can
+  capture").
 
 ## Sample-corpus caveat
 
