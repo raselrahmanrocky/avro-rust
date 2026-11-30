@@ -1,6 +1,7 @@
-# source=hand — fixed-layout scaffolding on the shipped National (Jatiya)
-# layout, derived from the ported rules and docs/PARITY.md. Not oracle output
-# (tests/corpus/SCHEMA.md).
+# c0000xx/c0001xx: source=hand — fixed-layout scaffolding on the shipped
+# National (Jatiya) layout, derived from the ported rules and docs/PARITY.md.
+# c0003xx: source=delphi — captured from the shipped Delphi engine by
+# oracle/AvroOracle.exe (oracle/capture/, keys.modern.tsv); unshifted keys only.
 {"id":"c000009","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["1","2","3"],"expected":{"edits":[{"erase":0,"text":"১"},{"erase":0,"text":"২"},{"erase":0,"text":"৩"}],"final":"১২৩"},"source":"hand"}
 {"id":"c000010","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","space"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":""}],"final":"ক"},"source":"hand"}
 {"id":"c000101","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","g","k"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"ত"}],"final":"ক্ত"},"source":"hand"}
@@ -9,3 +10,17 @@
 {"id":"c000105","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","g","oem3"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"\u200c"}],"final":"ক্\u200c"},"source":"hand"}
 {"id":"c000106","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","z","x"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ঁ"},{"erase":1,"text":"োঁ"}],"final":"কোঁ"},"source":"hand"}
 {"id":"c000110","layout":"avro-jatiyo","style":"modern","mode":"unicode","keys":["j","period"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"."}],"final":"ক."},"source":"hand"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"ত"}],"final":"ক্ত"},"id":"c000301","keys":["j","g","k"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ই"},{"erase":0,"text":"ক"}],"final":"ইক"},"id":"c000302","keys":["d","j"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"র"},{"erase":0,"text":"্"},{"erase":0,"text":"ক"}],"final":"কর্ক"},"id":"c000303","keys":["j","v","g","j"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"র"},{"erase":0,"text":"্"},{"erase":1,"text":""}],"final":"কর"},"id":"c000304","keys":["j","v","g","backspace"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ঁ"},{"erase":0,"text":"্"},{"erase":1,"text":"ও"}],"final":"কঁও"},"id":"c000305","keys":["j","z","g","x"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ে"},{"erase":1,"text":"ো"}],"final":"কো"},"id":"c000306","keys":["j","c","h"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"র"},{"erase":0,"text":"্"},{"erase":0,"text":"‌"}],"final":"কর্‌"},"id":"c000307","keys":["j","v","g","oem3"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":""}],"final":"ক"},"id":"c000308","keys":["j","space"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"র"},{"erase":0,"text":"্"},{"erase":0,"text":"ক"}],"final":"র্ক"},"id":"c000309","keys":["v","g","j"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"র"},{"erase":0,"text":"্"},{"erase":0,"text":"ক"},{"erase":3,"text":"ক"}],"final":"ক"},"id":"c000310","keys":["v","g","j","backspace"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ি"},{"erase":0,"text":"ই"}],"final":"কিই"},"id":"c000311","keys":["j","d","d"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ই"},{"erase":0,"text":""}],"final":"ই"},"id":"c000312","keys":["d","backspace"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"‌"}],"final":"ক্‌"},"id":"c000313","keys":["j","g","g"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"ম"}],"final":"ক্ম"},"id":"c000314","keys":["j","g","m"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"modern"}
