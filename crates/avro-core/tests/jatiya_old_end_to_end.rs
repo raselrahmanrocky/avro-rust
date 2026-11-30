@@ -85,7 +85,9 @@ fn a_space_flushes_the_pending_kar() {
     screen.press(&mut engine, "D", false); // ি — buffered
     screen.press_vk(&mut engine, VK_SPACE, false);
 
-    assert_eq!(screen.text, "ি ", "the kar becomes text before the space");
+    // The engine types the kar; the space itself is the host's (captured from
+    // the Delphi engine, corpus case c000208), so it is not in the edit stream.
+    assert_eq!(screen.text, "ি", "the kar becomes text before the space");
     assert_eq!(engine.pending_kar(), None);
 }
 

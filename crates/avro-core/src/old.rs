@@ -455,19 +455,24 @@ impl Core {
                 }
             }
             VK_SPACE => {
-                // The pending run becomes text before the delimiter. The Pascal
-                // lets the host type the space and only flushes the run; typing
-                // it here leaves the document identical and keeps the key
-                // consumed, so a shell cannot end up with two spaces.
+                // The pending run becomes text before the delimiter; the space
+                // itself is the host's to type. Captured from the Delphi engine
+                // (corpus c000208): `j, space` emits the `ক` and nothing for the
+                // space, and a space with no pending kar emits nothing at all.
+                // Typing the space here would spend the key twice, once in the
+                // edit and once in the host.
                 let had = self.kar_active();
-                let mut run = if had {
+                let run = if had {
                     self.kar_run(false)
                 } else {
                     String::new()
                 };
                 self.clear_run();
-                run.push(' ');
-                (Emit::Type(run), true)
+                if run.is_empty() {
+                    (Emit::Pass, true)
+                } else {
+                    (Emit::TypePass(run), true)
+                }
             }
             _ => self.dispatch_text(key, single, text),
         }

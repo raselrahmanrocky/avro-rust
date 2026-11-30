@@ -214,22 +214,15 @@ impl Core {
                 return Edit::noop();
             }
 
-            // Nothing of ours behind the caret but the word just typed: erase it
-            // whole. The Pascal leaves the last character to the host's own
-            // backspace, which nets out to the same edit.
-            let erase: u32 = self
-                .word
-                .shown
-                .chars()
-                .map(|ch| ch.len_utf16() as u32)
-                .sum();
+            // Nothing of ours behind the caret but the word just typed: the
+            // engine forgets the word and lets the host's own backspace remove
+            // the character. Captured from the Delphi engine: `j, backspace`
+            // emits nothing, while `j, j, backspace` erases one (corpus
+            // c000312, and `d`/`j` give the same answer). Erasing here would
+            // spend the key twice once the host deletes as well.
             self.reset_word();
             self.previous.clear();
-            return if erase == 0 {
-                Edit::noop()
-            } else {
-                Edit::replace(erase, "")
-            };
+            return Edit::noop();
         }
 
         if reph_tail {
@@ -684,12 +677,14 @@ mod tests {
     }
 
     #[test]
-    fn backspace_on_a_single_character_erases_the_word() {
+    fn backspace_on_a_single_character_is_left_to_the_host() {
         let mut engine = engine();
         press(&mut engine, KEY_A);
 
+        // The engine forgets the word; the host deletes the character itself.
+        // Captured from the Delphi engine (`j, backspace` emits nothing).
         let edit = press(&mut engine, VK_BACK);
-        assert_eq!(edit.erase, 1);
+        assert_eq!(edit, Edit::noop());
         assert_eq!(engine.buffer(), "");
     }
 
