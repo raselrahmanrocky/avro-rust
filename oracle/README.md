@@ -58,14 +58,17 @@ transcription may not repair the oracle.
 
 ```
 Classes\clsEnglishToBangla.pas(335) Error: E2003 Undeclared identifier: 'EnableJoNukta'
+Classes\clsEnglishToBangla.pas(616) Error: E2003 Undeclared identifier: 'EnableJoNukta'
 Classes\clsE2BCharBased.pas(30) Fatal: F2063 Could not compile used unit 'clsEnglishToBangla.pas'
 ```
 
 The unit's interface `uses` only `classes`, `sysutils`, `StrUtils`
-(`clsEnglishToBangla.pas:5-8`), but it reads `EnableJoNukta`, which is declared
-in `Units/uRegistrySettings.pas:87` and used nowhere else in that unit's scope.
-Adding `uRegistrySettings` to that `uses` clause fixes it, and that is the
-maintainer's call — this repository is read-only and must not patch it.
+(`clsEnglishToBangla.pas:5-8`), but it reads `EnableJoNukta` at
+`clsEnglishToBangla.pas:335` and `clsEnglishToBangla.pas:616`. The identifier is
+declared in `Units/uRegistrySettings.pas:87` and used nowhere else in that
+unit's scope. Adding `uRegistrySettings` to that `uses` clause fixes both
+errors, and that is the maintainer's call — this repository is read-only and
+must not patch it.
 
 Two smaller obstacles were already cleared and are encoded in `build.sh`:
 `clsRegistry_XMLSetting.pas` includes `../ProjectDefines.inc`, which dcc32
