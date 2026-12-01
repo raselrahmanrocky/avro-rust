@@ -18,6 +18,14 @@ const BACKSPACE_VK: u32 = 0x08;
 /// Virtual key of Space. The engines distinguish it from a text event.
 const SPACE_VK: u32 = 0x20;
 
+/// Virtual key of Escape. It is a caret-moving key, and in old style it also
+/// releases a buffered pre-base kar (corpus c001602).
+const ESCAPE_VK: u32 = 0x1B;
+
+/// Virtual key of F1, a key the layout has no glyph for. The corpus uses it as
+/// the control that shows the release is any unmapped key's, not Escape's.
+const F1_VK: u32 = 0x70;
+
 /// Where the shipped `.avrolayout` fixtures live, relative to the repo root.
 const FIXTURES: &str = "tests/fixtures";
 
@@ -422,6 +430,8 @@ fn key_event(key: &str) -> Result<KeyEvent, String> {
     }
     let vk = match rest {
         "backspace" => BACKSPACE_VK,
+        "escape" => ESCAPE_VK,
+        "f1" => F1_VK,
         "space" => SPACE_VK,
         other => vk_for_logical_name(other).ok_or_else(|| format!("unknown key name `{other}`"))?,
     };
@@ -584,6 +594,8 @@ mod tests {
         }
         assert_eq!(vk_for_logical_name("sh"), None);
         assert_eq!(key_event("backspace").expect("backspace").vk, BACKSPACE_VK);
+        assert_eq!(key_event("escape").expect("escape").vk, ESCAPE_VK);
+        assert_eq!(key_event("f1").expect("f1").vk, F1_VK);
         assert_eq!(key_event("space").expect("space").vk, SPACE_VK);
     }
 

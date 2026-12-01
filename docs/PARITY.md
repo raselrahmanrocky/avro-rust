@@ -15,7 +15,7 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 | 7 | Chandrabindu auto-fix | **done** (both) | c000205, c000305, c000411, c000505, c000508, c000515 | 1.4 |
 | 8 | Toggle-on-backspace (old/ANSI only) | **done** (old Unicode kar cancel) | c000212 | 1.4 |
 | 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, shifted punctuation, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708, c000807, c000808, c000809, c000810, c000907, c000908, c000909, c000910, c001007, c001008, c001009, c001107, c001108, c001109 | 1.3 |
-| 10 | Dead keys and escape (`\\`) | stubbed | — (needs oracle) | 1.4 |
+| 10 | Dead keys and escape (`\\`) | **done** for escape (an unmapped key releases a buffered kar); dead keys are not in a typed layout at all | c001601, c001602, c001603, c001604, c001605, c001606, c001607, c001608, c001609, c001610, c001701, c001702, c001703, c001704, c001705, c001706, c001707, c001708, c001709, c001710 | 1.4 |
 
 ## Annotation
 
@@ -115,6 +115,24 @@ capture cannot depend on how the machine was left.
   `ৎ` behind a hasanta (c001405–c001412, c001414, c001505–c001512, c001514).
   They only confirm the layout lookup reaches the fourth modifier state; the
   edit stream is one insertion per press.
+- **Escape and unmapped keys (row 10):** Escape emits no edit of its own, but in
+  old style it *releases the buffered pre-base kar*: `j,d,escape` → `0|ক`, an
+  empty field for the buffered `ি`, then `0|ি` — the kar appears at Escape, not
+  at the kar key. Modern style has nothing to release (`0|ক`, `0|ি`, empty).
+  The capture also shows this is **not Escape's own behaviour**: the same
+  sequence with F1 in its place (`f1`, virtual key 0x70, which the Jatiya
+  layout has no glyph for) releases the kar identically (c001609/c001709,
+  c001610/c001710). What matters is that the press produced no layout glyph;
+  Escape merely qualifies, because no key in this layout is unmapped except the
+  keys outside the map.
+- **Dead keys (row 10):** there is nothing to capture, and that is the finding.
+  `DeadKey` exists only in the phonetic engine — `TAvroPhonetic.ResetDeadKey`
+  forwards to `TCharBased.ResetDeadKey` (`clsE2BCharBased`) — while the typed
+  layouts never read it, which the port already records in `modern.rs`
+  ("`DeadKey` is not read any more"). No `.avrolayout` fixture carries a dead
+  key, and no `SAV_E2B`-free path stores the backslash the checklist names. Dead
+  keys therefore belong to the phonetic work package, not to behaviour 10 of a
+  typed layout.
 - **Anusvara (no row of its own):** j,Shift+Q → `কং` and j,g,Shift+Q → `ক্ং`
   captured for both engines as c001001/c001002 and c001101/c001102. They are
   filed here rather than under a row because the checklist has no anusvara
@@ -134,5 +152,7 @@ behaviour; the rule is R-D5.
 
 - Row 2 (single-key reph) remains stubbed: Jatiya has no standalone reph key;
   reph = র + ্ (v + g).
-- Row 10 (dead keys / escape) remains stubbed: needs oracle cases.
+- Row 10's dead-key half is not a typed-layout behaviour: `DeadKey` lives in
+  the phonetic engine (`clsAvroPhonetic` → `clsE2BCharBased`), so it moves with
+  the phonetic work package rather than with this checklist's escape evidence.
 

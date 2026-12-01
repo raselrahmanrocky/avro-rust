@@ -218,7 +218,12 @@ fn apply(document: &mut String, erase: u32, text: &str) -> Result<(), String> {
 fn key_name(press: &Press) -> Result<String, String> {
     let base = match press.vk {
         0x08 => "backspace".to_owned(),
+        0x1B => "escape".to_owned(),
         0x20 => "space".to_owned(),
+        // A key the layout has no glyph for. It is captured as a control next
+        // to Escape, to show that releasing a buffered kar is not Escape's
+        // own behaviour.
+        0x70 => "f1".to_owned(),
         vk => {
             let legacy = legacy_name(vk, Suffix::Normal)
                 .ok_or_else(|| format!("no layout key for virtual key {vk}"))?;
