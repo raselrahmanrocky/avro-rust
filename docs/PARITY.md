@@ -10,11 +10,11 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 | 2 | Reph — visual reorder, logical append | stubbed | c000102 | 1.4 |
 | 3 | Pre-base kars `ি ে ৈ` — buffered in old style, appended in Unicode | **done** (old + modern) | c000202, c000211, c000302, c000311, c000406, c000502 | 1.3 / 1.4 |
 | 4 | Post-base kars `ী ু ূ ৃ` | **done** (old + modern, partial: unshifted ু ৃ) | c000601, c000602, c000603, c000604, c000701, c000702, c000703, c000704 | 1.3 |
-| 5 | `ো` / `ৌ` split and recombine | **done** (both) | c000206, c000306, c000504 | 1.3 |
-| 6 | ZWJ / ZWNJ (`ি` + ZWNJ, `্` + ZWNJ) | **done** (both) | c000207, c000307, c000409, c000413, c000505, c000508, c000511 | 1.4 |
-| 7 | Chandrabindu auto-fix | **done** (both) | c000205, c000305, c000411, c000508, c000515 | 1.4 |
+| 5 | `ো` / `ৌ` split and recombine | **done** (both) | c000206, c000306, c000413, c000504, c000507 | 1.3 |
+| 6 | ZWJ / ZWNJ (`ি` + ZWNJ, `্` + ZWNJ) | **done** (both; `্` + ZWNJ captured, `ি` + ZWNJ hand-only) | c000207, c000307 | 1.4 |
+| 7 | Chandrabindu auto-fix | **done** (both) | c000205, c000305, c000411, c000505, c000508, c000515 | 1.4 |
 | 8 | Toggle-on-backspace (old/ANSI only) | **done** (old Unicode kar cancel) | c000212 | 1.4 |
-| 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, reph-tail backspace; both) | c000208, c000308, c000405, c000414, c000503, c000507, c000510, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708 | 1.3 |
+| 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708 | 1.3 |
 | 10 | Dead keys and escape (`\\`) | stubbed | — (needs oracle) | 1.4 |
 
 ## Annotation
