@@ -415,3 +415,47 @@ than a third branch.
 **Evidence.** `crates/avro-core/src/{modern,old,typing}.rs`,
 `crates/avro-core/src/dispatch.rs`,
 `crates/avro-core/tests/jatiya_old_end_to_end.rs`.
+
+---
+
+## R-D17: OpenBangla's own Rust crates are the dependency, not a second port
+
+**Decision.** Where OpenBangla already ships a behaviour as a Rust crate, the
+port depends on that crate instead of re-deriving it:
+
+| Crate | Backed by | Licence | What it supplies |
+| --- | --- | --- | --- |
+| `avro-phonetic` | [`rupantor`](https://github.com/OpenBangla/rupantor-rs) 0.3 | MPL-2.0 | Avro Phonetic's rule table and parser |
+| `avro-dict` | [`upodesh`](https://github.com/OpenBangla/upodesh) 0.4 | MIT | the FST word list and the phonetic pattern match |
+
+The rest of the organisation's crates stay unused until a work package needs
+them: `poriborton` (Unicode → Bijoy 2000; it supplies one direction and one
+encoding, so it does not yet answer `avro-ansi`'s V1–V7), `dhoni`
+(Bengali → Roman, for search), `mul` (stemmer), `engreji` (English-in-Bengali
+regex), `riti` (the whole input method library, MPL-2.0), `emoji-cheat-sheet`
+(emoji data).
+
+**Why.** The rewrite's job is the engine and the shells, not a second copy of
+tables that already exist in Rust, are published, and are the ones OpenBangla
+Keyboard ships. Both licences are on plan §2.1's allow-list and pass
+`cargo deny`; MIT is compatible with this repository's MPL-2.0.
+
+**What it binds.** `avro-core` gains `rupantor` and `upodesh` transitively
+(`fst`, `once_cell`, `serde_json`, `stringplus`); none of them is an OS, I/O or
+async crate, so R-D7's rule still holds. Both are parsed once per process
+behind a `OnceLock` — no file is read on the key path. `avro-phonetic` passes
+non-ASCII input through unchanged, because `rupantor` 0.3 slices by byte and
+panics on anything multi-byte; that guard is a bug fix for a dependency, not a
+behaviour of Avro Phonetic.
+
+**MSRV.** The workspace stays at 1.85. `upodesh` and `poriborton` declare
+1.63, `rupantor` declares none; all sit below the workspace MSRV, so resolver 2
+(R-D6) keeps their versions pinned by `Cargo.lock` rather than re-selected by
+MSRV. This is the revisit R-D6 asked for at the first non-path dependency.
+
+**What would change it.** An upstream crate that stops building, takes a
+security advisory, or diverges from the shipped Delphi behaviour on a corpus
+case. A divergence is a bug to file upstream, not a reason to fork quietly.
+
+**Evidence.** `crates/avro-phonetic/src/lib.rs`, `crates/avro-dict/src/lib.rs`,
+`Cargo.toml`, `deny.toml`.

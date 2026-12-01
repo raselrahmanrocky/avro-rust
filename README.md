@@ -6,7 +6,9 @@ InputMethodKit, Linux IBus/Fcitx5.
 
 This repository is in **Phase 0/1**: the workspace and the corpus plumbing are
 in place, and the Unicode halves of the modern and old fixed-layout engines are
-ported. The phonetic engine is still a stub, and nothing here is published.
+ported. The phonetic engine and the dictionary are backed by OpenBangla's own
+Rust crates rather than re-ported (`docs/DECISIONS.md` R-D17), and nothing here
+is published.
 
 ## What is in this repo
 
@@ -14,8 +16,8 @@ ported. The phonetic engine is still a stub, and nothing here is published.
 | --- | --- |
 | `crates/avro-layout` | Layout model, key-name resolution (`keymap`), `.avrolayout` reader |
 | `crates/avro-ansi` | Unicode ↔ ANSI/Bijoy: mapping tables and the stateful reorder |
-| `crates/avro-phonetic` | Phonetic transliteration grammar |
-| `crates/avro-dict` | Trie/FST dictionary, suggestion, autocorrect |
+| `crates/avro-phonetic` | Phonetic transliteration — `rupantor`'s Avro Phonetic grammar |
+| `crates/avro-dict` | Dictionary and suggestion — `upodesh`'s FST word list |
 | `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O |
 | `crates/avro-ffi` | The C ABI surface (plan Appendix A) |
 | `crates/avro-cli` | Corpus validator/runner and, later, the converter |
@@ -28,9 +30,10 @@ ported. The phonetic engine is still a stub, and nothing here is published.
 
 ## What is NOT in this repo
 
-- **Engine behaviour.** `ModernEngine` / `OldEngine` implement the Unicode
+- **Engine behaviour.**   `ModernEngine` / `OldEngine` implement the Unicode
   fixed-layout rules; `StubEngine` remains for shells that are not wired yet.
-  The phonetic engine, the ANSI converter and the dictionary are still stubs.
+  The ANSI converter is still a stub; the phonetic engine and the dictionary
+  delegate to OpenBangla's crates instead of being written again here.
   The behaviours are listed in `docs/PARITY.md` and land one work package at a
   time.
 - **The Delphi oracle corpus.** The corpus cases shipped here are hand-derived
