@@ -25,3 +25,18 @@ themselves, copy the file whole instead of editing this one.
 **Not an oracle.** The expectations in the end-to-end test are derived from the
 ported rules, not captured from the Delphi build; they prove the loader and the
 engine agree with each other, not that either matches Avro (R-D5).
+
+## `bornona.avrolayout`
+
+The `Bornona` layout, added for one reason: its `Shift+F` is the single
+character `র্`, so it is the only shipped layout in reach that exercises the
+reph's move-in-front branch (`docs/PARITY.md` row 2). The corpus files
+`bornona.old.unicode.jsonl` and `bornona.modern.unicode.jsonl` are captured from
+the Delphi build on it.
+
+**Provenance.** `assets/keyboard-layouts/Bornona.avrolayout` from the Avro source
+tree, which is MPL-2.0 (see `LICENSE`).
+
+**What was removed.** The contents of `ImageNormalShift` (about 1 MB of base64
+that the reader skips), the same treatment as the Jatiya fixture; the element
+stays, empty.

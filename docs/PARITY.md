@@ -7,7 +7,7 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 | # | Behaviour | Status | Corpus cases | Work package |
 | --- | --- | --- | --- | --- |
 | 1 | Consonant + hasanta + consonant (conjunct) | **done** | c000201, c000301 | 1.3 |
-| 2 | Reph — visual reorder, logical append | stubbed | c000102 | 1.4 |
+| 2 | Reph — visual reorder, logical append | **done** (both halves: logical append on Jatiya, move-in-front on Bornona) | c000102, c002001, c002002, c002003, c002004, c002005, c002006, c002007, c002008, c002101, c002102, c002103, c002104, c002105, c002106, c002107, c002108 | 1.4 |
 | 3 | Pre-base kars `ি ে ৈ` — buffered in old style, appended in Unicode | **done** (old + modern, plus the independent vowel on the same keys) | c000202, c000211, c000302, c000311, c000406, c000502, c001005, c001006, c001105, c001106, c001401, c001402, c001403, c001404, c001501, c001502, c001503, c001504 | 1.3 / 1.4 |
 | 4 | Post-base kars `ী ু ূ ৃ` | **done** (old + modern: `ু ৃ` unshifted, `ী ূ` shifted, `ৄ` AltGr) | c000601, c000602, c000603, c000604, c000701, c000702, c000703, c000704, c000801, c000802, c000803, c000804, c000805, c000806, c000901, c000902, c000903, c000904, c000905, c000906 | 1.3 |
 | 5 | `ো` / `ৌ` split and recombine | **done** (both) | c000206, c000306, c000413, c000504, c000507 | 1.3 |
@@ -133,6 +133,15 @@ capture cannot depend on how the machine was left.
   key, and no `SAV_E2B`-free path stores the backslash the checklist names. Dead
   keys therefore belong to the phonetic work package, not to behaviour 10 of a
   typed layout.
+- **Reph (row 2), two layouts:** Jatiya has no reph key — reph is `v` then `g`
+  (র + ্) — so its edit stream is a plain append and the *font* shapes the reph
+  over the consonant: `j,v,g` → `0|ক`, `0|র`, `0|্`. The move-in-front branch
+  needs a layout whose key text is `র্` on its own, which Bornona has on
+  Shift+F: `j,Shift+F` → `1|র্জ` (erase the consonant, retype it behind the
+  reph), `j,a,Shift+F` → `2|র্জা` (erase consonant + kar), and backspace on the
+  tail restores the consonant (`j,Shift+F,backspace` → `3|জ`). Old and modern
+  agree on all sixteen Bornona presses, which also brings a second layout into
+  the corpus (c0020xx, c0021xx).
 - **Anusvara (no row of its own):** j,Shift+Q → `কং` and j,g,Shift+Q → `ক্ং`
   captured for both engines as c001001/c001002 and c001101/c001102. They are
   filed here rather than under a row because the checklist has no anusvara
@@ -150,9 +159,14 @@ behaviour; the rule is R-D5.
 
 ### Still open
 
-- Row 2 (single-key reph) remains stubbed: Jatiya has no standalone reph key;
-  reph = র + ্ (v + g).
-- Row 10's dead-key half is not a typed-layout behaviour: `DeadKey` lives in
-  the phonetic engine (`clsAvroPhonetic` → `clsE2BCharBased`), so it moves with
-  the phonetic work package rather than with this checklist's escape evidence.
+No row is stubbed any more: every behaviour in the table has a Delphi capture
+behind it, in both styles. What the checklist still does **not** cover:
+
+- The ANSI/Bijoy output mode: every case is `mode: unicode`, so `OutputIsBijoy`
+  and the `UnicodeToBijoy2000` reorder are untested here by construction.
+- The phonetic engine: it is a different work package, and it is where `DeadKey`
+  lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
+- Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
+- Only two layouts are in the corpus (National Jatiya, Bornona), so a rule that
+  holds in both could still differ on a third.
 

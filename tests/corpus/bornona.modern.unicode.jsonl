@@ -1,0 +1,11 @@
+# Bornona, modern engine. source=delphi — tenth capture block: the reph as a
+# single key (`shift+f` is `র্`), which is the only way to reach the
+# move-in-front branch the Jatiya layout never exercises.
+{"expected": {"edits": [{"erase": 0, "text": "র্"}], "final": "র্"}, "id": "c002101", "keys": ["shift+f"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 1, "text": "র্জ"}], "final": "র্জ"}, "id": "c002102", "keys": ["j", "shift+f"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 0, "text": "া"}, {"erase": 2, "text": "র্জা"}], "final": "র্জা"}, "id": "c002103", "keys": ["j", "a", "shift+f"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 0, "text": "গ"}, {"erase": 1, "text": "র্গ"}], "final": "জর্গ"}, "id": "c002104", "keys": ["j", "g", "shift+f"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 1, "text": "র্জ"}, {"erase": 3, "text": "জ"}], "final": "জ"}, "id": "c002105", "keys": ["j", "shift+f", "backspace"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 0, "text": "স"}, {"erase": 1, "text": "র্স"}], "final": "জর্স"}, "id": "c002106", "keys": ["j", "s", "shift+f"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "র্"}, {"erase": 0, "text": "র্"}], "final": "র্র্"}, "id": "c002107", "keys": ["shift+f", "shift+f"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 1, "text": "র্জ"}, {"erase": 0, "text": "জ"}], "final": "র্জজ"}, "id": "c002108", "keys": ["j", "shift+f", "j"], "layout": "bornona", "mode": "unicode", "source": "delphi", "style": "modern"}
