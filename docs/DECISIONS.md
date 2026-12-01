@@ -432,8 +432,15 @@ The rest of the organisation's crates stay unused until a work package needs
 them: `poriborton` (Unicode → Bijoy 2000; it supplies one direction and one
 encoding, so it does not yet answer `avro-ansi`'s V1–V7), `dhoni`
 (Bengali → Roman, for search), `mul` (stemmer), `engreji` (English-in-Bengali
-regex), `riti` (the whole input method library, MPL-2.0), `emoji-cheat-sheet`
-(emoji data).
+regex), `riti` (the whole input method library, MPL-2.0).
+
+For emoji the crate is [`emojicon`](https://github.com/mominul/emojicon) (MIT,
+0.5) rather than `emoji-cheat-sheet`: it answers all three lookups an emoji
+picker needs — emoticon (`B-)` → 😎), GitHub name (`cool` → 😎, 🆒) and Bengali
+name (`কুল` → 🆒, 😎) — from compiled-in data. It is not a dependency yet
+because nothing here consumes emoji: the picker belongs to `avro-ui`, which is
+a Phase 3 stub. It was probed on this toolchain (edition 2024, MSRV 1.85) and
+answers all three, so wiring it is a matter of that feature, not of the crate.
 
 **Why.** The rewrite's job is the engine and the shells, not a second copy of
 tables that already exist in Rust, are published, and are the ones OpenBangla
