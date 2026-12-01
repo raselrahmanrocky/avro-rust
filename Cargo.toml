@@ -30,6 +30,7 @@ serde_json = "1"
 # and rules again. Both licences are on the allow-list in `deny.toml`.
 rupantor = "0.3"
 upodesh = "0.4"
+emojicon = "0.5"
 
 [workspace.lints.rust]
 missing_docs = "deny"

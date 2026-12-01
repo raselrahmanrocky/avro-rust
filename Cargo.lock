@@ -75,6 +75,15 @@ dependencies = [
 [[package]]
 name = "avro-ui"
 version = "0.0.0"
+dependencies = [
+ "emojicon",
+]
+
+[[package]]
+name = "emojicon"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "328e1bb7f1b2b87859d560af9ca245e7a0ca664adad1879cb6bd2d49b7501fd4"
 
 [[package]]
 name = "fst"

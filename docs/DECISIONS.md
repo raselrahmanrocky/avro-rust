@@ -437,10 +437,14 @@ regex), `riti` (the whole input method library, MPL-2.0).
 For emoji the crate is [`emojicon`](https://github.com/mominul/emojicon) (MIT,
 0.5) rather than `emoji-cheat-sheet`: it answers all three lookups an emoji
 picker needs — emoticon (`B-)` → 😎), GitHub name (`cool` → 😎, 🆒) and Bengali
-name (`কুল` → 🆒, 😎) — from compiled-in data. It is not a dependency yet
-because nothing here consumes emoji: the picker belongs to `avro-ui`, which is
-a Phase 3 stub. It was probed on this toolchain (edition 2024, MSRV 1.85) and
-answers all three, so wiring it is a matter of that feature, not of the crate.
+name (`কুল` → 🆒, 😎) — from compiled-in data, and it has no dependencies of its
+own. `avro-ui` depends on it and exposes those three lookups as
+`avro_ui::emoji` (a library path only; the widget is still Phase 3), with each
+table built once per process.
+
+One caveat recorded rather than worked around: emojicon's own docs lag its
+data — `:-]` is documented as 😊 but the 0.5 table answers 😃 — and the table
+is what a user sees, so `avro_ui::emoji` returns it unchanged.
 
 **Why.** The rewrite's job is the engine and the shells, not a second copy of
 tables that already exist in Rust, are published, and are the ones OpenBangla
