@@ -18,8 +18,11 @@ const BACKSPACE_VK: u32 = 0x08;
 /// Virtual key of Space. The engines distinguish it from a text event.
 const SPACE_VK: u32 = 0x20;
 
-/// Virtual key of Escape. It is a caret-moving key, and in old style it also
-/// releases a buffered pre-base kar (corpus c001602).
+/// Virtual key of Escape: a caret-moving key, which only drops the ledger.
+///
+/// It does *not* release a buffered kar on its own — that is any press with no
+/// layout glyph, and Escape is simply the one such key the Jatiya layout
+/// reaches (`f1` below is the control that shows it, corpus c001602/c001609).
 const ESCAPE_VK: u32 = 0x1B;
 
 /// Virtual key of F1, a key the layout has no glyph for. The corpus uses it as
