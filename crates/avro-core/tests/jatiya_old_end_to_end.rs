@@ -7,6 +7,7 @@
 
 mod common;
 
+use avro_core::{Edit, Engine, KeyEvent, Modifiers, OutputMode, Phase};
 use common::{Screen, old};
 
 const VK_BACK: u32 = 0x08;
@@ -190,4 +191,111 @@ fn both_engines_read_the_same_layout_the_same_way() {
     assert_eq!(modern_screen.text, "কলম");
     assert_eq!(old_screen.text, "কলম");
     assert_eq!(modern_screen.text, old_screen.text);
+}
+
+#[test]
+fn ansi_streams_the_kar_before_its_consonant() {
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "J", false); // ক
+    assert_eq!(screen.text, "K");
+
+    screen.press(&mut engine, "D", false); // ি is ink at once in ANSI
+    assert_eq!(screen.text, "Kw", "the kar precedes the consonant");
+    assert_eq!(screen.edits[1].insert, "w");
+    assert_eq!(engine.buffer(), "ক", "the buffer stays logical order");
+    assert_eq!(engine.pending_kar(), Some('ি'));
+
+    screen.press_vk(&mut engine, VK_SPACE, false);
+    assert_eq!(
+        screen.text, "Kw",
+        "the host types the space, not the engine"
+    );
+    assert_eq!(engine.pending_kar(), None);
+}
+
+#[test]
+fn ansi_backspace_pops_the_pending_glyph() {
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "J", false); // K
+    screen.press(&mut engine, "D", false); // Kw
+    screen.press_vk(&mut engine, VK_BACK, false);
+
+    assert_eq!(screen.text, "K");
+    assert_eq!(screen.edits[2].erase, 1);
+    assert_eq!(screen.edits[2].insert, "");
+    assert!(screen.edits[2].swallow, "the host must not delete again");
+}
+
+fn press<E: Engine>(engine: &mut E, vk: u32) -> Edit {
+    engine.key(KeyEvent {
+        vk,
+        ch: None,
+        modifiers: Modifiers::default(),
+        phase: Phase::Down,
+    })
+}
+
+#[test]
+fn ansi_backspace_walks_the_committed_word() {
+    // Captured from the Delphi engine: after `ক` + space, the first backspace
+    // is the host's (the space is not the engine's), and the next erases the
+    // committed `K` itself.
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    press(&mut engine, common::key("J"));
+    press(&mut engine, VK_SPACE);
+    assert_eq!(press(&mut engine, VK_BACK), Edit::noop());
+    let edit = press(&mut engine, VK_BACK);
+    assert_eq!(edit.erase, 1);
+    assert_eq!(edit.insert, "");
+}
+
+#[test]
+fn ansi_backspace_reshapes_a_committed_conjunct() {
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    for key in ["J", "G", "K"] {
+        press(&mut engine, common::key(key));
+    }
+    press(&mut engine, VK_SPACE);
+    assert_eq!(press(&mut engine, VK_BACK), Edit::noop());
+    let edit = press(&mut engine, VK_BACK);
+    assert_eq!(edit.erase, 1);
+    assert_eq!(edit.insert, "&");
+}
+
+#[test]
+fn ansi_backspace_of_a_committed_kar_keeps_the_consonant() {
+    // `ক` + `ি` is `wK` on screen; the ledger is `কি`, so erasing the kar
+    // must take the leading `w`, not re-type the consonant.
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    press(&mut engine, common::key("J"));
+    press(&mut engine, common::key("D"));
+    press(&mut engine, VK_SPACE);
+    assert_eq!(press(&mut engine, VK_BACK), Edit::noop());
+    let edit = press(&mut engine, VK_BACK);
+    assert_eq!(edit.erase, 1, "only the kar glyph goes");
+    assert_eq!(edit.insert, "");
+}
+
+#[test]
+fn ansi_punctuation_commit_erases_the_hasanta() {
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "J", false); // K
+    screen.press(&mut engine, "G", false); // K&
+    screen.press(&mut engine, "COMMA", false); // host types the comma
+
+    assert_eq!(screen.text, "K,");
+    assert_eq!(screen.edits[2].erase, 1);
+    assert_eq!(screen.edits[2].insert, ",");
 }

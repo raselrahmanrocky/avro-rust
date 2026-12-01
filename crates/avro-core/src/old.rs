@@ -8,29 +8,34 @@
 //! a hasanta freezes it into a conjunct, a delimiter flushes it as a standalone
 //! character, and backspace pops one press at a time.
 //!
-//! Unicode only, for the same reason as the modern engine (`docs/DECISIONS.md`
-//! R-D13): the ANSI half of this file is a visual glyph stream driven by
-//! `UnicodeToBijoy2000`, and modelling it here would mean porting that
-//! converter first. The ANSI-only bookkeeping that has no meaning without it —
-//! `AnsiMirror`, `KarAnchor`, `AnsiSplice`, `SpacePendingCount`, the isolated
-//! modifier toggles — is not ported.
+//! Both output modes are ported, but they cannot share one buffer. In ANSI the
+//! pre-base kar is ink as soon as it is pressed, so `Core` keeps `ansi_mirror`
+//! (`AnsiMirror`) as the screen truth: the Unicode word still stores the kar
+//! after its consonant, and the mirror stores the glyph in the order it was
+//! typed. A batch appends only the new key's glyph when the pending run is
+//! already ink. Backspace pops the pending glyph or diffs the mirror against the
+//! new word.
+//! The isolated-modifier toggles (`LastIsoToggleKey`) and the `AnsiSplice`
+//! reseating rules are not ported; the block-11 captures do not exercise them.
 //!
 //! Three things the Pascal does that look removable and are not:
 //!
-//! 1. **A kar press emits nothing.** The document shows nothing until the
-//!    consonant arrives; that is what makes `ি` then `ক` produce `কি` with no
-//!    dummy character to clean up.
-//! 2. **Backspace on a pending kar cancels it and stops there.** The screen does
-//!    not change, but the host must not delete a character either — the press is
-//!    consumed ([`Edit::swallow`]).
+//! 1. **In Unicode, a kar press emits nothing.** The document shows nothing
+//!    until the consonant arrives; that is what makes `ি` then `ক` produce `কি`
+//!    with no dummy character to clean up. ANSI cannot wait: the kar is already
+//!    ink, so the press emits its glyph.
+//! 2. **Backspace on a pending kar stops there.** In Unicode the screen does not
+//!    change, but the host must not delete a character either — the press is
+//!    consumed ([`Edit::swallow`]). In ANSI it erases the kar's glyph and keeps
+//!    the consonant.
 //! 3. **A kar is *spent* on one consonant.** After `ি` + `ক`, the next consonant
 //!    must not pull the same kar again: `জ্বি` + `ত` is `জ্বিত`, not `জ্বতি`.
 //!
 //! The Delphi oracle now covers most of these: space flush (c000208), word-start
 //! backspace (c000212), reph-tail backspace (c000210), double hasanta ZWNJ
 //! (c000207), chandrabindu reorder (c000205), the e-kar→e-kar commit
-//! (c000211), the hasanta→vowel precedence (c000202, c000212). The ANSI
-//! converter and post-base kars still have no oracle evidence.
+//! (c000211), and the hasanta→vowel precedence (c000202, c000212). The ANSI
+//! streams are the block-11 captures (`c0030xx`).
 
 use avro_layout::{Layout, LayoutError, LayoutId};
 
@@ -52,6 +57,12 @@ enum Emit {
     /// Type this text, then let the host type the key as well (a buffered kar
     /// flushed in front of the host's delimiter).
     TypePass(String),
+    /// ANSI only: append a pre-base kar to the visual stream. The Unicode
+    /// buffer is unchanged because the kar is still only armed.
+    Stream(String),
+    /// ANSI only: put text in the Unicode buffer without an edit, because its
+    /// glyph is already on screen (a committed pre-base kar).
+    Silent(String),
     /// Change nothing, consume the key.
     Consume,
     /// Change nothing, let the host type the key.
@@ -67,6 +78,10 @@ struct Core {
     word: Word,
     /// What was on screen before the current keystroke (`PrevBanglaT`).
     previous: String,
+    /// The ANSI visual stream for the live word (`AnsiMirror`): glyphs in the
+    /// order they were put on screen, including a pre-base kar that is still
+    /// only armed in the Unicode buffer.
+    ansi_mirror: String,
     /// The kar presses of the live run, oldest first (`KarPressUni`).
     presses: Vec<char>,
     /// The pre-base kar waiting for a consonant (`EKarActive` and friends).
@@ -126,6 +141,11 @@ impl Core {
 
         if self.armed == Some(kar) {
             self.clear_run();
+            if self.mode == OutputMode::Ansi {
+                // The glyph is already ink; committing the kar must not put a
+                // second copy on screen.
+                return Emit::Silent(String::from(kar));
+            }
             return Emit::Type(String::from(kar));
         }
 
@@ -133,6 +153,9 @@ impl Core {
         self.presses.push(kar);
         self.armed = Some(kar);
         self.can_bind = true;
+        if self.mode == OutputMode::Ansi {
+            return Emit::Stream(String::from(kar));
+        }
         Emit::Consume
     }
 
@@ -234,30 +257,76 @@ impl Core {
     /// The single diff for this keystroke (`ParseAndSendNow`).
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
-        let edit = diff(&self.previous, &new);
+        let edit = if self.mode == OutputMode::Ansi {
+            let after = avro_ansi::delphi::convert_engine(&new);
+            let edit = diff(&self.ansi_mirror, &after);
+            self.ansi_mirror = after;
+            edit
+        } else {
+            diff(&self.previous, &new)
+        };
         self.previous = new.clone();
         self.word.shown = new;
         edit
     }
 
-    fn emit(&mut self, text: &str, pass: bool, forget: bool) -> Edit {
+    /// Applies a typed batch. `ansi` is `Some((pending run, binds))` when a
+    /// pre-base kar already has ink on screen: `run` is the text that must not
+    /// be appended twice, and `binds` says whether the key completed it.
+    fn emit(&mut self, text: &str, pass: bool, forget: bool, ansi: Option<(&str, bool)>) -> Edit {
+        let old_mirror = self.ansi_mirror.clone();
         if !text.is_empty() {
             self.word.push(text);
             self.word.shown.push_str(text);
         }
-        let edit = self.finish();
+        let edit = match ansi {
+            Some((run, binds)) if self.mode == OutputMode::Ansi => {
+                let after = avro_ansi::delphi::convert_engine(&self.word.shown);
+                if after.starts_with(&old_mirror) {
+                    let suffix = after[old_mirror.len()..].to_owned();
+                    self.ansi_mirror = after;
+                    Edit::append(suffix)
+                } else if binds {
+                    // The conjunct re-shapes the glyphs already on screen, so
+                    // the normal tail diff is the right edit.
+                    let edit = diff(&old_mirror, &after);
+                    self.ansi_mirror = after;
+                    edit
+                } else {
+                    // The run was only in memory; the screen already shows it.
+                    // Keep that order and append just the new key's glyph.
+                    let key_text = text.strip_prefix(run).unwrap_or(text);
+                    let appended = avro_ansi::delphi::convert_engine(key_text);
+                    self.ansi_mirror.push_str(&appended);
+                    Edit::append(appended)
+                }
+            }
+            _ => self.finish(),
+        };
         if forget {
             self.forget();
+            if self.mode == OutputMode::Ansi {
+                self.ansi_mirror.clear();
+            }
         }
         if pass { edit.passing() } else { edit }
     }
 
-    /// `DoBackspace`, Unicode mode.
+    /// `DoBackspace`.
     fn backspace(&mut self) -> Edit {
         // A kar that exists only in memory: one press cancels it and nothing
         // else. The host must not see this backspace.
         if self.armed.is_some() && !self.word.shown.ends_with(B_HASANTA) {
             self.clear_run();
+            if self.mode == OutputMode::Ansi {
+                // The kar is already ink; erase exactly the glyph(s) it put
+                // on screen while the consonant behind it stays.
+                let after = avro_ansi::delphi::convert_engine(&self.word.shown);
+                let edit = diff(&self.ansi_mirror, &after);
+                self.ansi_mirror = after;
+                self.previous = self.word.shown.clone();
+                return edit;
+            }
             return Edit::swallow();
         }
 
@@ -295,13 +364,58 @@ impl Core {
                 return Edit::noop();
             }
 
-            let erase: u32 = self
-                .word
-                .shown
-                .chars()
-                .map(|ch| ch.len_utf16() as u32)
-                .sum();
+            // The caret sits behind an already-delimited word. Its glyphs
+            // are still on screen, so the engine erases exactly one unit of
+            // the committed ledger and re-shapes what survives, instead of
+            // letting the host delete one ANSI character of a multi-byte
+            // letter.
+            if self.mode == OutputMode::Ansi && self.word.is_empty() && !self.committed.is_empty() {
+                let chars: Vec<char> = self.committed.chars().collect();
+                let count = chars.len();
+                let new_committed: String = if count >= 3
+                    && chars[count - 3] == B_R
+                    && chars[count - 2] == B_HASANTA
+                    && is_pure_consonant(chars[count - 1])
+                {
+                    let mut out: String = chars[..count - 3].iter().collect();
+                    out.push(chars[count - 1]);
+                    out
+                } else if count >= 4
+                    && (chars[count - 3] == ZWJ || chars[count - 3] == ZWNJ)
+                    && chars[count - 2] == B_HASANTA
+                    && chars[count - 1] == B_Z
+                {
+                    chars[..count - 3].iter().collect()
+                } else if count >= 3
+                    && chars[count - 2] == B_HASANTA
+                    && (chars[count - 1] == B_Z || chars[count - 1] == B_R)
+                    && chars[count - 3] != B_R
+                {
+                    chars[..count - 2].iter().collect()
+                } else {
+                    chars[..count - 1].iter().collect()
+                };
+                let before = avro_ansi::delphi::convert_engine(&self.committed);
+                let after = avro_ansi::delphi::convert_engine(&new_committed);
+                self.committed = new_committed;
+                self.forget();
+                self.ansi_mirror.clear();
+                return diff_committed(&before, &after);
+            }
+
+            let erase: u32 = if self.mode == OutputMode::Ansi {
+                avro_ansi::delphi::convert_engine(&self.word.shown)
+                    .encode_utf16()
+                    .count() as u32
+            } else {
+                self.word
+                    .shown
+                    .chars()
+                    .map(|ch| ch.len_utf16() as u32)
+                    .sum()
+            };
             self.forget();
+            self.ansi_mirror.clear();
             return if erase == 0 {
                 Edit::noop()
             } else {
@@ -327,8 +441,8 @@ impl Core {
         self.finish()
     }
 
-    /// `MyProcessVKeyDown`, Unicode mode. Returns the step and whether the word
-    /// is forgotten afterwards (a delimiter, or an unmapped key).
+    /// `MyProcessVKeyDown`. Returns the step and whether the word is forgotten
+    /// afterwards (a delimiter, or an unmapped key).
     fn dispatch(&mut self, vk: u32, key: Option<&str>) -> (Emit, bool) {
         let single = single_char(key);
         let text = key.unwrap_or("");
@@ -473,6 +587,20 @@ impl Core {
                     String::new()
                 };
                 self.clear_run();
+                if self.mode == OutputMode::Ansi {
+                    // The word stays on screen behind the delimiter; the
+                    // ledger spells it so a later backspace can erase one
+                    // unit with its own ANSI width. The delimiter itself is
+                    // the host's, so its presses are counted, not stored.
+                    if !run.is_empty() {
+                        self.word.push(&run);
+                        self.word.shown.push_str(&run);
+                    }
+                    if !self.word.shown.is_empty() {
+                        self.committed = self.word.shown.clone();
+                    }
+                    self.pending_host_chars += 1;
+                }
                 if run.is_empty() {
                     (Emit::Pass, true)
                 } else {
@@ -626,7 +754,7 @@ impl Core {
         (Emit::Type(text.to_owned()), false)
     }
 
-    /// `MyProcessVKeyDown`, Unicode mode.
+    /// `MyProcessVKeyDown`.
     fn down(&mut self, layout: &Layout, event: KeyEvent) -> Edit {
         if event.modifiers.win || event.modifiers.ctrl != event.modifiers.alt {
             return Edit::noop();
@@ -647,21 +775,119 @@ impl Core {
 
         let key = Layout::character_for(layout, event.vk, self.settings.key_state(&event));
         let key = key.filter(|value| !value.is_empty());
+        if self.mode == OutputMode::Ansi
+            && self.word.is_empty()
+            && event.vk != VK_SPACE
+            && key.is_some()
+        {
+            // A new word starts against the committed text: the delimiter
+            // behind it is no longer the next thing backspace meets.
+            self.pending_host_chars = 0;
+        }
+
+        // A pending run already has ink on screen in ANSI. The emitted batch
+        // must not put that run on screen a second time, and a consonant that
+        // binds it re-shapes the ink already there.
+        let run = if self.kar_active() {
+            self.kar_run(false)
+        } else {
+            String::new()
+        };
+        let had_ink = self.mode == OutputMode::Ansi
+            && !run.is_empty()
+            && self.ansi_mirror != avro_ansi::delphi::convert_engine(&self.word.shown);
+        let binds = single_char(key).is_some_and(is_pure_consonant);
+
         let (emit, forget) = self.dispatch(event.vk, key);
 
         match emit {
-            Emit::Type(text) => self.emit(&text, false, forget),
-            Emit::TypePass(text) => self.emit(&text, true, forget),
+            Emit::Type(text) => {
+                let ansi = had_ink.then_some((run.as_str(), binds));
+                self.emit(&text, false, forget, ansi)
+            }
+            Emit::TypePass(text) => {
+                if self.mode == OutputMode::Ansi && forget {
+                    // The screen already shows the run; the host types only
+                    // the delimiter, so this key emits no edit.
+                    self.forget();
+                    self.ansi_mirror.clear();
+                    self.previous = self.word.shown.clone();
+                    return Edit::noop();
+                }
+                self.emit(&text, true, forget, None)
+            }
+            Emit::Stream(text) => {
+                let glyph = avro_ansi::delphi::convert_engine(&text);
+                if glyph.is_empty() {
+                    return Edit::swallow();
+                }
+                self.ansi_mirror.push_str(&glyph);
+                self.previous = self.word.shown.clone();
+                Edit::append(glyph)
+            }
+            Emit::Silent(text) => {
+                if !text.is_empty() {
+                    self.word.push(&text);
+                    self.word.shown.push_str(&text);
+                }
+                self.previous = self.word.shown.clone();
+                Edit::swallow()
+            }
             Emit::Consume => Edit::swallow(),
             Emit::Pass => {
                 if forget {
                     self.forget();
+                    self.ansi_mirror.clear();
                 }
                 self.previous = self.word.shown.clone();
                 Edit::noop()
             }
         }
     }
+}
+
+/// A committed word can lose its leading kar (`wK` → `K`), so the cheaper
+/// of a common-prefix and a common-suffix diff is the one the host must see.
+/// A live word never needs this: its kar is not in the buffer until it binds.
+fn diff_committed(previous: &str, new: &str) -> Edit {
+    let old: Vec<char> = previous.chars().collect();
+    let fresh: Vec<char> = new.chars().collect();
+    let mut suffix = 0usize;
+    while suffix < old.len()
+        && suffix < fresh.len()
+        && old[old.len() - 1 - suffix] == fresh[fresh.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let suffix_erase: u32 = old[..old.len() - suffix]
+        .iter()
+        .map(|ch| ch.len_utf16() as u32)
+        .sum();
+    let suffix_insert: String = fresh[..fresh.len() - suffix].iter().collect();
+    let suffix_cost = suffix_erase as usize
+        + suffix_insert
+            .chars()
+            .map(|ch| ch.len_utf16())
+            .sum::<usize>();
+    let prefix_cost =
+        utf16_units(previous) + utf16_units(new) - 2 * common_prefix_units(previous, new);
+    if suffix_cost < prefix_cost {
+        Edit::replace(suffix_erase, suffix_insert)
+    } else {
+        diff(previous, new)
+    }
+}
+
+fn utf16_units(text: &str) -> usize {
+    text.chars().map(|ch| ch.len_utf16()).sum()
+}
+
+fn common_prefix_units(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(x, _)| x.len_utf16())
+        .sum()
 }
 
 /// An old-style engine.
@@ -713,9 +939,6 @@ impl OldEngine {
 
 impl Engine for OldEngine {
     fn key(&mut self, event: KeyEvent) -> Edit {
-        if self.core.mode != OutputMode::Unicode {
-            return Edit::noop();
-        }
         match event.phase {
             Phase::Down => self.core.down(&self.layout, event),
             Phase::Up | Phase::Test => Edit::noop(),
@@ -725,6 +948,7 @@ impl Engine for OldEngine {
     fn reset(&mut self) {
         self.core.forget();
         self.core.clear_run();
+        self.core.ansi_mirror.clear();
         self.core.committed.clear();
         self.core.pending_host_chars = 0;
     }

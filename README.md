@@ -5,22 +5,22 @@ The Rust rewrite of Avro Keyboard: one platform-neutral engine
 InputMethodKit, Linux IBus/Fcitx5.
 
 This repository is in **Phase 0/1**: the workspace and the corpus plumbing are
-in place, and the Unicode halves of the modern and old fixed-layout engines are
-ported. The phonetic engine and the dictionary are backed by OpenBangla's own
-Rust crates rather than re-ported (`docs/DECISIONS.md` R-D17), and nothing here
-is published.
+in place, and both Unicode and ANSI halves of the modern and old fixed-layout
+engines are ported. The phonetic engine and the dictionary are backed by
+OpenBangla's own Rust crates rather than re-ported (`docs/DECISIONS.md` R-D17),
+and nothing here is published.
 
 ## What is in this repo
 
 | Path | What |
 | --- | --- |
 | `crates/avro-layout` | Layout model, key-name resolution (`keymap`), `.avrolayout` reader |
-| `crates/avro-ansi` | Unicode ↔ ANSI/Bijoy: mapping tables and the stateful reorder |
+| `crates/avro-ansi` | Unicode → ANSI/Bijoy: the Delphi converter port and its tables |
 | `crates/avro-phonetic` | Phonetic transliteration — `rupantor`'s Avro Phonetic grammar |
 | `crates/avro-dict` | Dictionary and suggestion — `upodesh`'s FST word list |
 | `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O |
 | `crates/avro-ffi` | The C ABI surface (plan Appendix A) |
-| `crates/avro-cli` | Corpus validator/runner and, later, the converter |
+| `crates/avro-cli` | Corpus validator/runner and oracle-capture importer |
 | `crates/avro-tsf`, `avro-ui` | Phase 2/3 stubs |
 | `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Phase 4 stubs |
 | `tests/corpus/` | Golden key-script corpus for the fixed-layout engines (see `tests/corpus/SCHEMA.md`) |
@@ -28,19 +28,17 @@ is published.
 | `docs/DECISIONS.md` | The decisions the code cannot imply |
 | `docs/PARITY.md` | The behaviour checklist the engine is judged against |
 
+The parity gate is green: 393 corpus cases, 382 captured from the Delphi
+harness, including the 24 ANSI block-11 cases for both fixed-layout styles.
+
 ## What is NOT in this repo
 
-- **Engine behaviour.**   `ModernEngine` / `OldEngine` implement the Unicode
-  fixed-layout rules; `StubEngine` remains for shells that are not wired yet.
-  The ANSI converter is still a stub; the phonetic engine and the dictionary
-  delegate to OpenBangla's crates instead of being written again here.
-  The behaviours are listed in `docs/PARITY.md` and land one work package at a
-  time.
-- **The Delphi oracle corpus.** The corpus cases shipped here are hand-derived
-  from the plan (`"source": "hand"`) and run through the real fixed-layout
-  engines; `corpus run` passing is therefore not parity evidence. The parity
-  gate needs the corpus the Delphi harness emits (`"source": "delphi"`), so
-  `corpus run --compare delphi` stays an error until those cases exist.
+- **Hand-written phonetic and dictionary logic.** `ModernEngine` / `OldEngine`
+  implement the Unicode and ANSI fixed-layout rules here, including the
+  `UnicodeToBijoy2000` converter and the old engine's ANSI visual stream.
+  The phonetic engine and dictionary delegate to OpenBangla's crates instead
+  of being written again, and `StubEngine` remains for shells not wired yet.
+  What is still open is listed in `docs/PARITY.md`.
 - **Any shell.** No TSF DLL, no IMK bundle, no IBus engine.
 - **Anything from the private `Avro-Dev` repository** — no `keys/`, no
   `Secrets/`, no `AvroEncoEngine/`, no maintainer tooling.
@@ -52,7 +50,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p avro-cli -- corpus validate tests/corpus
-cargo run -p avro-cli -- corpus run tests/corpus
+cargo run -p avro-cli -- corpus run tests/corpus --compare delphi
 ```
 
 Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual

@@ -323,11 +323,12 @@ fn rearrange_reph(text: &str) -> String {
         let ch = chars[index];
         let movable = {
             let mut movable = false;
-            if index + 1 < len {
+            // A reph is movable only when something follows its hasanta:
+            // at the end of the word it is a ra-phala that stays put.
+            if index + 2 < len {
                 let after_hasanta = index > 0 && chars[index - 1] == HASANTA;
                 if !after_hasanta && ch == '\u{9b0}' && chars[index + 1] == HASANTA {
-                    let next = chars.get(index + 2).copied();
-                    movable = !matches!(next, Some(' ') | Some('\r'));
+                    movable = !matches!(chars[index + 2], ' ' | '\r');
                 }
             }
             movable
@@ -776,16 +777,43 @@ fn final_touch(text: &str) -> String {
 /// absent: `VowelRules` and `RfolaRules` start empty.
 #[must_use]
 pub fn convert(text: &str) -> String {
+    convert_stages(text, true)
+}
+
+/// The conversion the layout engines actually perform, not the converter
+/// dialog's.
+///
+/// The Pascal engines construct their converter but never call
+/// ResetAnsiToDefaults, so the replacement tables that collapse full forms
+/// stay empty. A full form is still assembled from its per-character stages
+/// (ক্ becomes K&amp;, then ক্ত becomes K—), but the table that would turn
+/// ক্ত into the single glyph ³ never runs. The captured edit streams
+/// (oracle/capture/edits.*.11.tsv) are produced in this mode, so the engines
+/// must use it; the converter CLI keeps convert.
+#[must_use]
+pub fn convert_engine(text: &str) -> String {
+    convert_stages(text, false)
+}
+
+/// The shared pipeline. prepared selects the two table-driven full-form
+/// stages that only a converter dialog configures.
+fn convert_stages(text: &str, prepared: bool) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let mut out = kar_inclusive_full_forms(text);
+    let mut out = if prepared {
+        kar_inclusive_full_forms(text)
+    } else {
+        text.to_owned()
+    };
     out = de_normalize(&out);
     out = replace_numbers(&out);
     out = rearrange_kars(&out);
     out = rearrange_reph(&out);
     out = apply_vowel_kars(&out);
-    out = replace_full_forms(&out);
+    if prepared {
+        out = replace_full_forms(&out);
+    }
     out = replace_kars_vowels(&out);
     out = r_fola_z_fola_hasanta(&out);
     out = first_half_forms(&out);

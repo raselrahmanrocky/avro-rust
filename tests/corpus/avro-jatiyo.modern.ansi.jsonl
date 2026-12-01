@@ -1,0 +1,12 @@
+{"expected":{"edits":[{"erase":0,"text":"K"}],"final":"K"},"id":"c003101","keys":["j"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"}],"final":"K&"},"id":"c003102","keys":["j","g"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":1,"text":"wK"}],"final":"wK"},"id":"c003103","keys":["j","d"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"—"}],"final":"K—"},"id":"c003104","keys":["j","g","k"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"B"}],"final":"KB"},"id":"c003105","keys":["j","g","d"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"i"}],"final":"Ki"},"id":"c003106","keys":["j","v"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"i"},{"erase":0,"text":"&"}],"final":"Ki&"},"id":"c003107","keys":["j","v","g"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"K&"},"id":"c003108","keys":["j","g","unmapped"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":""}],"final":"K"},"id":"c003109","keys":["j","oem3"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":""}],"final":"K"},"id":"c003110","keys":["j","g","backspace"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"K&"},"id":"c003111","keys":["j","g","space"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":","}],"final":"K,"},"id":"c003112","keys":["j","g","comma"],"layout":"avro-jatiyo","mode":"ansi","source":"delphi","style":"modern"}

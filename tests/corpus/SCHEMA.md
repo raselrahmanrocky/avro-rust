@@ -24,7 +24,7 @@ writing one is a sign the file was edited by hand.
 | `layout` | Layout id (plan Appendix B). |
 | `style` | `modern` or `old`. |
 | `mode` | `unicode` or `ansi`. |
-| `keys` | Logical key names, not scancodes, so the corpus is portable: `"j"`, `"oem3"`, `"num0"`, `"backspace"`, `"space"`. |
+| `keys` | Logical key names, not scancodes, so the corpus is portable: `"j"`, `"oem3"`, `"num0"`, `"backspace"`, `"space"`, and `"unmapped"` for raw virtual key 1 (the block-11 no-glyph control). |
 | `expected.edits` | The **edit stream**: what the engine hands the shell, in order. |
 | `expected.final` | The text the document holds after all edits are applied. |
 | `source` | `hand` (written from the plan, provisional) or `delphi` (emitted by the oracle harness). Absent means `hand`. |
@@ -60,11 +60,12 @@ there.
 
 ## Provenance, and why it is a field
 
-Every case in this directory today is `"source": "hand"`: derived from the plan
-and the Appendix C matrix, self-consistent (replaying the edits produces
-`final`) but **not observed**. The parity gate requires
-`"source": "delphi"` cases: output of the Delphi harness, which replays the
-same `keys` in the Delphi engine and records what it emitted.
+Most cases in this directory are `"source": "delphi"`: output of the Delphi
+harness, which replays the same `keys` in the Delphi engine and records what it
+emitted. A handful remain `"source": "hand"`, derived from the plan and the
+Appendix C matrix, self-consistent (replaying the edits produces `final`) but
+**not observed**. The parity gate is the `delphi` cases; see
+`docs/PARITY.md`.
 
 Replacing a hand case is not an edit of the expectation; it is regeneration of
 the line by the harness. If the two disagree, the oracle wins and the

@@ -26,12 +26,13 @@ pub struct Imported {
     pub path: PathBuf,
 }
 
-/// Reads a capture and writes a corpus file.
-pub fn import(
+/// Reads a capture and writes a corpus file in `mode` (`unicode` or `ansi`).
+pub fn import_with_mode(
     keys_path: &Path,
     edits_path: &Path,
     layout: &str,
     style: &str,
+    mode: &str,
     out_path: &Path,
 ) -> Result<Imported, String> {
     let keys = fs::read_to_string(keys_path)
@@ -39,7 +40,7 @@ pub fn import(
     let edits = fs::read_to_string(edits_path)
         .map_err(|error| format!("{}: {error}", edits_path.display()))?;
 
-    let body = render(&keys, &edits, layout, style)?;
+    let body = render_with_mode(&keys, &edits, layout, style, mode)?;
     fs::write(out_path, &body).map_err(|error| format!("{}: {error}", out_path.display()))?;
     Ok(Imported {
         cases: body.lines().count(),
@@ -49,14 +50,31 @@ pub fn import(
 
 /// The corpus lines for a capture, as text.
 ///
-/// Separate from [`import`] so the transcription can be tested without a
-/// temporary file.
+/// Separate from [`import_with_mode`] so the transcription can be tested
+/// without a temporary file.
+#[cfg(test)]
 pub fn render(
     keys_tsv: &str,
     edits_tsv: &str,
     layout: &str,
     style: &str,
 ) -> Result<String, String> {
+    render_with_mode(keys_tsv, edits_tsv, layout, style, "unicode")
+}
+
+/// The corpus lines for a capture in `mode` (`unicode` or `ansi`), as text.
+pub fn render_with_mode(
+    keys_tsv: &str,
+    edits_tsv: &str,
+    layout: &str,
+    style: &str,
+    mode: &str,
+) -> Result<String, String> {
+    if mode != "unicode" && mode != "ansi" {
+        return Err(format!(
+            "unknown mode `{mode}`: expected `unicode` or `ansi`"
+        ));
+    }
     if style != "modern" && style != "old" {
         return Err(format!(
             "unknown style `{style}`: expected `modern` or `old`"
@@ -106,7 +124,7 @@ pub fn render(
             "id": id,
             "layout": layout,
             "style": style,
-            "mode": "unicode",
+            "mode": mode,
             "keys": names,
             "expected": { "edits": edits, "final": document },
             "source": "delphi",
@@ -217,6 +235,9 @@ fn apply(document: &mut String, erase: u32, text: &str) -> Result<(), String> {
 /// different virtual keys.
 fn key_name(press: &Press) -> Result<String, String> {
     let base = match press.vk {
+        // Virtual key 1 has no layout name. Block 11 uses it as the "no glyph"
+        // control (same role as F1), so the corpus spells it for what it is.
+        0x01 => "unmapped".to_owned(),
         0x08 => "backspace".to_owned(),
         0x1B => "escape".to_owned(),
         0x20 => "space".to_owned(),
@@ -321,6 +342,30 @@ mod tests {
         assert_eq!(key_name(&press(0x20)).expect("space"), "space");
         assert_eq!(key_name(&press(0x4A)).expect("J"), "j");
         assert_eq!(key_name(&press(0x60)).expect("numpad 0"), "num0");
+        assert_eq!(key_name(&press(0x01)).expect("unmapped"), "unmapped");
+    }
+
+    #[test]
+    fn an_ansi_capture_is_labelled_ansi() {
+        let body = render_with_mode(
+            KEYS,
+            "c900001\t0|K\t\t\nc900002\t0|wK\t\n",
+            "avro-jatiyo",
+            "modern",
+            "ansi",
+        )
+        .expect("the capture is valid");
+        let case: serde_json::Value =
+            serde_json::from_str(body.lines().next().expect("a line")).expect("valid JSON");
+        assert_eq!(case["mode"], "ansi");
+        assert_eq!(case["expected"]["final"], "K");
+    }
+
+    #[test]
+    fn an_unknown_mode_is_refused() {
+        let error = render_with_mode(KEYS, "c1\t0|x\n", "avro-jatiyo", "modern", "bijoy")
+            .expect_err("mode");
+        assert!(error.contains("unknown mode"), "{error}");
     }
 
     #[test]

@@ -23,11 +23,15 @@
 //!    at that block says so. It is therefore not ported: state nothing reads is
 //!    exactly what a crash report should not contain.
 //!
+//! Both output modes are ported. The buffer and every rule above stay in
+//! Unicode; in ANSI the engine converts the previous and the new buffer with
+//! [`avro_ansi::delphi::convert_engine`] and emits the difference between the
+//! two visual strings, so a pre-base kar re-shapes the consonant in front of it.
+//! The committed ledger behind the word is converted the same way when
+//! backspace crosses a word boundary.
+//!
 //! What is **not** ported yet, on purpose:
 //!
-//! * The ANSI/Bijoy half (`OutputIsBijoy = 'YES'`) needs `clsUnicodeToBijoy2000`
-//!   and is a separate work package; [`OutputMode::Ansi`] leaves the engine idle
-//!   instead of typing logical-order text into a legacy font.
 //! * Loading a layout from disk ([`avro_layout::load_json`] is still unported);
 //!   the engine takes a built [`Layout`].
 
@@ -168,7 +172,16 @@ impl Core {
     /// what was on screen, type what replaced it (`ParseAndSendNow`).
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
-        let edit = diff(&self.previous, &new);
+        let edit = if self.mode == OutputMode::Ansi {
+            // The Pascal keeps the previous buffer in logical order and
+            // converts both sides for every keystroke, so a kar reorder shows
+            // up as an erase-and-retype (``j, d`` is ``1|wK``, not ``0|wK``).
+            let before = avro_ansi::delphi::convert_engine(&self.previous);
+            let after = avro_ansi::delphi::convert_engine(&new);
+            diff(&before, &after)
+        } else {
+            diff(&self.previous, &new)
+        };
         self.previous = new.clone();
         self.word.shown = new;
         edit
@@ -214,6 +227,44 @@ impl Core {
                 return Edit::noop();
             }
 
+            // In ANSI the committed ledger describes glyphs still on screen
+            // behind the caret, and one Bangla letter is often several ANSI
+            // characters. Delphi's ANSI branch erases exactly one unit with
+            // its own width and re-shapes what survives (DoBackspace branch 2).
+            if self.mode == OutputMode::Ansi && self.word.is_empty() && !self.committed.is_empty() {
+                let chars: Vec<char> = self.committed.chars().collect();
+                let count = chars.len();
+                let new_committed: String = if count >= 3
+                    && chars[count - 3] == B_R
+                    && chars[count - 2] == B_HASANTA
+                    && is_pure_consonant(chars[count - 1])
+                {
+                    let mut out: String = chars[..count - 3].iter().collect();
+                    out.push(chars[count - 1]);
+                    out
+                } else if count >= 4
+                    && (chars[count - 3] == ZWJ || chars[count - 3] == ZWNJ)
+                    && chars[count - 2] == B_HASANTA
+                    && chars[count - 1] == B_Z
+                {
+                    chars[..count - 3].iter().collect()
+                } else if count >= 3
+                    && chars[count - 2] == B_HASANTA
+                    && (chars[count - 1] == B_Z || chars[count - 1] == B_R)
+                    && chars[count - 3] != B_R
+                {
+                    chars[..count - 2].iter().collect()
+                } else {
+                    chars[..count - 1].iter().collect()
+                };
+                let before = avro_ansi::delphi::convert_engine(&self.committed);
+                let after = avro_ansi::delphi::convert_engine(&new_committed);
+                self.committed = new_committed;
+                self.reset_word();
+                self.previous.clear();
+                return diff(&before, &after);
+            }
+
             // A word behind the caret with no Bengali text to delete (only a
             // hasanta / joiner / reph run that was never put on the screen):
             // the press cancels the pending run and the host deletes the saved
@@ -232,6 +283,14 @@ impl Core {
                 .filter(|c| matches!(*c, B_HASANTA | ZWJ | ZWNJ))
                 .count();
             if pending == len && !self.word.is_empty() && self.pending_host_chars == 0 {
+                if self.mode == OutputMode::Ansi {
+                    let before = avro_ansi::delphi::convert_engine(&self.previous);
+                    let after = String::new();
+                    let edit = diff(&before, &after);
+                    self.reset_word();
+                    self.previous.clear();
+                    return edit;
+                }
                 self.reset_word();
                 return Edit::swallow();
             }
@@ -249,6 +308,21 @@ impl Core {
 
         if reph_tail {
             let saved = chars[len - 1];
+            if self.mode == OutputMode::Ansi {
+                // DoBackspace sends the converted three-character tail as
+                // the erase width and the converted consonant as the insert;
+                // the surviving text is not re-diffed.
+                let tail: String = chars[len - 3..].iter().collect();
+                let erase = avro_ansi::delphi::convert_engine(&tail)
+                    .encode_utf16()
+                    .count() as u32;
+                let insert = avro_ansi::delphi::convert_engine(&String::from(saved));
+                self.word.backspace(3);
+                self.word.shown.push(saved);
+                self.word.push(&String::from(saved));
+                self.previous = self.word.shown.clone();
+                return Edit::replace(erase, insert);
+            }
             self.word.backspace(3);
             self.word.shown.push(saved);
             self.word.push(&String::from(saved));
@@ -483,11 +557,6 @@ impl ModernEngine {
 
 impl Engine for ModernEngine {
     fn key(&mut self, event: KeyEvent) -> Edit {
-        if self.core.mode != OutputMode::Unicode {
-            // The ANSI half needs `UnicodeToBijoy2000`; typing logical-order
-            // text into a legacy font would be worse than doing nothing.
-            return Edit::noop();
-        }
         match event.phase {
             Phase::Down => self.core.down(&self.layout, event),
             Phase::Up | Phase::Test => Edit::noop(),
@@ -755,13 +824,16 @@ mod tests {
     }
 
     #[test]
-    fn ansi_mode_stays_idle_until_the_converter_is_ported() {
+    fn ansi_mode_emits_the_converted_diff() {
         let mut engine = engine();
         engine.set_mode(OutputMode::Ansi);
 
-        let edit = press(&mut engine, KEY_A);
-        assert_eq!(edit, Edit::noop());
-        assert_eq!(engine.buffer(), "", "no half-converted text on screen");
+        let first = press(&mut engine, KEY_A);
+        assert_eq!((first.erase, first.insert.as_str()), (0, "K"));
+
+        let second = press(&mut engine, KEY_S);
+        assert_eq!((second.erase, second.insert.as_str()), (0, "&"));
+        assert_eq!(engine.buffer(), format!("{KA}{HASANTA}"));
     }
 
     #[test]

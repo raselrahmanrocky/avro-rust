@@ -19,13 +19,13 @@ cannot see.
 | R-D10 | The key-name port keeps the Delphi prefix quirk and the legacy names | in force |
 | R-D11 | `quick-xml` reads the `.avrolayout` files | in force |
 | R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
-| R-D13 | The modern engine ports the Unicode half first; ANSI/Bijoy waits | in force |
+| R-D13 | The modern engine ports the Unicode half first | superseded |
 | R-D14 | `DeadKey` is not ported into the modern engine | in force |
 | R-D15 | `Edit` says whether the key is consumed (`swallow`) | in force |
 | R-D16 | Modern and old style both stay first-class | in force |
 | R-D17 | OpenBangla's own Rust crates are the dependency, not a second port | in force |
 | R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
-| R-D19 | ANSI/Bijoy output is captured, not ported | in force |
+| R-D19 | ANSI/Bijoy output is captured and now ported | in force |
 | R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
 
 ---
@@ -80,9 +80,10 @@ while composing; shipping it half-tested would put the visual-order engine in
 the critical path of a first release. The corpus needs ANSI cases eventually
 (Appendix C), so the crates exist from Phase 0.
 
-**What it binds.** `OutputMode::Ansi` exists in the engine but is not reachable
-from a shell in v1. `tests/corpus` has no ANSI cases yet: an ANSI expectation
-cannot be written before the mapping tables exist (work package 1.8).
+**What it binds.** `OutputMode::Ansi` is not reachable from a shell in v1. The
+engine half landed ahead of v1.1 as R-D19, and `tests/corpus` now carries the
+block-11 ANSI cases: the schedule above is about exposing it in a shell, not
+about whether the engine can produce it.
 
 **What would change it.** User demand for Bijoy output at v1, or a maintainer
 decision to match the Delphi feature set exactly at first release.
@@ -316,9 +317,13 @@ latency and allocation budgets reachable. A different suffix set would change
 
 ## R-D13: The modern engine ports the Unicode half first
 
-**Decision.** `ModernEngine` (WP 1.3) implements `clsGenericLayoutModern` for
-Unicode output only. With [`OutputMode::Ansi`] it produces `Edit::noop` and
-leaves the buffer alone.
+**Status.** Superseded by the ANSI port described in R-D19. The decision below
+records why the first landing stopped at Unicode; both output modes are now
+implemented.
+
+**Decision (historical).** `ModernEngine` (WP 1.3) implements
+`clsGenericLayoutModern` for Unicode output only. With [`OutputMode::Ansi`] it
+produced `Edit::noop` and left the buffer alone.
 
 **Why.** The ANSI half of that file is not a formatting choice: every erase
 count and every ledger entry goes through `UnicodeToBijoy2000.Convert`, and one
@@ -328,16 +333,16 @@ work package (plan §6.7, R-D3). Emitting logical-order Unicode into a legacy
 font would be worse than doing nothing, and emitting half-converted text would
 be worse still.
 
-**What it binds.** An ANSI shell must not be shipped against this engine yet;
-`set_mode(Ansi)` succeeds but the engine stays idle, which a shell can detect
-from the empty edits. The corpus cannot contain ANSI cases until the converter
-lands.
+**What it bound.** Until WP 1.5, an ANSI shell could not ship against this
+engine and the corpus could not contain ANSI cases. That wait is over:
+`set_mode(Ansi)` now emits the converted diff and the block-11 cases run.
 
-**What would change it.** WP 1.5 porting `avro-ansi`'s converter and the ledger
-branches of `DoBackspace` and `ParseAndSendNow`.
+**What changed it.** `avro-ansi`'s converter (R-D20) and the ledger branches
+of `DoBackspace` and `ParseAndSendNow` were ported; see R-D19.
 
 **Evidence.** `crates/avro-core/src/modern.rs`,
-`test ansi_mode_stays_idle_until_the_converter_is_ported`.
+`test ansi_mode_emits_the_converted_diff`, and
+`tests/corpus/avro-jatiyo.modern.ansi.jsonl`.
 
 ---
 
@@ -556,17 +561,19 @@ records the 16 rows where the dependency does not.
 the default table leaves them empty: `VowelRules` and `RfolaRules` are loaded
 from JSON (`VowelRules := nil` in `ResetAnsiToDefaults`), so the vowel-rule passes
 are no-ops and the r-phala keeps its hard-coded glyph choice. Loading a user
-mapping file remains a work package, as does the engine half of ANSI output —
-this record is the converter only.
+mapping file remains a work package. The engines use the unprepared pipeline
+through `convert_engine`; see R-D19 for the two modes.
 
-## R-D19: ANSI/Bijoy output is captured, not ported
+## R-D19: ANSI/Bijoy output is captured, and now ported
 
 **Decision.** The oracle harness takes an optional fifth argument — `unicode`
 (the default) or `ansi` — which sets Avro's `OutputIsBijoy` before the engine
 runs. Block 11 captures National (Jatiya) in ANSI for both styles, and block 13
-captures the same keys in Unicode so the two can be read side by side. They are
-not corpus cases yet: `OutputMode::Ansi` leaves both engines idle, and
-`corpus run` refuses a case whose mode is not `unicode` rather than pretending.
+captures the same keys in Unicode so the two can be read side by side. The
+block-11 captures are now corpus cases: `avro-cli oracle import --mode ansi`
+writes `tests/corpus/avro-jatiyo.old.ansi.jsonl` and
+`tests/corpus/avro-jatiyo.modern.ansi.jsonl`, and `corpus run` executes them
+instead of refusing a mode other than `unicode`.
 
 **Why.** ANSI is not the Unicode edit stream re-encoded, which is what would
 have made a converter on top of the Unicode engine sufficient. The captures
@@ -586,6 +593,20 @@ Bengali letter is often several bytes, so a translation layer would have to
 rebuild the units the engine keeps in Unicode — that is the port, not a wrapper
 around it.
 
+**The engine halves.** Both engines now emit the captured streams. The modern
+engine keeps its Unicode buffer and converts **both** sides before the
+`ParseAndSendNow` diff, so a pre-base kar re-shapes the consonant in front of
+it; its backspace follows the committed ledger and the reph-tail branch with
+converted erase widths. The old engine cannot keep a Unicode buffer as the
+screen truth, because its pre-base kar is ink before it is committed: `Core`
+carries `ansi_mirror` (`AnsiMirror`), a press appends the kar's converted
+glyph, and a later batch appends only the part not already on screen. A
+delimiter moves the word into a committed ledger and leaves the delimiter to
+the host; a pending-kar backspace erases exactly its glyph, and a ledger
+backspace erases one Unicode unit with a prefix or suffix diff, whichever is
+cheaper, so a leading kar disappears without re-typing the consonant. All 24
+block-11 cases match the captured edits and their replayed final text.
+
 **The converter was part of the port.** `poriborton` follows the same chart but
 not the same choice on every row: measured against the captured Delphi
 converter (`AvroOracle.exe convert ansi`, block 15) it differs on 16 of 238 rows
@@ -594,15 +615,26 @@ its `Convert` pipeline now lives in `avro-ansi` and matches all 238 — see R-D2
 so `to_ansi` no longer goes through `poriborton`; the dependency is kept as the
 comparison baseline in the test.
 
-One correction to an earlier reading of the same captures: the `—` (U+2014) the
-engine types for ক্ত is **not** the converter's choice — `Convert("ক্ত")` answers
-`³` in both implementations. The engine converts a press at a time, so the text
-it hands the converter there is the pair `্ত`, and the second-half form is what
-comes back. The difference between the two converters is the 16 rows above, not
-that glyph.
+The engines call `convert_engine`, not `convert`: they never call
+`ResetAnsiToDefaults`, so the two table-driven full-form stages stay inert.
+That is why `ক্ত` reaches the screen as `K—` (the second-half form of `্ত`)
+even though `Convert("ক্ত")` is `³`; the captured edit streams were produced in
+this unprepared mode. The 238 captured converter rows still exercise `convert`
+only.
 
-**What it binds.** R-D3 (Unicode first, ANSI in v1.1) still stands, and the
-refusal in `corpus run` names the missing engine half instead of skipping the
-case. When the ANSI half of the engines is ported, the captures become corpus
-cases as they stand — they are already `source: delphi` — and R-D20's converter
-is what they will be compared against.
+The captures also caught a real port bug: `ReArrangeReph` moves a reph only
+when a character follows its hasanta, so a word-final `র্` is a ra-phala and
+stays put (`Convert("কর্")` is `Ki&`). The port had treated it as movable and
+answered `K©`; `tests/delphi_converter.rs` now pins the final-reph case.
+
+**One capture correction.** Block 11 spells virtual key **1** where the key
+list means an unmapped key (the same behaviour as F1). Virtual key 1 is the
+left mouse button and has no layout name; the importer keeps the raw key and
+spells it `unmapped`, and `corpus run` maps that name back to VK 1. The TSV
+captures are unchanged.
+
+**What it binds.** Block 11 is imported; block 13 remains a reference for
+reading the two modes side by side, not a corpus gate. The captures stay
+authoritative: when an engine and a capture disagree, the port is wrong. R-D3
+(Unicode first, ANSI in v1.1) still stands. The ANSI corpus runs only for fixed
+layouts; a phonetic layout has no ANSI engine half.

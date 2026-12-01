@@ -14,7 +14,7 @@ USAGE:
     avro-cli --version
     avro-cli corpus validate <path>...
     avro-cli corpus run <path>... [--report-only] [--engine rust] [--compare rust]
-    avro-cli oracle import <keys.tsv> <edits.tsv> --layout <id> --style <modern|old> --out <file>
+    avro-cli oracle import <keys.tsv> <edits.tsv> --layout <id> --style <modern|old> [--mode <unicode|ansi>] --out <file>
 
 ARGS:
     <path>            a corpus file, or a directory of *.jsonl files
@@ -126,13 +126,14 @@ fn oracle_import(args: &[String]) -> Result<ExitCode, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut layout = None;
     let mut style = None;
+    let mut mode = None;
     let mut out = None;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         index += 1;
         match arg {
-            "--layout" | "--style" | "--out" => {
+            "--layout" | "--style" | "--mode" | "--out" => {
                 let value = args
                     .get(index)
                     .ok_or_else(|| format!("`{arg}` needs a value"))?;
@@ -140,6 +141,7 @@ fn oracle_import(args: &[String]) -> Result<ExitCode, String> {
                 match arg {
                     "--layout" => layout = Some(value.clone()),
                     "--style" => style = Some(value.clone()),
+                    "--mode" => mode = Some(value.clone()),
                     _ => out = Some(value.clone()),
                 }
             }
@@ -159,11 +161,12 @@ fn oracle_import(args: &[String]) -> Result<ExitCode, String> {
     let style = style.ok_or_else(|| "`--style` is required".to_owned())?;
     let out = out.ok_or_else(|| "`--out` is required".to_owned())?;
 
-    let imported = oracle::import(
+    let imported = oracle::import_with_mode(
         Path::new(keys),
         Path::new(edits),
         &layout,
         &style,
+        mode.as_deref().unwrap_or("unicode"),
         Path::new(&out),
     )?;
 

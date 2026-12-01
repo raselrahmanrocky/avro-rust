@@ -7,6 +7,7 @@
 
 mod common;
 
+use avro_core::{Edit, Engine, KeyEvent, Modifiers, OutputMode, Phase};
 use common::{Screen, key, modern};
 
 const VK_BACK: u32 = 0x08;
@@ -140,4 +141,42 @@ fn the_layout_is_the_one_the_tests_think_it_is() {
         Some("র"),
         "V is the ra key",
     );
+}
+
+fn press<E: Engine>(engine: &mut E, vk: u32) -> Edit {
+    engine.key(KeyEvent {
+        vk,
+        ch: None,
+        modifiers: Modifiers::default(),
+        phase: Phase::Down,
+    })
+}
+
+#[test]
+fn ansi_committed_backspace_erases_the_space_then_the_word() {
+    // Captured from the Delphi engine: the leading space is part of the
+    // committed text, so the engine erases it and then the word, rather
+    // than leaving either to the host.
+    let mut engine = modern();
+    engine.set_mode(OutputMode::Ansi);
+    press(&mut engine, key("J"));
+    press(&mut engine, VK_SPACE);
+    let space = press(&mut engine, VK_BACK);
+    assert_eq!((space.erase, space.insert.as_str()), (1, ""));
+    let word = press(&mut engine, VK_BACK);
+    assert_eq!((word.erase, word.insert.as_str()), (1, ""));
+}
+
+#[test]
+fn ansi_committed_conjunct_is_reshaped_after_the_space() {
+    let mut engine = modern();
+    engine.set_mode(OutputMode::Ansi);
+    for letter in ["J", "G", "K"] {
+        press(&mut engine, key(letter));
+    }
+    press(&mut engine, VK_SPACE);
+    let space = press(&mut engine, VK_BACK);
+    assert_eq!((space.erase, space.insert.as_str()), (1, ""));
+    let conjunct = press(&mut engine, VK_BACK);
+    assert_eq!((conjunct.erase, conjunct.insert.as_str()), (1, "&"));
 }

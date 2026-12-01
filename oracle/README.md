@@ -57,9 +57,15 @@ avro-cli oracle import keys.tsv edits.tsv \
     --out tests/corpus/avro-jatiyo.old.delphi.jsonl
 ```
 
+Add `--mode ansi` when the capture was taken in ANSI; it writes `"mode": "ansi"`
+and the edits are the wider, visual-order stream. Block 11 was imported that way
+into `tests/corpus/avro-jatiyo.{old,modern}.ansi.jsonl`.
+
 The importer replays each edit stream to compute `final`, maps virtual keys to
-the corpus's logical key names, and labels every line `"source": "delphi"`. A
-capture that does not replay cleanly (erase past the start of the document, a
+the corpus's logical key names, and labels every line `"source": "delphi"`.
+Virtual key 1 has no layout name, so it is spelled `"unmapped"` rather than
+rewritten; the block-11 key lists use it as their no-glyph control. A capture
+that does not replay cleanly (erase past the start of the document, a
 surrogate split in half, a different number of edits than keys) is an error: the
 transcription may not repair the oracle.
 

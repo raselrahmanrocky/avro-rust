@@ -280,12 +280,6 @@ fn run_case(case: &Case, fixtures: &Path) -> Option<String> {
     let Ok(style) = TypingStyle::parse(&case.style) else {
         return Some(format!("unknown style `{}`", case.style));
     };
-    if mode != OutputMode::Unicode {
-        return Some(
-            "ANSI corpus cases cannot run until the UnicodeToBijoy2000 converter is ported"
-                .to_owned(),
-        );
-    }
 
     // The corpus style is the setting the Delphi dispatcher reads, so route
     // through the same rule rather than picking an engine by hand.
@@ -435,6 +429,9 @@ fn key_event(key: &str) -> Result<KeyEvent, String> {
         "backspace" => BACKSPACE_VK,
         "escape" => ESCAPE_VK,
         "f1" => F1_VK,
+        // The oracle capture presses raw virtual key 1 as its "no glyph"
+        // control; the engine sees no layout entry and passes the key on.
+        "unmapped" => 0x01,
         "space" => SPACE_VK,
         other => vk_for_logical_name(other).ok_or_else(|| format!("unknown key name `{other}`"))?,
     };

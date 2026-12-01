@@ -12,6 +12,7 @@
 use std::fs;
 
 use avro_ansi::delphi::convert as delphi;
+use avro_ansi::delphi::convert_engine as delphi_engine;
 use avro_ansi::{AnsiVariant, to_ansi};
 
 /// The captured pairs: Unicode text and the bytes the Delphi converter returned.
@@ -50,8 +51,28 @@ fn the_ansi_blocks_units_are_what_the_converter_returns() {
         ("ি", "w"),
         ("ই", "B"),
         ("ি\u{995}", "wK"),
+        // A reph at the end of the word keeps its ra-phala order.
+        ("কর\u{9cd}", "Ki&"),
     ] {
         assert_eq!(delphi(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn the_engines_are_unprepared() {
+    // The typing engines never call ResetAnsiToDefaults, so the two
+    // table-driven full-form stages stay at their inert defaults. The captured
+    // ANSI edit streams (oracle/capture/edits.*.11.tsv) are produced in this
+    // mode, so the port must keep both pipelines apart.
+    for (source, prepared, engine) in [
+        ("ক", "K", "K"),
+        ("ক্", "K&", "K&"),
+        ("ক্ত", "³", "K—"),
+        ("ক্,", "K,", "K,"),
+        ("ি", "w", "w"),
+    ] {
+        assert_eq!(delphi(source), prepared, "prepared {source:?}");
+        assert_eq!(delphi_engine(source), engine, "engine {source:?}");
     }
 }
 

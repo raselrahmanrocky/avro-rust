@@ -13,7 +13,7 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 | 5 | `ো` / `ৌ` split and recombine | **done** (both) | c000206, c000306, c000413, c000504, c000507 | 1.3 |
 | 6 | ZWJ / ZWNJ (`ি` + ZWNJ, `্` + ZWNJ) | **done** (old + modern, both joiners, both positions) | c000207, c000307, c001003, c001004, c001010, c001103, c001104, c001110, c001201, c001202, c001203, c001204, c001205, c001206, c001301, c001302, c001303, c001304, c001305, c001306, c001413, c001513 | 1.4 |
 | 7 | Chandrabindu auto-fix | **done** (both) | c000205, c000305, c000411, c000505, c000508, c000515 | 1.4 |
-| 8 | Toggle-on-backspace (old/ANSI only) | **done** (old Unicode kar cancel) | c000212 | 1.4 |
+| 8 | Toggle-on-backspace (old/ANSI only) | **done** (old Unicode kar cancel, ANSI glyph pop) | c000212, c003002, c003102 | 1.4 |
 | 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, shifted punctuation, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708, c000807, c000808, c000809, c000810, c000907, c000908, c000909, c000910, c001007, c001008, c001009, c001107, c001108, c001109 | 1.3 |
 | 10 | Dead keys and escape (`\\`) | **done** for escape (an unmapped key releases a buffered kar); dead keys are not in a typed layout at all | c001601, c001602, c001603, c001604, c001605, c001606, c001607, c001608, c001609, c001610, c001701, c001702, c001703, c001704, c001705, c001706, c001707, c001708, c001709, c001710 | 1.4 |
 
@@ -31,17 +31,17 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 - WP 1.3 implemented the modern engine in `crates/avro-core/src/modern.rs`:
   conjuncts, hasanta rules, kars and chandrabindu order, reph, length mark,
   word boundaries, backspace units. WP 1.4 ported the old-style engine
-  (`crates/avro-core/src/old.rs`) for Unicode: the kar run, pre-base buffering,
-  the conjunct that takes a pending kar, the delimiter flush, backspace that
-  pops one press, and the hasanta vowel-prefix rules.
+  (`crates/avro-core/src/old.rs`): the kar run, pre-base buffering, the conjunct
+  that takes a pending kar, the delimiter flush, backspace that pops one press,
+  the hasanta vowel-prefix rules, and the ANSI visual stream (`ansi_mirror`).
 - The Delphi oracle now covers both engines for space flush, word-start and
   reph-tail backspace, double-hasanta ZWNJ, chandrabindu reorder, the e-kar→e-kar
   commit, the hasanta→vowel precedence, the post-base kar on an already-typed
   consonant, the chandrabindu+hasanta+consonant ordering, the length-mark→OU-kar
   path, the is-this-a-pending-kar question, and — since the harness can hold a
   modifier for a press — the shifted post-base kars (`ী`, `ূ`), the AltGr
-  `ৄ`, and the shifted delimiters. The ANSI converter still has no oracle
-  evidence.
+  `ৄ`, and the shifted delimiters. The ANSI converter has its own block (15),
+  the ANSI edit streams have block 11, and block 13 is the Unicode comparison.
 - `corpus run` now drives `ModernEngine` / `OldEngine` on the shipped Jatiya
   fixture instead of `StubEngine`. That makes the hand cases executable, not
   observed: a row moves off `stubbed` only on the strength of the `source:
@@ -154,14 +154,17 @@ capture cannot depend on how the machine was left.
   Unicode in the ledgers, not only the bytes — `j,d` emits the kar at once
   (`0|K`, `0|w`) where Unicode old style buffers it, ZWNJ emits nothing because
   Bijoy has no byte for it, a punctuation commit erases one unit more (`1|,`),
-  and modern retypes a pre-base kar in front of its consonant (`1|wK`). Block 13
-  is the same keys in Unicode for comparison. The engines are not ported, so the
-  block is not in the corpus (R-D19).
+  and modern retypes a pre-base kar in front of its consonant (`1|wK`). Both
+  engines now emit those streams and the twelve presses per style are corpus
+  cases (`c003001`–`c003012` old, `c003101`–`c003112` modern); all 24 match.
+  Block 13 is the same keys in Unicode for comparison, not a gate (R-D19).
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and
   `avro-ansi::delphi` reproduces all 238 byte for byte, where `poriborton`
-  differs on 16 and panics on one (R-D20).
+  differs on 16 and panics on one (R-D20). The engines call its unprepared
+  `convert_engine` entry point, because they never reset the converter's
+  table-driven full forms.
 - **Anusvara (no row of its own):** j,Shift+Q → `কং` and j,g,Shift+Q → `ক্ং`
   captured for both engines as c001001/c001002 and c001101/c001102. They are
   filed here rather than under a row because the checklist has no anusvara
@@ -180,14 +183,12 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (369
-cases). What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (393
+cases, 24 of them ANSI). What the checklist still does **not** cover:
 
-- The ANSI/Bijoy output mode: the converter is ported and matches the captured
-  `Convert` on all 238 strings (R-D20), but the engines are not — `OutputMode::
-  Ansi` still leaves both idle and `corpus run` refuses `mode: ansi` by name.
-  Blocks 11/13 are the target: the ledgers differ from Unicode, not only the
-  bytes, so the engine half has to be ported, not wrapped (R-D19).
+- Depth of the ANSI gate: block 11 covers twelve presses per style on Jatiya.
+  The other six layouts, block 13's longer streams, and committed-ledger
+  backspace over several words are not in the ANSI corpus yet (R-D19).
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
