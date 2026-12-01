@@ -9,7 +9,12 @@
   and no message pump, hook or form is involved.
 
   Usage:
-      AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv>
+      AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi]
+
+  The fifth argument selects the output mode Avro's `OutputIsBijoy` setting
+  chooses: `unicode` (the default) or `ansi`, where the engines convert through
+  `clsUnicodeToBijoy2000` and emit Bijoy-ANSI bytes with their own, wider erase
+  units instead of Unicode text.
 
   keys.tsv:   id<TAB>press,press,press       (see below)
   edits.tsv:  id<TAB>field<TAB>field...    (one field per key press)
@@ -262,7 +267,7 @@ begin
 end;
 
 var
-  LayoutPath, Style, KeysFile, OutFile: string;
+  LayoutPath, Style, KeysFile, OutFile, Mode: string;
   Input, Output: TStringList;
   Collector: TCollector;
   Modern: TGenericLayoutModern;
@@ -283,8 +288,20 @@ begin
   Style := ParamStr(2);
   KeysFile := ParamStr(3);
   OutFile := ParamStr(4);
+  Mode := 'unicode';
+  if ParamCount >= 5 then
+    Mode := ParamStr(5);
+  if (not SameText(Mode, 'unicode')) and (not SameText(Mode, 'ansi')) then
+  begin
+    Writeln('oracle: unknown output mode ', Mode, ' (expected unicode or ansi)');
+    Halt(2);
+  end;
 
   ApplyDefaultSettings;
+  { The one setting the capture is about: every other default stays as a
+    first-run install writes it. }
+  if SameText(Mode, 'ansi') then
+    OutputIsBijoy := 'YES';
   InstallModifierShims;
 
   { LoadLayout uses the VCL XML document, whose MSXML backend needs COM and a

@@ -17,8 +17,16 @@ assigned, the class calls it instead of `SendInput`, so no hook, message pump or
 form is involved and nothing is typed into the foreground window.
 
 ```
-AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv>
+AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi]
 ```
+
+The optional fifth argument is the output mode Avro's `OutputIsBijoy` setting
+chooses. `unicode` is the default; `ansi` sets the setting to `YES` so the
+engines convert through `clsUnicodeToBijoy2000` and emit Bijoy-ANSI bytes with
+their own, wider erase units. The two modes are not one stream re-encoded: in
+`ansi` a pre-base kar is emitted at once instead of buffered, ZWNJ emits
+nothing, and a punctuation commit erases one unit more (`docs/DECISIONS.md`
+R-D19, captures `edits.*.11.tsv` against `edits.*.13.tsv`).
 
 * `keys.tsv` — `id<TAB>press,press,press`, a press being a decimal virtual key
   with an optional modifier suffix: `s` for Shift held, `a` for AltGr held, in

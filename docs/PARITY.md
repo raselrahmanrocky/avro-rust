@@ -142,6 +142,19 @@ capture cannot depend on how the machine was left.
   tail restores the consonant (`j,Shift+F,backspace` → `3|জ`). Old and modern
   agree on all sixteen Bornona presses, which also brings a second layout into
   the corpus (c0020xx, c0021xx).
+- **All seven shipped layouts (block 12):** Avro Easy, Bijoy, Bornona, Kyo
+  Arabic Easy, Munir Optima, National (Jatiya) and Probhat are each a fixture
+  and four presses per style (c0032xx, c0033xx). The point is coverage of the
+  files, not depth per file: it is what lets the reader's "supports
+  `.avrolayout`" claim be tested instead of asserted (R-D18).
+- **ANSI output mode (block 11, not a checklist row):** the harness now takes
+  `ansi` as a fifth argument, and Jatiya captured in that mode differs from
+  Unicode in the ledgers, not only the bytes — `j,d` emits the kar at once
+  (`0|K`, `0|w`) where Unicode old style buffers it, ZWNJ emits nothing because
+  Bijoy has no byte for it, a punctuation commit erases one unit more
+  (`1|,`), and modern retypes a pre-base kar in front of its consonant
+  (`1|wK`). Block 13 is the same keys in Unicode for comparison. Not ported, so
+  not in the corpus; see R-D19.
 - **Anusvara (no row of its own):** j,Shift+Q → `কং` and j,g,Shift+Q → `ক্ং`
   captured for both engines as c001001/c001002 and c001101/c001102. They are
   filed here rather than under a row because the checklist has no anusvara
@@ -160,13 +173,17 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles. What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (241
+cases). What the checklist still does **not** cover:
 
-- The ANSI/Bijoy output mode: every case is `mode: unicode`, so `OutputIsBijoy`
-  and the `UnicodeToBijoy2000` reorder are untested here by construction.
+- The ANSI/Bijoy output mode: captured (block 11, its Unicode twins in block
+  13) but not ported — `OutputMode::Ansi` leaves both engines idle and
+  `corpus run` refuses `mode: ansi` by name. The captures show a converter on
+  top of the Unicode stream would not do, because the erase units and the
+  moment a kar is emitted both differ (R-D19).
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
-- Only two layouts are in the corpus (National Jatiya, Bornona), so a rule that
-  holds in both could still differ on a third.
+- Depth per layout: four presses per file outside Jatiya and Bornona, so a rule
+  that holds in those four could still differ on a fifth key of the same file.
 

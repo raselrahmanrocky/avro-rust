@@ -40,3 +40,23 @@ tree, which is MPL-2.0 (see `LICENSE`).
 **What was removed.** The contents of `ImageNormalShift` (about 1 MB of base64
 that the reader skips), the same treatment as the Jatiya fixture; the element
 stays, empty.
+
+## The other shipped layouts
+
+Every layout in `assets/keyboard-layouts` is here, because "supports
+`.avrolayout`" is a claim about the files a user has (R-D18):
+
+| Fixture | Layout name | Corpus cases |
+| --- | --- | --- |
+| `avro-easy.avrolayout` | Avro Easy | `avro-easy.*.unicode.jsonl` |
+| `bijoy-layout.avrolayout` | Bijoy Layout | `bijoy-layout.*.unicode.jsonl` |
+| `bornona.avrolayout` | Bornona | `bornona.*.unicode.jsonl` |
+| `kyo-arabic.avrolayout` | Kyo Arabic Easy (Arabic Phonetic) | `kyo-arabic.*.unicode.jsonl` |
+| `munir-optima.avrolayout` | Munir Optima (uni) | `munir-optima.*.unicode.jsonl` |
+| `national-jatiya.avrolayout` | National (Jatiya) | `avro-jatiyo.*.unicode.jsonl` |
+| `probhat.avrolayout` | Probhat | `probhat.*.unicode.jsonl` |
+
+Same provenance (the Avro source tree, MPL-2.0) and the same treatment: only
+the embedded preview images (`ImageNormalShift`, `ImageAltGrShift`) are emptied.
+`crates/avro-core/tests/shipped_layouts.rs` parses all seven and fails on any
+key the reader would drop.

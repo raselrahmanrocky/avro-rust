@@ -1,0 +1,8 @@
+# Kyo Arabic Easy, old engine. source=delphi — twelfth capture block: the
+# shipped layout itself, four presses per style, so every
+# .avrolayout Avro ships is replayed, not just the two with the most
+# cases.
+{"expected": {"edits": [{"erase": 0, "text": "ج"}], "final": "ج"}, "id": "c003221", "keys": ["j"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ك"}], "final": "جك"}, "id": "c003222", "keys": ["j", "k"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ا"}, {"erase": 0, "text": "ك"}], "final": "جاك"}, "id": "c003223", "keys": ["j", "a", "k"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ك"}, {"erase": 0, "text": "ج"}], "final": "جكج"}, "id": "c003224", "keys": ["j", "k", "j"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}

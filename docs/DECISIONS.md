@@ -23,6 +23,9 @@ cannot see.
 | R-D14 | `DeadKey` is not ported into the modern engine | in force |
 | R-D15 | `Edit` says whether the key is consumed (`swallow`) | in force |
 | R-D16 | Modern and old style both stay first-class | in force |
+| R-D17 | OpenBangla's own Rust crates are the dependency, not a second port | in force |
+| R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
+| R-D19 | ANSI/Bijoy output is captured, not ported | in force |
 
 ---
 
@@ -486,3 +489,59 @@ case. A divergence is a bug to file upstream, not a reason to fork quietly.
 **Evidence.** `crates/avro-phonetic/src/lib.rs`, `crates/avro-dict/src/lib.rs`,
 `crates/avro-ansi/src/lib.rs`, `crates/avro-ui/src/lib.rs`, `Cargo.toml`,
 `deny.toml`.
+
+## R-D18: Every shipped `.avrolayout` is a fixture, and the reader supports all seven
+
+**Decision.** The seven layouts Avro ships in `assets/keyboard-layouts` are all
+fixtures here, and `crates/avro-core/tests/shipped_layouts.rs` parses every one
+of them, failing on any key the reader would drop. The corpus replays each
+layout too: block 12 is four presses per style on each of Avro Easy, Bijoy,
+Bornona, Kyo Arabic Easy, Munir Optima, National (Jatiya) and Probhat, captured
+from the Delphi build, 40 cases in all.
+
+**Why.** "Supports `.avrolayout`" is a claim about the files a user has, not
+about the two the corpus happened to favour. A key the reader silently drops is
+not a parse error — it is a layout that types something else — so the test
+asserts `ignored_keys` is empty rather than merely that parsing returned `Ok`.
+
+The fixtures are byte-identical copies apart from the embedded preview images
+(`ImageNormalShift`, `ImageAltGrShift`), emptied exactly as the Jatiya fixture
+was; provenance is in `tests/fixtures/README.md`. A fixture's corpus id is its
+file stem, so no alias table is needed beyond the existing `avro-jatiyo` one.
+
+**What it binds.** A layout that gains an element the reader does not model
+fails the test instead of quietly typing wrong glyphs. Four presses per layout
+is enough to prove the reader and the engines agree on each file; it is not a
+statement that every key of every layout has been replayed.
+
+## R-D19: ANSI/Bijoy output is captured, not ported
+
+**Decision.** The oracle harness takes an optional fifth argument — `unicode`
+(the default) or `ansi` — which sets Avro's `OutputIsBijoy` before the engine
+runs. Block 11 captures National (Jatiya) in ANSI for both styles, and block 13
+captures the same keys in Unicode so the two can be read side by side. They are
+not corpus cases yet: `OutputMode::Ansi` leaves both engines idle, and
+`corpus run` refuses a case whose mode is not `unicode` rather than pretending.
+
+**Why.** ANSI is not the Unicode edit stream re-encoded, which is what would
+have made a converter on top of the Unicode engine sufficient. The captures
+show the ledgers themselves differ:
+
+| keys | old, Unicode | old, ANSI |
+| --- | --- | --- |
+| `j,d` | `0|ক`, *(buffered)* | `0|K`, `0|w` — the kar is emitted at once |
+| `j,oem3` | `0|ক`, `0|‌` | `0|K`, *(nothing)* — no Bijoy byte for ZWNJ |
+| `j,g,188` | `0|ক`, `0|্`, `0|,` | `0|K`, `0|&`, `1|,` — the commit erases one more unit |
+| `j,g,d` | `1|ই` | `1|B` |
+
+and in modern style a pre-base kar is retyped **in front of** the consonant,
+which needs an erase the Unicode engine does not make (`j,d` → `0|ক`, `0|ি` in
+Unicode, `0|K`, `1|wK` in ANSI). Erase counts are Bijoy characters, where one
+Bengali letter is often several bytes, so a translation layer would have to
+rebuild the units the engine keeps in Unicode — that is the port, not a wrapper
+around it.
+
+**What it binds.** R-D3 (Unicode first, ANSI in v1.1) still stands, and the
+refusal in `corpus run` names the missing converter instead of skipping the
+case. When the ANSI half is ported, the captures become corpus cases as they
+stand — they are already `source: delphi`.

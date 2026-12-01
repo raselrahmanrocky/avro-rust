@@ -1,0 +1,8 @@
+# Probhat, old engine. source=delphi — twelfth capture block: the
+# shipped layout itself, four presses per style, so every
+# .avrolayout Avro ships is replayed, not just the two with the most
+# cases.
+{"expected": {"edits": [{"erase": 0, "text": "জ"}], "final": "জ"}, "id": "c003241", "keys": ["j"], "layout": "probhat", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 0, "text": "হ"}], "final": "জহ"}, "id": "c003242", "keys": ["j", "h"], "layout": "probhat", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 0, "text": "ক"}], "final": "জক"}, "id": "c003243", "keys": ["j", "k"], "layout": "probhat", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "জ"}, {"erase": 0, "text": "হ"}, {"erase": 0, "text": "া"}], "final": "জহা"}, "id": "c003244", "keys": ["j", "h", "a"], "layout": "probhat", "mode": "unicode", "source": "delphi", "style": "old"}

@@ -1,0 +1,8 @@
+# Avro Easy, old engine. source=delphi — twelfth capture block: the
+# shipped layout itself, four presses per style, so every
+# .avrolayout Avro ships is replayed, not just the two with the most
+# cases.
+{"expected": {"edits": [{"erase": 0, "text": "ক"}], "final": "ক"}, "id": "c003201", "keys": ["k"], "layout": "avro-easy", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "্"}, {"erase": 0, "text": "ক"}], "final": "ক্ক"}, "id": "c003202", "keys": ["k", "h", "k"], "layout": "avro-easy", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": ""}], "final": "ক"}, "id": "c003203", "keys": ["k", "f"], "layout": "avro-easy", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "্"}], "final": "ক্"}, "id": "c003204", "keys": ["k", "h"], "layout": "avro-easy", "mode": "unicode", "source": "delphi", "style": "old"}
