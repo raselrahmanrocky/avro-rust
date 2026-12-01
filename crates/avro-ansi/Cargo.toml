@@ -9,5 +9,7 @@ license.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[dev-dependencies]
+# Kept only as the comparison baseline: `tests/delphi_converter.rs` measures how
+# far this crate's conversion is from the Delphi one it replaced.
 poriborton.workspace = true

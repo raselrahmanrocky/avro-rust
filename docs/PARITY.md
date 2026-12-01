@@ -149,14 +149,19 @@ capture cannot depend on how the machine was left.
   kar, ZWNJ, space, backspace, punctuation commit and double hasanta
   (c0036xx old, c0039xx/c0040xx modern). It is what lets the reader's
   "supports `.avrolayout`" claim be tested instead of asserted (R-D18).
-- **ANSI output mode (block 11, not a checklist row):** the harness now takes
-  `ansi` as a fifth argument, and Jatiya captured in that mode differs from
+- **ANSI output mode (blocks 11 and 13, not a checklist row):** the harness
+  takes `ansi` as a fifth argument, and Jatiya captured in that mode differs from
   Unicode in the ledgers, not only the bytes — `j,d` emits the kar at once
   (`0|K`, `0|w`) where Unicode old style buffers it, ZWNJ emits nothing because
-  Bijoy has no byte for it, a punctuation commit erases one unit more
-  (`1|,`), and modern retypes a pre-base kar in front of its consonant
-  (`1|wK`). Block 13 is the same keys in Unicode for comparison. Not ported, so
-  not in the corpus; see R-D19.
+  Bijoy has no byte for it, a punctuation commit erases one unit more (`1|,`),
+  and modern retypes a pre-base kar in front of its consonant (`1|wK`). Block 13
+  is the same keys in Unicode for comparison. The engines are not ported, so the
+  block is not in the corpus (R-D19).
+- **The converter that half needs is ported (block 15):** `AvroOracle.exe
+  convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
+  every glyph the seven layouts can type plus these sequences — and
+  `avro-ansi::delphi` reproduces all 238 byte for byte, where `poriborton`
+  differs on 16 and panics on one (R-D20).
 - **Anusvara (no row of its own):** j,Shift+Q → `কং` and j,g,Shift+Q → `ক্ং`
   captured for both engines as c001001/c001002 and c001101/c001102. They are
   filed here rather than under a row because the checklist has no anusvara
@@ -178,11 +183,11 @@ No row is stubbed any more: every behaviour in the table has a Delphi capture
 behind it, in both styles, and all seven shipped layouts are replayed (369
 cases). What the checklist still does **not** cover:
 
-- The ANSI/Bijoy output mode: captured (block 11, its Unicode twins in block
-  13) but not ported — `OutputMode::Ansi` leaves both engines idle and
-  `corpus run` refuses `mode: ansi` by name. The captures show a converter on
-  top of the Unicode stream would not do, because the erase units and the
-  moment a kar is emitted both differ (R-D19).
+- The ANSI/Bijoy output mode: the converter is ported and matches the captured
+  `Convert` on all 238 strings (R-D20), but the engines are not — `OutputMode::
+  Ansi` still leaves both idle and `corpus run` refuses `mode: ansi` by name.
+  Blocks 11/13 are the target: the ledgers differ from Unicode, not only the
+  bytes, so the engine half has to be ported, not wrapped (R-D19).
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.

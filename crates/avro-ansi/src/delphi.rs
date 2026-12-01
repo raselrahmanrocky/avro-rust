@@ -1,0 +1,795 @@
+//! `TUnicodeToBijoy2000.Convert`, ported stage by stage.
+//!
+//! The shipped app converts through `clsUnicodeToBijoy2000` (MPL-2.0), not
+//! through `poriborton`, and the two do not agree on every row: the port here
+//! follows the Delphi table and the Delphi stage order, and
+//! `tests/delphi_converter.rs` holds it to the bytes the real converter returned
+//! for 238 captured strings.
+//!
+//! What is **not** here is what the shipped converter does not do with no
+//! mapping file loaded: `VowelRules` and `RfolaRules` are loaded from a JSON
+//! mapping (`VowelRules := nil` in `ResetAnsiToDefaults`), so the vowel-rule
+//! passes are no-ops and the r-phala falls back to its hard-coded glyph choice.
+//! The [toggle state](https://) that a mapping file turns on is therefore not
+//! ported; the default table is complete.
+//!
+//! Every stage is a pass over the whole string, the way `ReplaceStr` works in
+//! the Pascal: global, left to right, never overlapping.
+
+use std::sync::OnceLock;
+
+use crate::bijoy2000_table::REGISTRY;
+
+/// Bengali hasanta (virama).
+const HASANTA: char = '\u{9cd}';
+/// Zero-width joiner.
+const ZWJ: char = '\u{200d}';
+/// Zero-width non-joiner.
+const ZWNJ: char = '\u{200c}';
+/// Bengali nukta.
+const NUKTA: char = '\u{9bc}';
+
+/// Several characters, or strings, as one string: what a stage looks for
+/// or writes.
+macro_rules! joined {
+    ($($part:expr),+ $(,)?) => {
+        [$($part.to_string()),+].concat()
+    };
+}
+
+/// The entry a stage asks for by name; `""` when the table has no such row.
+fn glyph(name: &str) -> &'static str {
+    REGISTRY
+        .iter()
+        .find(|(entry, ..)| *entry == name)
+        .map_or("", |(.., ansi)| *ansi)
+}
+
+/// Whether `c` is one of the Bengali consonants the reordering rules single out.
+fn is_pure_consonant(c: char) -> bool {
+    matches!(
+        c,
+        '\u{995}'..='\u{9b9}' | '\u{9ce}' | '\u{9dc}' | '\u{9dd}' | '\u{9df}'
+    )
+}
+
+/// `IsVowel`: the independent vowel letters, not the kars.
+fn is_vowel(c: char) -> bool {
+    matches!(
+        c,
+        '\u{985}'
+            | '\u{986}'
+            | '\u{987}'
+            | '\u{988}'
+            | '\u{989}'
+            | '\u{98a}'
+            | '\u{98b}'
+            | '\u{98f}'
+            | '\u{990}'
+            | '\u{993}'
+            | '\u{994}'
+    )
+}
+
+/// `BaseLineRightCharacter`: consonants (and resolved conjuncts) whose baseline
+/// extends right, which decides which L second-half form is used.
+fn baseline_right(c: char) -> bool {
+    matches!(
+        c,
+        '\u{996}'
+            | '\u{997}'
+            | '\u{998}'
+            | '\u{9a3}'
+            | '\u{9a5}'
+            | '\u{9a6}'
+            | '\u{9a7}'
+            | '\u{9a8}'
+            | '\u{9aa}'
+            | '\u{9ac}'
+            | '\u{9ae}'
+            | '\u{9af}'
+            | '\u{9b0}'
+            | '\u{9b2}'
+            | '\u{9b6}'
+            | '\u{9b7}'
+            | '\u{9b8}'
+            | '\u{9b9}'
+            | '\u{9df}'
+    ) || [
+        "A_K_Ss_M", "A_K_M", "A_K_Ss", "A_K_S", "A_G_G", "A_G_D", "A_G_Dh", "A_NGA_G", "A_T_Th",
+        "A_T_M", "A_D_D", "A_D_Dh", "A_D_B", "A_D_M", "A_N_Tth", "A_N_Dh", "A_N_S", "A_P_P",
+        "A_P_S", "A_B_D", "A_B_Dh", "A_Bh_R", "A_M_N", "A_L_G", "A_L_P", "A_Ss_Nn", "A_S_Kh",
+        "A_S_N", "A_H_N", "A_H_M", "A_Rr_G",
+    ]
+    .iter()
+    .any(|name| glyph(name) == c.to_string())
+}
+
+/// `CleanBengaliChar`: the registry's Bengali column is a label — `"৳ (টাকা)"`,
+/// `"া (আ-কার)"`, `"ী (ঈ-কার)"` — and the replacement list keys on the text
+/// before the first space, bracket or dash.
+fn clean_bengali(label: &str) -> String {
+    let cut = label
+        .char_indices()
+        .find(|(_, c)| matches!(c, ' ' | '(' | '-'))
+        .map_or(label.len(), |(index, _)| index);
+    label[..cut].trim().to_owned()
+}
+
+/// `ApplyVowelKars`: the three post-base kars get their held-names first form
+/// (the vowel rules that would pick another are empty in the default table).
+fn apply_vowel_kars(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (kar, name) in [
+        ('\u{9c1}', "A_UKar1"),
+        ('\u{9c2}', "A_UUKar1"),
+        ('\u{9c3}', "A_RRIKar1"),
+    ] {
+        out = out.replace(kar, glyph(name));
+    }
+    out
+}
+
+/// The registry rows `PrepareActiveReplacements` turns into the replacement
+/// list: numbers, three symbols, four special consonants and every full form.
+fn replacement_rows() -> Vec<(String, &'static str)> {
+    let mut rows: Vec<(String, &'static str)> = REGISTRY
+        .iter()
+        .filter_map(|(name, category, bengali, ansi)| {
+            if bengali.is_empty() || ansi.is_empty() {
+                return None;
+            }
+            let keep = match *category {
+                "Numbers" => true,
+                "Symbols" => matches!(*name, "A_Taka" | "A_Dari" | "A_DoubleDanda"),
+                "Consonants" => {
+                    matches!(
+                        *name,
+                        "A_Khandata" | "A_Anushar" | "A_Bisharga" | "A_Chandra"
+                    )
+                }
+                "FullForms" => true,
+                _ => false,
+            };
+            keep.then(|| (clean_bengali(bengali), *ansi))
+        })
+        .collect();
+    // Longest match first; on a tie the ra-phala forms go last.
+    rows.sort_by(|left, right| {
+        right
+            .0
+            .chars()
+            .count()
+            .cmp(&left.0.chars().count())
+            .then_with(|| {
+                let left_ra = left.0.ends_with('\u{9b0}');
+                let right_ra = right.0.ends_with('\u{9b0}');
+                right_ra.cmp(&left_ra)
+            })
+    });
+    rows
+}
+
+/// The same rows whose key ends in a u/u-u/rri kar: applied before the vowels.
+fn kar_rows(rows: &[(String, &'static str)]) -> Vec<(String, &'static str)> {
+    let mut kar: Vec<(String, &'static str)> = rows
+        .iter()
+        .filter(|(bengali, _)| {
+            bengali.ends_with('\u{9c1}')
+                || bengali.ends_with('\u{9c2}')
+                || bengali.ends_with('\u{9c3}')
+        })
+        .cloned()
+        .collect();
+    kar.sort_by_key(|row| std::cmp::Reverse(row.0.chars().count()));
+    kar
+}
+
+fn apply<'a>(text: &str, rows: impl IntoIterator<Item = &'a (String, &'static str)>) -> String {
+    let mut out = text.to_owned();
+    for (from, to) in rows {
+        if out.contains(from.as_str()) {
+            out = out.replace(from.as_str(), to);
+        }
+    }
+    out
+}
+
+/// `ApplyKarInclusiveFullForms`.
+fn kar_inclusive_full_forms(text: &str) -> String {
+    static ROWS: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+    let rows = ROWS.get_or_init(|| {
+        let active = replacement_rows();
+        kar_rows(&active)
+    });
+    apply(text, rows)
+}
+
+/// `DeNormalize`.
+fn de_normalize(text: &str) -> String {
+    let mut out = text.replace(joined!('\u{9af}', NUKTA).as_str(), "\u{9df}");
+    out = out.replace(joined!('\u{9a1}', NUKTA).as_str(), "\u{9dc}");
+    out = out.replace(joined!('\u{9a2}', NUKTA).as_str(), "\u{9dd}");
+
+    // Runs of three or more hasantas collapse to a pair.
+    let mut collapsed = String::with_capacity(out.len());
+    let mut chars = out.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == HASANTA {
+            let mut run = 1;
+            while chars.peek() == Some(&HASANTA) {
+                chars.next();
+                run += 1;
+            }
+            for _ in 0..run.min(2) {
+                collapsed.push(HASANTA);
+            }
+        } else {
+            collapsed.push(ch);
+        }
+    }
+
+    let za = joined!(HASANTA, '\u{9af}', HASANTA, '\u{9b0}');
+    let ra = joined!(HASANTA, '\u{9b0}', HASANTA, '\u{9af}');
+    collapsed.replace(&za, &ra)
+}
+
+/// `ReplaceNumbers`.
+fn replace_numbers(text: &str) -> String {
+    let digits = [
+        ('\u{9e6}', "A_0"),
+        ('\u{9e7}', "A_1"),
+        ('\u{9e8}', "A_2"),
+        ('\u{9e9}', "A_3"),
+        ('\u{9ea}', "A_4"),
+        ('\u{9eb}', "A_5"),
+        ('\u{9ec}', "A_6"),
+        ('\u{9ed}', "A_7"),
+        ('\u{9ee}', "A_8"),
+        ('\u{9ef}', "A_9"),
+    ];
+    let mut out = text.to_owned();
+    for (digit, name) in digits {
+        out = out.replace(digit, glyph(name));
+    }
+    out
+}
+
+/// `ReArrangeKars`: split o-kar and ou-kar, then move a pre-base kar in front of
+/// the consonant it belongs to.
+fn rearrange_kars(text: &str) -> String {
+    let mut out = text.replace('\u{9cb}', "\u{9c7}\u{9be}");
+    out = out.replace('\u{9cc}', "\u{9c7}\u{9d7}");
+    if out.is_empty() {
+        return out;
+    }
+
+    let chars: Vec<char> = out.chars().collect();
+    let mut reversed: Vec<char> = Vec::with_capacity(chars.len() + chars.len() / 4);
+    let mut pending: Option<char> = None;
+
+    for index in (0..chars.len()).rev() {
+        let ch = chars[index];
+        if ch == '\u{9c7}' || ch == '\u{9bf}' || ch == '\u{9c8}' {
+            if let Some(held) = pending {
+                reversed.push(held);
+            }
+            pending = Some(ch);
+            continue;
+        }
+        let Some(held) = pending else {
+            reversed.push(ch);
+            continue;
+        };
+        if !is_pure_consonant(ch) && ch != HASANTA && ch != ZWJ && ch != ZWNJ {
+            reversed.push(held);
+            pending = None;
+            reversed.push(ch);
+        } else if ch == HASANTA || ch == ZWJ || ch == ZWNJ {
+            reversed.push(ch);
+        } else if is_pure_consonant(ch) {
+            let before_is_joiner = index > 0
+                && (chars[index - 1] == HASANTA
+                    || chars[index - 1] == ZWJ
+                    || chars[index - 1] == ZWNJ);
+            if before_is_joiner {
+                reversed.push(ch);
+            } else {
+                reversed.push(ch);
+                reversed.push(held);
+                pending = None;
+            }
+        }
+    }
+    if let Some(held) = pending {
+        reversed.push(held);
+    }
+    reversed.into_iter().rev().collect()
+}
+
+/// `ReArrangeReph`: move a reph behind the syllable it belongs to.
+fn rearrange_reph(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    if len < 3 {
+        return text.to_owned();
+    }
+
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut pending = false;
+    let mut index = 0;
+
+    while index < len {
+        let ch = chars[index];
+        let movable = {
+            let mut movable = false;
+            if index + 1 < len {
+                let after_hasanta = index > 0 && chars[index - 1] == HASANTA;
+                if !after_hasanta && ch == '\u{9b0}' && chars[index + 1] == HASANTA {
+                    let next = chars.get(index + 2).copied();
+                    movable = !matches!(next, Some(' ') | Some('\r'));
+                }
+            }
+            movable
+        };
+
+        if movable {
+            pending = true;
+            index += 2;
+            continue;
+        }
+
+        out.push(ch);
+        if pending {
+            let next_is_hasanta = chars.get(index + 1) == Some(&HASANTA);
+            if is_vowel(ch) {
+                // Keep moving past the vowel.
+            } else if next_is_hasanta {
+                // Keep moving past a phala.
+            } else if ch != HASANTA && ch != ZWJ && ch != ZWNJ {
+                out.push_str(glyph("A_Reph"));
+                pending = false;
+            }
+        }
+        index += 1;
+    }
+
+    if pending {
+        out.push_str(glyph("A_Reph"));
+    }
+    out
+}
+
+/// `ReplaceFullForms`.
+fn replace_full_forms(text: &str) -> String {
+    static ROWS: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+    let rows = ROWS.get_or_init(replacement_rows);
+    apply(text, rows)
+}
+
+/// `ReplaceKarsVowels`: the two forms of the e-kar and oi-kar depend on what is
+/// in front of them, then the remaining kars and the independent vowels.
+fn replace_kars_vowels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        match ch {
+            '\u{9c7}' => {
+                let word_start = out.is_empty()
+                    || matches!(out.chars().next_back(), Some(' ' | '\r' | '\n' | '\t'));
+                out.push_str(glyph(if word_start { "A_EKar1" } else { "A_EKar2" }));
+            }
+            '\u{9c8}' => {
+                let word_start = out.is_empty()
+                    || matches!(out.chars().next_back(), Some(' ' | '\r' | '\n' | '\t'));
+                out.push_str(glyph(if word_start { "A_OIKar1" } else { "A_OIKar2" }));
+            }
+            other => out.push(other),
+        }
+    }
+
+    let pairs = [
+        ('\u{9be}', "A_AAKar"),
+        ('\u{9bf}', "A_IKar"),
+        ('\u{9c0}', "A_IIKar"),
+        ('\u{9d7}', "A_OUKar"),
+        ('\u{985}', "A_A"),
+        ('\u{986}', "A_AA"),
+        ('\u{987}', "A_I"),
+        ('\u{988}', "A_II"),
+        ('\u{989}', "A_U"),
+        ('\u{98a}', "A_UU"),
+        ('\u{98b}', "A_RRI"),
+        ('\u{98f}', "A_E"),
+        ('\u{990}', "A_OI"),
+        ('\u{993}', "A_O"),
+        ('\u{994}', "A_OU"),
+    ];
+    for (bengali, name) in pairs {
+        out = out.replace(bengali, glyph(name));
+    }
+    out
+}
+
+/// `ConvertRFola_ZFola_Hasanta`.
+fn r_fola_z_fola_hasanta(text: &str) -> String {
+    let mut out = text.replace("\u{9cd}\u{9af}", glyph("A_ZFola"));
+    out = out.replace("\u{9cd}\u{200c}", glyph("A_Hasanta"));
+
+    let chars: Vec<char> = out.chars().collect();
+    let mut built: Vec<char> = Vec::with_capacity(chars.len() + 8);
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == HASANTA && chars.get(index + 1) == Some(&'\u{9b0}') {
+            let prev = built.last().copied().unwrap_or('\0');
+            let c2 = if built.len() >= 2 {
+                built[built.len() - 2]
+            } else {
+                '\0'
+            };
+            let c3 = if built.len() >= 3 {
+                built[built.len() - 3]
+            } else {
+                '\0'
+            };
+            let half_form = c2 == HASANTA;
+            let (value, take) = r_fola_glyph(prev, c3, half_form);
+            let take = take.min(built.len());
+            built.truncate(built.len() - take);
+            built.extend(value.chars());
+            index += 2;
+        } else {
+            built.push(chars[index]);
+            index += 1;
+        }
+    }
+    built.into_iter().collect()
+}
+
+/// Which r-phala glyph replaces a `্র`, and how far back into the output it
+/// reaches — the fallback table in `MatchRfola`, with no `RfolaRules` loaded.
+fn r_fola_glyph(prev: char, third: char, half_form: bool) -> (&'static str, usize) {
+    let kt = glyph("A_K_T").chars().next().unwrap_or('\0');
+    let tt = glyph("A_T_T").chars().next().unwrap_or('\0');
+    let pt = glyph("A_P_T").chars().next().unwrap_or('\0');
+    if matches!(prev, '\u{9aa}' | '\u{997}' | '\u{9b6}') {
+        (glyph("A_RFola_3"), 0)
+    } else if prev == '\u{9ad}' {
+        (
+            if half_form {
+                glyph("A_BH_R_2H")
+            } else {
+                glyph("A_Bh_R")
+            },
+            1,
+        )
+    } else if prev == '\u{995}' {
+        (
+            if half_form {
+                glyph("A_K_R_2H")
+            } else {
+                glyph("A_K_R")
+            },
+            1,
+        )
+    } else if prev == '\u{9a4}' {
+        if half_form {
+            if matches!(third, '\u{995}' | '\u{9a4}') {
+                (glyph("A_RFola_2"), 0)
+            } else {
+                (glyph("A_T_R_2H"), 1)
+            }
+        } else {
+            (glyph("A_T_R"), 1)
+        }
+    } else if prev == kt || prev == tt || prev == pt || prev == '\u{9ab}' {
+        (glyph("A_RFola_2"), 0)
+    } else {
+        (glyph("A_RFola_1"), 0)
+    }
+}
+
+/// `FirstHalfForms`.
+fn first_half_forms(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (bengali, name) in [
+        ('\u{9ae}', "A_M_1H"),
+        ('\u{9b7}', "A_Ss_1H"),
+        ('\u{99a}', "A_C_1H"),
+        ('\u{999}', "A_NGA_1H"),
+        ('\u{9b8}', "A_S_1H_1"),
+    ] {
+        let from = joined!(bengali, HASANTA);
+        let to = joined!(glyph(name), &HASANTA.to_string());
+        out = out.replace(&from, &to);
+    }
+
+    // d + hasanta: two different first-half forms depending on what follows.
+    let chars: Vec<char> = out.chars().collect();
+    let mut built = String::with_capacity(out.len() + 8);
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '\u{9a6}' && chars.get(index + 1) == Some(&HASANTA) {
+            let next = chars.get(index + 2).copied();
+            built.push_str(glyph(if next == Some('\u{997}') {
+                "A_D_1H_1"
+            } else {
+                "A_D_1H_2"
+            }));
+            built.push(HASANTA);
+            index += 2;
+        } else {
+            built.push(chars[index]);
+            index += 1;
+        }
+    }
+
+    // n + hasanta: the first-half n depends on the consonant after it.
+    let chars: Vec<char> = built.chars().collect();
+    let mut out = String::with_capacity(built.len() + 8);
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '\u{9a8}' && chars.get(index + 1) == Some(&HASANTA) {
+            let next = chars.get(index + 2).copied();
+            let t_r_2h = glyph("A_T_R_2H").chars().next();
+            let t_ukar_2h = glyph("A_T_UKar_2H").chars().next();
+            if matches!(next, Some('\u{9a4}' | '\u{9a5}' | '\u{9b2}' | '\u{9ac}'))
+                || next == t_r_2h
+                || next == t_ukar_2h
+            {
+                out.push_str(glyph("A_N_1H_1"));
+            } else if matches!(next, Some('\u{9ae}' | '\u{9a8}')) {
+                out.push_str(glyph("A_N"));
+            } else {
+                out.push_str(glyph("A_N_1H_2"));
+            }
+            out.push(HASANTA);
+            index += 2;
+        } else {
+            out.push(chars[index]);
+            index += 1;
+        }
+    }
+    out
+}
+
+/// `SecondHalfForms`.
+fn second_half_forms(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (bengali, name) in [
+        ('\u{9ad}', "A_BH_2H"),
+        ('\u{9a4}', "A_T_2H"),
+        ('\u{9a5}', "A_Th_2H"),
+        ('\u{995}', "A_K_2H"),
+        ('\u{9aa}', "A_P_2H"),
+    ] {
+        let from = joined!(HASANTA, bengali);
+        out = out.replace(&from, glyph(name));
+    }
+
+    out = scan_second_half(&out, '\u{9ac}', |prev| match prev {
+        '\u{9b8}' | '\u{9b7}' | '\u{9ae}' | '\u{9a8}' | '\u{9a6}' => glyph("A_B_2H_1"),
+        '\u{9a7}' | '\u{9ac}' | '\u{9b9}' => glyph("A_B_2H_4"),
+        '\u{9b6}' | '\u{997}' | '\u{9aa}' => glyph("A_B_2H_3"),
+        other => {
+            if [
+                glyph("A_M_1H"),
+                glyph("A_Ss_1H"),
+                glyph("A_S_1H_1"),
+                glyph("A_N_1H_1"),
+                glyph("A_D_1H_2"),
+            ]
+            .iter()
+            .any(|name| name.starts_with(other))
+            {
+                glyph("A_B_2H_1")
+            } else {
+                glyph("A_B_2H_2")
+            }
+        }
+    });
+
+    out = scan_second_half(&out, '\u{9ae}', |prev| match prev {
+        '\u{987}' => glyph("A_M"),
+        other => {
+            if [
+                glyph("A_M_1H"),
+                glyph("A_Ss_1H"),
+                glyph("A_C_1H"),
+                glyph("A_S_1H_1"),
+                glyph("A_D_1H_2"),
+                glyph("A_N_1H_1"),
+                glyph("A_N_1H_2"),
+            ]
+            .iter()
+            .any(|name| name.starts_with(other))
+            {
+                glyph("A_M_2H_2")
+            } else {
+                glyph("A_M_2H_1")
+            }
+        }
+    });
+
+    out = scan_second_half(&out, '\u{9b2}', |prev| {
+        if baseline_right(prev) {
+            glyph("A_L_2H_3")
+        } else {
+            glyph("A_L_2H_1")
+        }
+    });
+
+    out = out.replace(&joined!(HASANTA, '\u{9a3}'), glyph("A_Nn_2H_1"));
+    out.replace(&joined!(HASANTA, '\u{9a8}'), glyph("A_Nn_2H_2"))
+}
+
+/// One of the three `ScanX2H` passes: `hasanta + consonant` becomes the glyph
+/// `pick` chooses from the character already in front of it.
+fn scan_second_half(text: &str, consonant: char, pick: impl Fn(char) -> &'static str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == HASANTA && chars.get(index + 1) == Some(&consonant) {
+            let prev = out.chars().next_back().unwrap_or('\0');
+            out.push_str(pick(prev));
+            index += 2;
+        } else {
+            out.push(chars[index]);
+            index += 1;
+        }
+    }
+    out
+}
+
+/// `Consonants`.
+fn consonants(text: &str) -> String {
+    let pairs = [
+        ('\u{995}', "A_K"),
+        ('\u{996}', "A_Kh"),
+        ('\u{997}', "A_G"),
+        ('\u{998}', "A_Gh"),
+        ('\u{999}', "A_NGA"),
+        ('\u{99a}', "A_C"),
+        ('\u{99b}', "A_Ch"),
+        ('\u{99c}', "A_J"),
+        ('\u{99d}', "A_Jh"),
+        ('\u{99e}', "A_NYA"),
+        ('\u{99f}', "A_Tt"),
+        ('\u{9a0}', "A_Tth"),
+        ('\u{9a1}', "A_Dd"),
+        ('\u{9a2}', "A_Ddh"),
+        ('\u{9a3}', "A_Nn"),
+        ('\u{9a4}', "A_T"),
+        ('\u{9a5}', "A_Th"),
+        ('\u{9a6}', "A_D"),
+        ('\u{9a7}', "A_Dh"),
+        ('\u{9a8}', "A_N"),
+        ('\u{9aa}', "A_P"),
+        ('\u{9ab}', "A_Ph"),
+        ('\u{9ac}', "A_B"),
+        ('\u{9ad}', "A_Bh"),
+        ('\u{9ae}', "A_M"),
+        ('\u{9af}', "A_Z"),
+        ('\u{9b0}', "A_R"),
+        ('\u{9b2}', "A_L"),
+        ('\u{9b6}', "A_Sh"),
+        ('\u{9b7}', "A_SS"),
+        ('\u{9b8}', "A_S"),
+        ('\u{9b9}', "A_H"),
+        ('\u{9df}', "A_Y"),
+        ('\u{9dc}', "A_RR"),
+        ('\u{9dd}', "A_RRH"),
+        ('\u{9ce}', "A_Khandata"),
+        ('\u{982}', "A_Anushar"),
+        ('\u{983}', "A_Bisharga"),
+        ('\u{981}', "A_Chandra"),
+        ('\u{964}', "A_Dari"),
+    ];
+    let mut out = text.to_owned();
+    for (bengali, name) in pairs {
+        out = out.replace(bengali, glyph(name));
+    }
+    out
+}
+
+/// `FinalTouch`.
+fn final_touch(text: &str) -> String {
+    let mut out = text.replace(&joined!(HASANTA, ZWNJ), glyph("A_Hasanta"));
+
+    let mut chars: Vec<char> = out.chars().collect();
+    let len = chars.len();
+    if len > 0 && chars[len - 1] == HASANTA {
+        let ampersand = glyph("A_Hasanta").chars().next().unwrap_or('&');
+        if len >= 2 && chars[len - 2] == HASANTA {
+            chars[len - 1] = ampersand;
+            chars[len - 2] = ampersand;
+        } else {
+            chars[len - 1] = ampersand;
+        }
+    }
+    out = chars.into_iter().collect();
+
+    out = out.replace(HASANTA, "");
+    out = out.replace(ZWJ, "");
+    out = out.replace(ZWNJ, "");
+
+    let z_fola = glyph("A_ZFola");
+    let reph = glyph("A_Reph");
+    out = out.replace(&joined!(z_fola, reph), &joined!(reph, z_fola));
+
+    let z_fola = glyph("A_ZFola");
+    for name in [
+        "A_UKar1", "A_UKar2", "A_UKar3", "A_UKar4", "A_UUKar1", "A_UUKar2", "A_UUKar3",
+    ] {
+        out = out.replace(&joined!(z_fola, glyph(name)), &joined!(glyph(name), z_fola));
+    }
+
+    for (fola, kar) in [
+        ("A_RFola_1", "A_UKar1"),
+        ("A_RFola_1", "A_UUKar1"),
+        ("A_RFola_2", "A_UKar1"),
+        ("A_RFola_2", "A_UUKar1"),
+    ] {
+        out = out.replace(
+            &joined!(glyph(fola), glyph(kar)),
+            &joined!(glyph(kar), glyph(fola)),
+        );
+    }
+
+    for kar in ["A_UKar1", "A_UKar2", "A_UKar3", "A_UKar4"] {
+        out = out.replace(
+            &joined!(glyph("A_Reph"), glyph(kar)),
+            &joined!(glyph(kar), glyph("A_Reph")),
+        );
+    }
+    out = out.replace(
+        &joined!(glyph("A_UKar1"), glyph("A_Reph")),
+        &joined!(glyph("A_UKar2"), glyph("A_Reph")),
+    );
+
+    for kar in ["A_UUKar1", "A_UUKar2", "A_UUKar3"] {
+        out = out.replace(
+            &joined!(glyph("A_Reph"), glyph(kar)),
+            &joined!(glyph(kar), glyph("A_Reph")),
+        );
+    }
+    out = out.replace(
+        &joined!(glyph("A_UUKar1"), glyph("A_Reph")),
+        &joined!(glyph("A_UUKar2"), glyph("A_Reph")),
+    );
+
+    // Strict sanitization: no Bengali code point, no zero-width, no BOM.
+    out.chars()
+        .filter(|c| {
+            let code = u32::from(*c);
+            !(0x0980..=0x09ff).contains(&code)
+                && !(0x200b..=0x200f).contains(&code)
+                && code != 0xfeff
+        })
+        .collect()
+}
+
+/// `TUnicodeToBijoy2000.Convert` with the built-in table and no mapping file.
+///
+/// Stages that a mapping file would turn on — the vowel rules, the r-phala
+/// rules and the toggle state — are absent because the shipped default is
+/// absent: `VowelRules` and `RfolaRules` start empty.
+#[must_use]
+pub fn convert(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut out = kar_inclusive_full_forms(text);
+    out = de_normalize(&out);
+    out = replace_numbers(&out);
+    out = rearrange_kars(&out);
+    out = rearrange_reph(&out);
+    out = apply_vowel_kars(&out);
+    out = replace_full_forms(&out);
+    out = replace_kars_vowels(&out);
+    out = r_fola_z_fola_hasanta(&out);
+    out = first_half_forms(&out);
+    out = second_half_forms(&out);
+    out = consonants(&out);
+    final_touch(&out)
+}

@@ -10,6 +10,12 @@
 
   Usage:
       AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi]
+      AvroOracle.exe convert <unicode|ansi> <texts.tsv> <converted.tsv>
+
+  The second form runs `TUnicodeToBijoy2000` itself, with no layout and no
+  engine: `texts.tsv` is `id<TAB>unicode text` and `converted.tsv` is
+  `id<TAB>the bytes Convert returns`. It is how the ANSI converter is compared
+  byte for byte, separately from the edit streams the layout engines emit.
 
   The fifth argument selects the output mode Avro's `OutputIsBijoy` setting
   chooses: `unicode` (the default) or `ansi`, where the engines convert through
@@ -50,6 +56,7 @@ uses
   Winapi.Windows,
   Vcl.Forms,
   uRegistrySettings,
+  clsUnicodeToBijoy2000,
   KeyboardLayoutLoader,
   clsLayout,
   clsGenericLayoutModern,
@@ -268,6 +275,10 @@ end;
 
 var
   LayoutPath, Style, KeysFile, OutFile, Mode: string;
+  Converter: TUnicodeToBijoy2000;
+  TextFile, ConvertedFile, TextId, Source: string;
+  TextInput, TextOutput: TStringList;
+  TabAt: Integer;
   Input, Output: TStringList;
   Collector: TCollector;
   Modern: TGenericLayoutModern;
@@ -278,9 +289,47 @@ var
   Block: Boolean;
 
 begin
+  if (ParamCount >= 3) and SameText(ParamStr(1), 'convert') then
+  begin
+    { Converter-only mode: load the converter's default tables and translate
+      each line, so a dump from `Convert` can be compared byte for byte with
+      the Rust port and with `poriborton`. }
+    TextFile := ParamStr(3);
+    ConvertedFile := ParamStr(4);
+    ApplyDefaultSettings;
+    ResetAnsiToDefaults;
+    TextInput := TStringList.Create;
+    TextOutput := TStringList.Create;
+    Converter := TUnicodeToBijoy2000.Create;
+    try
+      TextInput.LoadFromFile(TextFile, TEncoding.UTF8);
+      for Line in TextInput do
+      begin
+        if Trim(Line) = '' then
+          Continue;
+        TabAt := Line.IndexOf(#9);
+        if TabAt < 0 then
+        begin
+          Writeln('oracle: line without a tab: ', Line);
+          Halt(4);
+        end;
+        TextId := Line.Substring(0, TabAt);
+        Source := Line.Substring(TabAt + 1);
+        TextOutput.Add(TextId + #9 + Converter.Convert(Source));
+      end;
+      TextOutput.SaveToFile(ConvertedFile, TEncoding.UTF8);
+    finally
+      Converter.Free;
+      TextOutput.Free;
+      TextInput.Free;
+    end;
+    Halt(0);
+  end;
+
   if ParamCount < 4 then
   begin
     Writeln('usage: AvroOracle <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv>');
+    Writeln('       AvroOracle convert <unicode|ansi> <texts.tsv> <converted.tsv>');
     Halt(2);
   end;
 

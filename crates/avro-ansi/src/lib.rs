@@ -6,19 +6,28 @@
 //! * the stateful visual reorder and the `EraseCount` decision — an engine
 //!   behaviour, ported in work package 1.7 and driven by `avro-core`.
 //!
-//! The built-in mapping is `poriborton`'s (OpenBangla, MIT), which implements
-//! Unicode → Bijoy 2000 — the table the shipped `clsUnicodeToBijoy2000` starts
-//! from. The named variants [`AnsiVariant::V1`]–[`AnsiVariant::V7`] are **user
+//! The built-in table is the Delphi one: [`delphi`] ports the registry of
+//! `clsUnicodeToBijoy2000` (MPL-2.0) and the twenty-one stages of its
+//! `Convert`, and `tests/delphi_converter.rs` holds it to the bytes the real
+//! converter returned for 238 captured strings. `poriborton` (OpenBangla, MIT)
+//! follows the same chart but not the same choice everywhere — it differs on 16
+//! of those 238 rows and panics on one of them — so it is kept only as the
+//! comparison baseline in that test, not as the conversion the engine uses.
+//!
+//! The named variants [`AnsiVariant::V1`]–[`AnsiVariant::V7`] are **user
 //! mapping files** in the shipped app (the registry stores `AnsiVersion`, the
 //! unit keeps it, and the picker lists files), not built-in tables, so they
 //! report [`AnsiError::MappingFileNeeded`] until that loader exists.
 //!
-//! [`to_unicode`] has nothing to delegate to yet: `poriborton` converts one
-//! way, and the Delphi unit it comes from is Unicode → Bijoy only.
+//! [`to_unicode`] has nothing to delegate to yet: the Delphi unit converts one
+//! way, and `clsBijoy2000ToUnicode` is a separate unit that is not ported.
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
+
+mod bijoy2000_table;
+pub mod delphi;
 
 /// The ANSI mapping variants Avro ships (work package 1.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,8 +116,11 @@ impl std::error::Error for AnsiError {}
 
 /// Maps logical Unicode text to a legacy ANSI byte sequence.
 ///
-/// This does not reorder anything: the visual reorder is an engine behaviour
-/// that returns an edit, not a string transformation (plan §5.3).
+/// This does not reorder anything the engine owns: the visual reorder is an
+/// engine behaviour that returns an edit, not a string transformation (plan
+/// §5.3). What it does do is the converter's own rearrangement — a pre-base kar
+/// in front of its consonant, a second-half form for a conjunct — because that
+/// is what `Convert` returns.
 ///
 /// ```
 /// use avro_ansi::{AnsiVariant, to_ansi};
@@ -120,7 +132,7 @@ impl std::error::Error for AnsiError {}
 /// ```
 pub fn to_ansi(text: &str, variant: AnsiVariant) -> Result<String, AnsiError> {
     if variant.is_built_in() {
-        return Ok(poriborton::bijoy2000::unicode_to_bijoy(text));
+        return Ok(delphi::convert(text));
     }
     Err(AnsiError::MappingFileNeeded(variant))
 }

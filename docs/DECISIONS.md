@@ -26,6 +26,7 @@ cannot see.
 | R-D17 | OpenBangla's own Rust crates are the dependency, not a second port | in force |
 | R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
 | R-D19 | ANSI/Bijoy output is captured, not ported | in force |
+| R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
 
 ---
 
@@ -519,6 +520,45 @@ fails the test instead of quietly typing wrong glyphs. Fourteen presses per
 layout still leaves the number row, the numpad, AltGr and most shifted keys
 unreplayed.
 
+## R-D20: The Delphi converter is ported, and it is the conversion the engine uses
+
+**Decision.** `avro-ansi` carries the default tables and stage pipeline of
+`clsUnicodeToBijoy2000` (MPL-2.0, `legacy-delphi-converter/`): the 191-entry
+registry (`src/bijoy2000_table.rs`, generated from `InitializeAnsiRegistry`, with
+name, category, Bengali label and ANSI bytes) and `src/delphi.rs`, which applies
+the same stages in the same order — kar-inclusive full forms, de-normalisation,
+numbers, kar rearrangement, reph arrangement, the three post-base kars, full
+forms, remaining kars and vowels, the r-phala/Z-phala/hasanta pass, the two
+half-form passes, consonants and `FinalTouch`. `to_ansi(…, Bijoy2000)` returns
+its output; `poriborton` stays only as the measured baseline in the test.
+
+**Why.** The shipped app converts through this unit, so parity with it — not with
+another implementation of the same chart — is the requirement. The two are close
+but not identical: against 238 captured strings `poriborton` differs on 16 and
+panics on one, and a panic reachable from a keystroke is not shippable.
+
+| input | Delphi converter | poriborton |
+| --- | --- | --- |
+| `য` + nukta | `q` | `h` (no de-normalisation) |
+| `্` + `র` | `ª` | empty |
+| `ক` + hasanta + `ু` | `Kz` | `K&z` |
+| `শ্রদ্ধা` | `kÖ×v` | `kª×v` |
+| `ৄ` | empty | **panic** |
+
+**How it is checked.** `AvroOracle.exe convert ansi` (a harness mode with no
+layout and no engine) captured `TUnicodeToBijoy2000.Convert` over every glyph the
+seven shipped layouts can type plus the sequences the ANSI edit-stream block
+needs — `crates/avro-ansi/tests/data/bijoy2000_converter.tsv`, 238 pairs.
+`tests/delphi_converter.rs` asserts the port reproduces all 238 byte for byte and
+records the 16 rows where the dependency does not.
+
+**What it binds.** The four stages a mapping file turns on are not ported, because
+the default table leaves them empty: `VowelRules` and `RfolaRules` are loaded
+from JSON (`VowelRules := nil` in `ResetAnsiToDefaults`), so the vowel-rule passes
+are no-ops and the r-phala keeps its hard-coded glyph choice. Loading a user
+mapping file remains a work package, as does the engine half of ANSI output —
+this record is the converter only.
+
 ## R-D19: ANSI/Bijoy output is captured, not ported
 
 **Decision.** The oracle harness takes an optional fifth argument — `unicode`
@@ -546,17 +586,23 @@ Bengali letter is often several bytes, so a translation layer would have to
 rebuild the units the engine keeps in Unicode — that is the port, not a wrapper
 around it.
 
-**The converter is part of the port, not a dependency it can reuse.**
-`poriborton` follows the same UTF-16 chart but not the same glyph choices: it
-converts the conjunct ক্ত to `³` (U+00B3) where the captured Delphi engine types
-`—` (U+2014, capture c003004/c003104), and it differs on `র্জ` the same way. A
-faithful ANSI engine therefore needs `clsUnicodeToBijoy2000`'s own tables and
-its vowel-rule machinery (5,374 lines including `ApplyRuleForKar`, the cluster
-search and the toggle state), which is why this stays a work package rather than
-a wrapper around `to_ansi`.
+**The converter was part of the port.** `poriborton` follows the same chart but
+not the same choice on every row: measured against the captured Delphi
+converter (`AvroOracle.exe convert ansi`, block 15) it differs on 16 of 238 rows
+and panics on one (`ৄ`). The port of `clsUnicodeToBijoy2000`'s registry and of
+its `Convert` pipeline now lives in `avro-ansi` and matches all 238 — see R-D20 —
+so `to_ansi` no longer goes through `poriborton`; the dependency is kept as the
+comparison baseline in the test.
+
+One correction to an earlier reading of the same captures: the `—` (U+2014) the
+engine types for ক্ত is **not** the converter's choice — `Convert("ক্ত")` answers
+`³` in both implementations. The engine converts a press at a time, so the text
+it hands the converter there is the pair `্ত`, and the second-half form is what
+comes back. The difference between the two converters is the 16 rows above, not
+that glyph.
 
 **What it binds.** R-D3 (Unicode first, ANSI in v1.1) still stands, and the
-refusal in `corpus run` names the missing converter instead of skipping the
-case. When the ANSI half is ported, the captures become corpus cases as they
-stand — they are already `source: delphi` — and the converter comparison above
-is the first thing the port has to settle.
+refusal in `corpus run` names the missing engine half instead of skipping the
+case. When the ANSI half of the engines is ported, the captures become corpus
+cases as they stand — they are already `source: delphi` — and R-D20's converter
+is what they will be compared against.
