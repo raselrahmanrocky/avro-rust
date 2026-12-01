@@ -83,13 +83,13 @@ pub fn render(
                 fields.len(),
             ));
         }
-        if virtual_keys.iter().copied().any(|vk| vk == 0xFF) {
+        if virtual_keys.iter().any(|press| press.vk == 0xFF) {
             return Err(format!("`{id}` mentions a reserved probe key (0xFF)"));
         }
 
         let names = virtual_keys
             .iter()
-            .map(|vk| key_name(*vk))
+            .map(key_name)
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut document = String::new();
@@ -117,8 +117,17 @@ pub fn render(
     Ok(out)
 }
 
-/// `id<TAB>vk,vk,vk` per line.
-fn parse_keys(tsv: &str) -> Result<BTreeMap<String, Vec<u32>>, String> {
+/// One key press of a capture: a virtual key plus the modifiers held for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Press {
+    vk: u32,
+    shift: bool,
+    alt_gr: bool,
+}
+
+/// `id<TAB>press,press,press` per line; a press is `vk` with an optional `s`
+/// (Shift held) and `a` (AltGr held) suffix, in that order (`83s`, `69a`).
+fn parse_keys(tsv: &str) -> Result<BTreeMap<String, Vec<Press>>, String> {
     let mut keys = BTreeMap::new();
     for (number, line) in tsv.lines().enumerate() {
         if line.trim().is_empty() {
@@ -129,15 +138,27 @@ fn parse_keys(tsv: &str) -> Result<BTreeMap<String, Vec<u32>>, String> {
             .ok_or_else(|| format!("keys line {} has no tab: {line:?}", number + 1))?;
         let virtual_keys = list
             .split(',')
-            .map(|vk| {
-                vk.trim()
-                    .parse::<u32>()
-                    .map_err(|error| format!("keys line {}: `{vk}`: {error}", number + 1))
-            })
+            .map(|token| parse_press(token.trim(), number + 1))
             .collect::<Result<Vec<_>, _>>()?;
         keys.insert(id.to_owned(), virtual_keys);
     }
     Ok(keys)
+}
+
+/// `vk` followed by the modifier suffixes the harness wrote for that press.
+fn parse_press(token: &str, line: usize) -> Result<Press, String> {
+    let (digits, alt_gr) = match token.strip_suffix('a') {
+        Some(rest) => (rest, true),
+        None => (token, false),
+    };
+    let (digits, shift) = match digits.strip_suffix('s') {
+        Some(rest) => (rest, true),
+        None => (digits, false),
+    };
+    let vk = digits
+        .parse::<u32>()
+        .map_err(|error| format!("keys line {line}: `{token}`: {error}"))?;
+    Ok(Press { vk, shift, alt_gr })
 }
 
 /// `id<TAB>field<TAB>field…` per line; a field is `erase|text` or empty.
@@ -188,19 +209,33 @@ fn apply(document: &mut String, erase: u32, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The logical key name the corpus uses for a virtual key.
-fn key_name(vk: u32) -> Result<String, String> {
-    match vk {
-        0x08 => Ok("backspace".to_owned()),
-        0x20 => Ok("space".to_owned()),
-        _ => {
+/// The logical key name the corpus uses for a key press.
+///
+/// The base name is the one the corpus already speaks (`j`, `oem3`); the
+/// modifiers the harness held are spelled as prefixes, because the corpus
+/// runner replays them as [`avro_core::key::Modifiers`] rather than as
+/// different virtual keys.
+fn key_name(press: &Press) -> Result<String, String> {
+    let base = match press.vk {
+        0x08 => "backspace".to_owned(),
+        0x20 => "space".to_owned(),
+        vk => {
             let legacy = legacy_name(vk, Suffix::Normal)
                 .ok_or_else(|| format!("no layout key for virtual key {vk}"))?;
             let base = legacy.strip_prefix("Key_").unwrap_or(&legacy);
             let base = base.strip_suffix("_Normal").unwrap_or(base);
-            Ok(base.to_ascii_lowercase())
+            base.to_ascii_lowercase()
         }
+    };
+    let mut name = String::new();
+    if press.shift {
+        name.push_str("shift+");
     }
+    if press.alt_gr {
+        name.push_str("altgr+");
+    }
+    name.push_str(&base);
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -267,12 +302,40 @@ mod tests {
         assert!(error.contains("no keys"), "{error}");
     }
 
+    fn press(vk: u32) -> Press {
+        Press {
+            vk,
+            shift: false,
+            alt_gr: false,
+        }
+    }
+
     #[test]
     fn special_keys_get_their_own_names() {
-        assert_eq!(key_name(0x08).expect("backspace"), "backspace");
-        assert_eq!(key_name(0x20).expect("space"), "space");
-        assert_eq!(key_name(0x4A).expect("J"), "j");
-        assert_eq!(key_name(0x60).expect("numpad 0"), "num0");
+        assert_eq!(key_name(&press(0x08)).expect("backspace"), "backspace");
+        assert_eq!(key_name(&press(0x20)).expect("space"), "space");
+        assert_eq!(key_name(&press(0x4A)).expect("J"), "j");
+        assert_eq!(key_name(&press(0x60)).expect("numpad 0"), "num0");
+    }
+
+    #[test]
+    fn a_held_modifier_becomes_a_name_prefix() {
+        let keys = "c1\t83s,69a,68sa\n";
+        let edits = "c1\t0|ূ\t0|ৄ\t0|ী\n";
+        let body = render(keys, edits, "avro-jatiyo", "modern").expect("the capture is valid");
+        let case: serde_json::Value =
+            serde_json::from_str(body.lines().next().expect("a line")).expect("valid JSON");
+        assert_eq!(
+            case["keys"],
+            serde_json::json!(["shift+s", "altgr+e", "shift+altgr+d"]),
+        );
+    }
+
+    #[test]
+    fn a_malformed_press_is_an_error() {
+        let error = render("c1\t83x\n", "c1\t0|ূ\n", "avro-jatiyo", "modern")
+            .expect_err("an unknown modifier suffix");
+        assert!(error.contains("83x"), "{error}");
     }
 
     #[test]

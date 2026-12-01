@@ -9,12 +9,12 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 | 1 | Consonant + hasanta + consonant (conjunct) | **done** | c000201, c000301 | 1.3 |
 | 2 | Reph — visual reorder, logical append | stubbed | c000102 | 1.4 |
 | 3 | Pre-base kars `ি ে ৈ` — buffered in old style, appended in Unicode | **done** (old + modern) | c000202, c000211, c000302, c000311, c000406, c000502 | 1.3 / 1.4 |
-| 4 | Post-base kars `ী ু ূ ৃ` | **done** (old + modern, partial: unshifted ু ৃ) | c000601, c000602, c000603, c000604, c000701, c000702, c000703, c000704 | 1.3 |
+| 4 | Post-base kars `ী ু ূ ৃ` | **done** (old + modern: `ু ৃ` unshifted, `ী ূ` shifted, `ৄ` AltGr) | c000601, c000602, c000603, c000604, c000701, c000702, c000703, c000704, c000801, c000802, c000803, c000804, c000805, c000806, c000901, c000902, c000903, c000904, c000905, c000906 | 1.3 |
 | 5 | `ো` / `ৌ` split and recombine | **done** (both) | c000206, c000306, c000413, c000504, c000507 | 1.3 |
 | 6 | ZWJ / ZWNJ (`ি` + ZWNJ, `্` + ZWNJ) | **done** (both; `্` + ZWNJ captured, `ি` + ZWNJ hand-only) | c000207, c000307 | 1.4 |
 | 7 | Chandrabindu auto-fix | **done** (both) | c000205, c000305, c000411, c000505, c000508, c000515 | 1.4 |
 | 8 | Toggle-on-backspace (old/ANSI only) | **done** (old Unicode kar cancel) | c000212 | 1.4 |
-| 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708 | 1.3 |
+| 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, shifted punctuation, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708, c000807, c000808, c000809, c000810, c000907, c000908, c000909, c000910 | 1.3 |
 | 10 | Dead keys and escape (`\\`) | stubbed | — (needs oracle) | 1.4 |
 
 ## Annotation
@@ -38,8 +38,9 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
   reph-tail backspace, double-hasanta ZWNJ, chandrabindu reorder, the e-kar→e-kar
   commit, the hasanta→vowel precedence, the post-base kar on an already-typed
   consonant, the chandrabindu+hasanta+consonant ordering, the length-mark→OU-kar
-  path, and the is-this-a-pending-kar question. The ANSI converter, the shifted
-  post-base kars (`ী`, `ূ`, `ৄ`) and the shifted delimiters still have no oracle
+  path, the is-this-a-pending-kar question, and — since the harness can hold a
+  modifier for a press — the shifted post-base kars (`ী`, `ূ`), the AltGr
+  `ৄ`, and the shifted delimiters. The ANSI converter still has no oracle
   evidence.
 - `corpus run` now drives `ModernEngine` / `OldEngine` on the shipped Jatiya
   fixture instead of `StubEngine`. That makes the hand cases executable, not
@@ -48,9 +49,8 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 - c000102 types `v g j`, the natural logical reph sequence; the Jatiya fixture
   has no single reph key, so this case does not exercise the separate
   "reph moves in front of the consonant" path (the unit test does). c000105
-  covers `্` + ZWNJ only; ZWJ and the other Shift-dependent variants stay out
-  of capture for the reason in `oracle/README.md` ("Limits of what this can
-  capture").
+  covers `্` + ZWNJ only; `্` + ZWJ is capturable now (Shift+`oem3`) but has
+  not been captured yet.
 
 ### Completed in this round (post-base kar + literal-delimiter capture block)
 
@@ -70,7 +70,24 @@ Captured from the Delphi engine with `oracle/AvroOracle.exe` on the shipped
   literal text and then the punctuation inserted as its own edit, so the
   delimiter path now has evidence beyond space. Case ids c000605–c000608 (old),
   c000705–c000708 (modern).
-  Shifted delimiters are still out (see below).
+
+### Completed in this round (Shift-holding capture path)
+
+`oracle/src/AvroOracle.dpr` now takes a modifier suffix on each key press in
+`keys.tsv` (`83s` = Shift+S, `69a` = AltGr+E). The engine still decides what a
+modifier means — the harness only answers the two OS calls the engine asks
+(`GetAsyncKeyState`, `GetKeyState`), inside its own process, which is what
+holding the key down does for the shipped build. Caps Lock is forced off so a
+capture cannot depend on how the machine was left.
+
+- **Shifted post-base kars (row 4):** `কূ` (j,Shift+S), `ক্ + ঊ` (j,g,Shift+S →
+  hasanta replaced), `কী` (j,Shift+D), `ক্ + ঈ` (j,g,Shift+D → hasanta
+  replaced), and the AltGr `ৄ` both plain (j,AltGr+E) and after a hasanta
+  (j,g,AltGr+E → appended, not replaced). Case ids c000801–c000806 (old),
+  c000901–c000906 (modern).
+- **Shifted delimiters (row 9 sub-case):** `ক<` and `ক_` from j,Shift+comma and
+  j,Shift+minus, and the cluster forms ক্ত< / ক্ত_. Case ids c000807–c000810
+  (old), c000907–c000910 (modern).
 
 ## Sample-corpus caveat
 
@@ -86,5 +103,7 @@ behaviour; the rule is R-D5.
 - Row 2 (single-key reph) remains stubbed: Jatiya has no standalone reph key;
   reph = র + ্ (v + g).
 - Row 10 (dead keys / escape) remains stubbed: needs oracle cases.
-- Shifted post-base kar (`ী`, `ূ`, `ৄ`) and shifted delimiter cases stay
-  hand-sourced until a harness can hold Shift.
+- The remaining Shift-dependent cases (`ঁ`→`ং`, `্` + ZWJ via Shift+`oem3`,
+  shifted digits and letters) are capturable with the new path but have not been
+  captured yet; they are the next block.
+- Shifted pre-base kars (`ৈ`) and the shift+AltGr forms are still uncaptured.

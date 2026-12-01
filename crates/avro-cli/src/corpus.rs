@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use avro_core::layout::keymap::{self, Suffix};
 use avro_core::layout::{Layout, avrolayout};
 use avro_core::{
-    Edit, Engine, KeyEvent, LayoutId, ModernEngine, OldEngine, OutputMode, Phase, TypingStyle,
-    dispatch,
+    Edit, Engine, KeyEvent, LayoutId, ModernEngine, Modifiers, OldEngine, OutputMode, Phase,
+    TypingStyle, dispatch,
 };
 use serde::Deserialize;
 
@@ -400,13 +400,34 @@ fn load_fixture(fixtures: &Path, layout: &str) -> Result<Layout, String> {
 }
 
 /// Translates a logical key name into an event.
+///
+/// Modifiers are prefixes, in the order the oracle importer writes them:
+/// `shift+j`, `altgr+e`, `shift+altgr+1`. The key itself keeps its normal
+/// virtual key: the engine derives the layout suffix from the modifier state,
+/// which is what a held Shift does in the real shell.
 fn key_event(key: &str) -> Result<KeyEvent, String> {
-    let vk = match key {
+    let mut modifiers = Modifiers::default();
+    let mut rest = key;
+    loop {
+        if let Some(tail) = rest.strip_prefix("shift+") {
+            modifiers.shift = true;
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("altgr+") {
+            modifiers.ctrl = true;
+            modifiers.alt = true;
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    let vk = match rest {
         "backspace" => BACKSPACE_VK,
         "space" => SPACE_VK,
         other => vk_for_logical_name(other).ok_or_else(|| format!("unknown key name `{other}`"))?,
     };
-    Ok(KeyEvent::key(vk, Phase::Down))
+    let mut event = KeyEvent::key(vk, Phase::Down);
+    event.modifiers = modifiers;
+    Ok(event)
 }
 
 /// The inverse of [`keymap::legacy_name`] for a corpus's logical key names.
@@ -456,6 +477,21 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+    }
+
+    #[test]
+    fn modifier_prefixes_become_modifier_state() {
+        let shifted = key_event("shift+s").expect("a shifted key");
+        assert_eq!(shifted.vk, 0x53);
+        assert!(shifted.modifiers.shift);
+        assert!(!shifted.modifiers.ctrl && !shifted.modifiers.alt);
+
+        let alt_gr = key_event("altgr+e").expect("an AltGr key");
+        assert_eq!(alt_gr.vk, 0x45);
+        assert!(alt_gr.modifiers.ctrl && alt_gr.modifiers.alt);
+
+        let plain = key_event("j").expect("a plain key");
+        assert_eq!(plain.modifiers, Modifiers::default());
     }
 
     fn edit(erase: u32, text: &str) -> ExpectedEdit {

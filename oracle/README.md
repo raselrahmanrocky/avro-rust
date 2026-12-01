@@ -20,7 +20,10 @@ form is involved and nothing is typed into the foreground window.
 AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv>
 ```
 
-* `keys.tsv` — `id<TAB>vk,vk,vk`, decimal virtual keys.
+* `keys.tsv` — `id<TAB>press,press,press`, a press being a decimal virtual key
+  with an optional modifier suffix: `s` for Shift held, `a` for AltGr held, in
+  that order (`74`, `83s`, `69a`, `68sa`). The suffix describes the state the
+  engine observes for that press, as holding the key down for it would.
 * `edits.tsv` — `id<TAB>field<TAB>field…`, one field per key press, each
   `erase|text` or empty when that press produced no edit (a buffered kar, a
   swallowed backspace).
@@ -93,14 +96,38 @@ avro-cli oracle import oracle/capture/keys.modern.tsv oracle/capture/edits.moder
 `oracle/capture/keys.*.tsv` is the key script (decimal virtual keys); the
 `edits.*.tsv` beside it is what the Delphi engine answered. The corpus cases
 `c0002xx` (old) and `c0003xx` (modern) are the first capture block; `c0004xx`
-(old) and `c0005xx` (modern) are the second, added in this step.
+(old) and `c0005xx` (modern) the second; `c0006xx` / `c0007xx` the third
+(unshifted post-base kar and literal delimiters); and `c0008xx` / `c0009xx` the
+fourth, which holds a modifier:
+
+```
+./oracle/bin/AvroOracle.exe "$LAYOUT" old    oracle/capture/keys.old.4.tsv    oracle/capture/edits.old.4.tsv
+./oracle/bin/AvroOracle.exe "$LAYOUT" modern oracle/capture/keys.modern.4.tsv oracle/capture/edits.modern.4.tsv
+avro-cli oracle import oracle/capture/keys.old.4.tsv oracle/capture/edits.old.4.tsv \
+    --layout avro-jatiyo --style old    --out /tmp/old.4.jsonl
+avro-cli oracle import oracle/capture/keys.modern.4.tsv oracle/capture/edits.modern.4.tsv \
+    --layout avro-jatiyo --style modern --out /tmp/modern.4.jsonl
+```
+
+## How a modifier is held
+
+The layout classes read modifiers through `KeyboardFunctions.pas`
+(`IsLogicalShift`, `IsTrueShift`, `IsAltGr`; Caps Lock through
+`IsKeyToggledOn`), which ask the OS: `GetAsyncKeyState` and `GetKeyState`. A
+head-less process cannot physically hold a key, so before the first case the
+harness rewrites its **own import table** entries for those two functions
+(`PatchImport`) and answers them from the `s` / `a` suffix of the press it is
+driving. Caps Lock is reported off.
+
+That keeps the capture honest: the engine, the layout and the modifier
+arithmetic are the shipped ones — only the OS answer is supplied, which is
+exactly what pressing Shift does. Nothing outside the harness process is
+touched, and no unit in the checkout is edited.
 
 ## Limits of what this can capture
 
-Only unshifted keys. The modifier state is read from `GetKeyState` inside
-`KeyboardFunctions.pas` (`IsLogicalShift`, `IsTrueShift`, `IsAltGr`), and a
-head-less process cannot fake a real key's state. Forcing it would mean editing
-those functions, and then the capture would no longer be the engine that ships.
-Shifted cases (`ঁ`→`ং`, `ZWNJ`→`ZWJ`, every `Shift`-letter) therefore stay
-`hand`-sourced, or need a harness that runs on a machine where the shift key can
-actually be held.
+Shift, AltGr and Shift+AltGr held for a press, and nothing else. There is no
+key-up phase, no dead-key sequence, and no real timing; a case that depends on
+the OS's own keyboard state (mouse-driven focus, IME switching) is out of reach.
+The `IgnoreModifierState` hook in `KeyboardFunctions.pas` is not used: it reports
+no modifier at all, which cannot express a held Shift.
