@@ -427,12 +427,23 @@ port depends on that crate instead of re-deriving it:
 | --- | --- | --- | --- |
 | `avro-phonetic` | [`rupantor`](https://github.com/OpenBangla/rupantor-rs) 0.3 | MPL-2.0 | Avro Phonetic's rule table and parser |
 | `avro-dict` | [`upodesh`](https://github.com/OpenBangla/upodesh) 0.4 | MIT | the FST word list and the phonetic pattern match |
+| `avro-dict` | [`mul`](https://github.com/OpenBangla/mul) 0.1 | MIT | noun stemming, so a suggestion can be matched against an inflected word |
+| `avro-dict` | [`dhoni`](https://github.com/OpenBangla/dhoni) 0.1 | MIT | the romanised search key of a Bengali word |
+| `avro-ansi` | [`poriborton`](https://github.com/OpenBangla/poriborton) 0.2 | MIT | the built-in Unicode → Bijoy 2000 table |
 
-The rest of the organisation's crates stay unused until a work package needs
-them: `poriborton` (Unicode → Bijoy 2000; it supplies one direction and one
-encoding, so it does not yet answer `avro-ansi`'s V1–V7), `dhoni`
-(Bengali → Roman, for search), `mul` (stemmer), `engreji` (English-in-Bengali
-regex), `riti` (the whole input method library, MPL-2.0).
+`poriborton` converts one way and covers one encoding, which settles a
+question `avro-ansi` had left open: the shipped app's `AnsiVersion` is the
+**name of a user mapping file** (the unit keeps it, the picker lists files, the
+registry stores the file name), so `V1`–`V7` are not built-in tables. The enum
+now says so: `AnsiVariant::Bijoy2000` is the built-in default and converts;
+every named variant reports `MappingFileNeeded`, and `to_unicode` stays
+unported because both `poriborton` and `clsUnicodeToBijoy2000` only go
+Unicode → ANSI.
+
+Two crates stay out: `engreji` is **not published on crates.io** (only the git
+repository), and `deny.toml` closes `unknown-git`, so it cannot be a dependency
+without a vendoring decision; `riti` is the whole input method library and is
+read as the behaviour reference, not linked.
 
 For emoji the crate is [`emojicon`](https://github.com/mominul/emojicon) (MIT,
 0.5) rather than `emoji-cheat-sheet`: it answers all three lookups an emoji
@@ -451,16 +462,20 @@ tables that already exist in Rust, are published, and are the ones OpenBangla
 Keyboard ships. Both licences are on plan §2.1's allow-list and pass
 `cargo deny`; MIT is compatible with this repository's MPL-2.0.
 
-**What it binds.** `avro-core` gains `rupantor` and `upodesh` transitively
-(`fst`, `once_cell`, `serde_json`, `stringplus`); none of them is an OS, I/O or
-async crate, so R-D7's rule still holds. Both are parsed once per process
-behind a `OnceLock` — no file is read on the key path. `avro-phonetic` passes
-non-ASCII input through unchanged, because `rupantor` 0.3 slices by byte and
-panics on anything multi-byte; that guard is a bug fix for a dependency, not a
-behaviour of Avro Phonetic.
+**What it binds.** `avro-core` gains `rupantor`, `upodesh` and `poriborton`
+transitively (`fst`, `once_cell`, `serde_json`, `stringplus`); none of them is
+an OS, I/O or async crate, so R-D7's rule still holds. The two table-backed
+crates are built once per process behind a `OnceLock` — no file is read on the
+key path. Two upstream sharp edges are handled rather than papered over:
+`avro-phonetic` passes non-ASCII input through unchanged, because `rupantor`
+0.3 slices by byte and panics on anything multi-byte; and `avro_dict::stem`
+documents that `mul` strips an inflection only from the **precomposed** `য়`
+(U+09DF), not from `য` + nukta. Both are bug notes about the dependencies, not
+behaviours of Avro.
 
 **MSRV.** The workspace stays at 1.85. `upodesh` and `poriborton` declare
-1.63, `rupantor` declares none; all sit below the workspace MSRV, so resolver 2
+1.63, `emojicon` 1.56, `rupantor`, `mul` and `dhoni` declare none; all sit
+below the workspace MSRV, so resolver 2
 (R-D6) keeps their versions pinned by `Cargo.lock` rather than re-selected by
 MSRV. This is the revisit R-D6 asked for at the first non-path dependency.
 
@@ -469,4 +484,5 @@ security advisory, or diverges from the shipped Delphi behaviour on a corpus
 case. A divergence is a bug to file upstream, not a reason to fork quietly.
 
 **Evidence.** `crates/avro-phonetic/src/lib.rs`, `crates/avro-dict/src/lib.rs`,
-`Cargo.toml`, `deny.toml`.
+`crates/avro-ansi/src/lib.rs`, `crates/avro-ui/src/lib.rs`, `Cargo.toml`,
+`deny.toml`.

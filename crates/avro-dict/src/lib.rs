@@ -24,6 +24,33 @@ fn engine() -> &'static Suggest {
     ENGINE.get_or_init(Suggest::new)
 }
 
+/// Strips a Bengali word's noun inflections (`টি`, `কে`, `তে` …), so a
+/// suggestion can be matched against what the user typed.
+///
+/// The rules are `mul`'s (OpenBangla, MIT), not re-derived here.
+///
+/// ```
+/// assert_eq!(avro_dict::stem("বাংলা\u{09DF}"), "বাংলা");
+/// ```
+#[must_use]
+pub fn stem(word: &str) -> String {
+    mul::noun_stemmer(word)
+}
+
+/// The Avro-Phonetic spelling of a Bengali word, for romanised search.
+///
+/// `dhoni` (OpenBangla, MIT) produces it; its own docs note the output follows
+/// Avro Phonetic's scheme rather than reproducing it exactly, so this is a
+/// search key, not a round-trip with `avro-phonetic`.
+///
+/// ```
+/// assert_eq!(avro_dict::to_phonetic("আমি"), "ami");
+/// ```
+#[must_use]
+pub fn to_phonetic(text: &str) -> String {
+    dhoni::convert_to_phonetic(text)
+}
+
 /// Every dictionary word the typed phonetic prefix can match, sorted.
 ///
 /// The input is what the user typed in Avro Phonetic spelling (`shadhinota`),
@@ -53,5 +80,19 @@ mod tests {
     #[test]
     fn an_unmatchable_prefix_finds_nothing() {
         assert!(suggest("6t``").is_empty());
+    }
+
+    #[test]
+    fn noun_inflections_are_stripped() {
+        // The ya-phala is written as U+09DF: `mul` matches the precomposed form
+        // and leaves য + ় untouched, which is worth knowing before feeding it
+        // text that came from somewhere else.
+        assert_eq!(stem("বাংলা\u{09DF}"), "বাংলা");
+        assert_eq!(stem("মানুষকে"), "মানুষ");
+    }
+
+    #[test]
+    fn a_bengali_word_gets_a_phonetic_search_key() {
+        assert_eq!(to_phonetic("আমি"), "ami");
     }
 }

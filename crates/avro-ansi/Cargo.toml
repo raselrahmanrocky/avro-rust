@@ -8,3 +8,6 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+poriborton.workspace = true

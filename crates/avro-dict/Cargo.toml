@@ -11,3 +11,5 @@ workspace = true
 
 [dependencies]
 upodesh.workspace = true
+mul.workspace = true
+dhoni.workspace = true

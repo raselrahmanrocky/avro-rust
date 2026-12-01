@@ -31,6 +31,9 @@ serde_json = "1"
 rupantor = "0.3"
 upodesh = "0.4"
 emojicon = "0.5"
+poriborton = "0.2"
+mul = "0.1"
+dhoni = "0.1"
 
 [workspace.lints.rust]
 missing_docs = "deny"
