@@ -36,3 +36,13 @@
 {"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":1,"text":"ও"}],"final":"কও"},"id":"c000412","keys":["j","g","x"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"old"}
 {"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":1,"text":"ও"},{"erase":0,"text":"া"}],"final":"কওা"},"id":"c000413","keys":["j","g","x","h"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"old"}
 {"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":1,"text":"ও"},{"erase":1,"text":""}],"final":"ক"},"id":"c000414","keys":["j","g","x","backspace"],"layout":"avro-jatiyo","mode":"unicode","source":"delphi","style":"old"}
+# c0006xx: source=delphi — third capture block, old engine (unshifted):
+# comma/minus reached as literal text, and hasanta followed by a vowel.
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "ু"}], "final": "কু"}, "id": "c000601", "keys": ["j", "s"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "্"}, {"erase": 1, "text": "উ"}], "final": "কউ"}, "id": "c000602", "keys": ["j", "g", "s"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "ৃ"}], "final": "কৃ"}, "id": "c000603", "keys": ["j", "a"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "্"}, {"erase": 1, "text": "ঋ"}], "final": "কঋ"}, "id": "c000604", "keys": ["j", "g", "a"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": ","}], "final": "ক,"}, "id": "c000605", "keys": ["j", "comma"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "-"}], "final": "ক-"}, "id": "c000606", "keys": ["j", "minus"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "্"}, {"erase": 0, "text": "ত"}, {"erase": 0, "text": ","}], "final": "ক্ত,"}, "id": "c000607", "keys": ["j", "g", "k", "comma"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ক"}, {"erase": 0, "text": "্"}, {"erase": 0, "text": "ত"}, {"erase": 0, "text": "-"}], "final": "ক্ত-"}, "id": "c000608", "keys": ["j", "g", "k", "minus"], "layout": "avro-jatiyo", "mode": "unicode", "source": "delphi", "style": "old"}

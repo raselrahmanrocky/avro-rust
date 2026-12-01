@@ -225,7 +225,12 @@ impl Core {
             // The pending run is always empty here: the only backspace a pending
             // hasanta can meet before a consonant is the reph-tail case, which
             // deletes the consonant itself and is handled above.
-            let pending = self.word.shown.chars().filter(|c| matches!(*c, B_HASANTA | ZWJ | ZWNJ)).count();
+            let pending = self
+                .word
+                .shown
+                .chars()
+                .filter(|c| matches!(*c, B_HASANTA | ZWJ | ZWNJ))
+                .count();
             if pending == len && !self.word.is_empty() && self.pending_host_chars == 0 {
                 self.reset_word();
                 return Edit::swallow();
