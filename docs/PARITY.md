@@ -8,13 +8,13 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 | --- | --- | --- | --- | --- |
 | 1 | Consonant + hasanta + consonant (conjunct) | **done** | c000201, c000301 | 1.3 |
 | 2 | Reph — visual reorder, logical append | stubbed | c000102 | 1.4 |
-| 3 | Pre-base kars `ি ে ৈ` — buffered in old style, appended in Unicode | **done** (old + modern) | c000202, c000211, c000302, c000311, c000406, c000502 | 1.3 / 1.4 |
+| 3 | Pre-base kars `ি ে ৈ` — buffered in old style, appended in Unicode | **done** (old + modern) | c000202, c000211, c000302, c000311, c000406, c000502, c001005, c001006, c001105, c001106 | 1.3 / 1.4 |
 | 4 | Post-base kars `ী ু ূ ৃ` | **done** (old + modern: `ু ৃ` unshifted, `ী ূ` shifted, `ৄ` AltGr) | c000601, c000602, c000603, c000604, c000701, c000702, c000703, c000704, c000801, c000802, c000803, c000804, c000805, c000806, c000901, c000902, c000903, c000904, c000905, c000906 | 1.3 |
 | 5 | `ো` / `ৌ` split and recombine | **done** (both) | c000206, c000306, c000413, c000504, c000507 | 1.3 |
-| 6 | ZWJ / ZWNJ (`ি` + ZWNJ, `্` + ZWNJ) | **done** (both; `্` + ZWNJ captured, `ি` + ZWNJ hand-only) | c000207, c000307 | 1.4 |
+| 6 | ZWJ / ZWNJ (`ি` + ZWNJ, `্` + ZWNJ) | **done** (both; `্` + ZWJ and `্` + ZWNJ captured, `ি` + ZWNJ hand-only) | c000207, c000307, c001003, c001004, c001010, c001103, c001104, c001110 | 1.4 |
 | 7 | Chandrabindu auto-fix | **done** (both) | c000205, c000305, c000411, c000505, c000508, c000515 | 1.4 |
 | 8 | Toggle-on-backspace (old/ANSI only) | **done** (old Unicode kar cancel) | c000212 | 1.4 |
-| 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, shifted punctuation, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708, c000807, c000808, c000809, c000810, c000907, c000908, c000909, c000910 | 1.3 |
+| 9 | Word boundary, space handling, punctuation commit | **done** (space, literal punctuation commit, shifted punctuation, reph-tail backspace; both) | c000208, c000308, c000405, c000409, c000414, c000503, c000510, c000511, c000512, c000513, c000516, c000605, c000606, c000607, c000608, c000705, c000706, c000707, c000708, c000807, c000808, c000809, c000810, c000907, c000908, c000909, c000910, c001007, c001008, c001009, c001107, c001108, c001109 | 1.3 |
 | 10 | Dead keys and escape (`\\`) | stubbed | — (needs oracle) | 1.4 |
 
 ## Annotation
@@ -88,6 +88,19 @@ capture cannot depend on how the machine was left.
 - **Shifted delimiters (row 9 sub-case):** `ক<` and `ক_` from j,Shift+comma and
   j,Shift+minus, and the cluster forms ক্ত< / ক্ত_. Case ids c000807–c000810
   (old), c000907–c000910 (modern).
+- **Shifted letters (rows 3, 6, 9):** the shifted pre-base `ৈ` (j,Shift+C) and
+  the hasanta it replaces (j,g,Shift+C → `1|ঐ`) — the old engine buffers the kar
+  and emits no edit while the modern one appends it, which is the buffering
+  rule pinned in row 3 (c001005/c001105, c001006/c001106). ZWJ after a
+  consonant, after a hasanta, and blocking a conjunct (j,g,Shift+oem3,j) cover
+  the other half of row 6 (c001003, c001004, c001010, c001103, c001104,
+  c001110). The shifted literals `!` and `>` commit a pending word exactly as
+  their unshifted forms do (c001007–c001009, c001107–c001109).
+- **Anusvara (no row of its own):** j,Shift+Q → `কং` and j,g,Shift+Q → `ক্ং`
+  captured for both engines as c001001/c001002 and c001101/c001102. They are
+  filed here rather than under a row because the checklist has no anusvara
+  behaviour: it is a plain glyph on a shifted key, and the captures show no
+  reorder.
 
 ## Sample-corpus caveat
 
@@ -103,7 +116,6 @@ behaviour; the rule is R-D5.
 - Row 2 (single-key reph) remains stubbed: Jatiya has no standalone reph key;
   reph = র + ্ (v + g).
 - Row 10 (dead keys / escape) remains stubbed: needs oracle cases.
-- The remaining Shift-dependent cases (`ঁ`→`ং`, `্` + ZWJ via Shift+`oem3`,
-  shifted digits and letters) are capturable with the new path but have not been
-  captured yet; they are the next block.
+- Shifted pre-base `ৈ` still has one gap: nothing pins `ি` + ZWNJ (the row 6
+  half that stays hand-sourced).
 - Shifted pre-base kars (`ৈ`) and the shift+AltGr forms are still uncaptured.
