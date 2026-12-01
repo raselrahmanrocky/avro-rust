@@ -36,6 +36,26 @@ fn pairs() -> Vec<(String, String)> {
 }
 
 #[test]
+fn the_ansi_blocks_units_are_what_the_converter_returns() {
+    // The units block 11 types (ANSI edit stream, Jatiya, both styles) read back
+    // through the converter: `j` is `K`, `j,g` is `K&`, the third press of
+    // `j,g,k` answers `—` for the pair `্`+`ত`, and the kar/vowel bytes line up
+    // with what the map holds. If the converter drifted, the block would stop
+    // making sense even before an engine is ported.
+    for (source, expected) in [
+        ("ক", "K"),
+        ("ক্", "K&"),
+        ("র", "i"),
+        ("্\u{9a4}", "—"),
+        ("ি", "w"),
+        ("ই", "B"),
+        ("ি\u{995}", "wK"),
+    ] {
+        assert_eq!(delphi(source), expected, "{source:?}");
+    }
+}
+
+#[test]
 fn the_public_conversion_is_the_port() {
     for (source, _) in pairs() {
         assert_eq!(
