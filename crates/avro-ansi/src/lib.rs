@@ -21,10 +21,9 @@
 use std::fmt;
 
 /// The ANSI mapping variants Avro ships (work package 1.8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnsiVariant {
     /// The built-in Unicode → Bijoy 2000 table.
-    #[default]
     Bijoy2000,
     /// `Ansi V1` — a user mapping file in the shipped app.
     V1,
@@ -74,8 +73,7 @@ impl AnsiVariant {
     }
 
     /// Whether the mapping is the built-in table rather than a user file.
-    #[must_use]
-    pub const fn is_built_in(self) -> bool {
+    const fn is_built_in(self) -> bool {
         matches!(self, Self::Bijoy2000)
     }
 }
@@ -89,8 +87,6 @@ pub enum AnsiError {
     MappingFileNeeded(AnsiVariant),
     /// The variant name is not one this crate knows.
     UnknownVariant(String),
-    /// The character has no ANSI counterpart in the selected variant.
-    UnknownGlyph(char),
 }
 
 impl fmt::Display for AnsiError {
@@ -103,7 +99,6 @@ impl fmt::Display for AnsiError {
                 variant.as_str()
             ),
             Self::UnknownVariant(name) => write!(f, "unknown ANSI variant `{name}`"),
-            Self::UnknownGlyph(glyph) => write!(f, "no ANSI mapping for `{glyph}`"),
         }
     }
 }
