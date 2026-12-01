@@ -509,10 +509,15 @@ The fixtures are byte-identical copies apart from the embedded preview images
 was; provenance is in `tests/fixtures/README.md`. A fixture's corpus id is its
 file stem, so no alias table is needed beyond the existing `avro-jatiyo` one.
 
+Block 14 adds ten more presses per style on each layout — conjunct, bare
+hasanta, kar on a conjunct, pre-base kar, ZWNJ, space, backspace, punctuation
+commit and double hasanta — because four presses proved the files load, not that
+the engines agree on them.
+
 **What it binds.** A layout that gains an element the reader does not model
-fails the test instead of quietly typing wrong glyphs. Four presses per layout
-is enough to prove the reader and the engines agree on each file; it is not a
-statement that every key of every layout has been replayed.
+fails the test instead of quietly typing wrong glyphs. Fourteen presses per
+layout still leaves the number row, the numpad, AltGr and most shifted keys
+unreplayed.
 
 ## R-D19: ANSI/Bijoy output is captured, not ported
 
@@ -541,7 +546,17 @@ Bengali letter is often several bytes, so a translation layer would have to
 rebuild the units the engine keeps in Unicode — that is the port, not a wrapper
 around it.
 
+**The converter is part of the port, not a dependency it can reuse.**
+`poriborton` follows the same UTF-16 chart but not the same glyph choices: it
+converts the conjunct ক্ত to `³` (U+00B3) where the captured Delphi engine types
+`—` (U+2014, capture c003004/c003104), and it differs on `র্জ` the same way. A
+faithful ANSI engine therefore needs `clsUnicodeToBijoy2000`'s own tables and
+its vowel-rule machinery (5,374 lines including `ApplyRuleForKar`, the cluster
+search and the toggle state), which is why this stays a work package rather than
+a wrapper around `to_ansi`.
+
 **What it binds.** R-D3 (Unicode first, ANSI in v1.1) still stands, and the
 refusal in `corpus run` names the missing converter instead of skipping the
 case. When the ANSI half is ported, the captures become corpus cases as they
-stand — they are already `source: delphi`.
+stand — they are already `source: delphi` — and the converter comparison above
+is the first thing the port has to settle.

@@ -142,11 +142,13 @@ capture cannot depend on how the machine was left.
   tail restores the consonant (`j,Shift+F,backspace` → `3|জ`). Old and modern
   agree on all sixteen Bornona presses, which also brings a second layout into
   the corpus (c0020xx, c0021xx).
-- **All seven shipped layouts (block 12):** Avro Easy, Bijoy, Bornona, Kyo
-  Arabic Easy, Munir Optima, National (Jatiya) and Probhat are each a fixture
-  and four presses per style (c0032xx, c0033xx). The point is coverage of the
-  files, not depth per file: it is what lets the reader's "supports
-  `.avrolayout`" claim be tested instead of asserted (R-D18).
+- **All seven shipped layouts (blocks 12 and 14):** Avro Easy, Bijoy, Bornona,
+  Kyo Arabic Easy, Munir Optima, National (Jatiya) and Probhat are each a
+  fixture; block 12 is four presses per style (c0032xx, c0033xx) and block 14
+  adds ten more per style — conjunct, bare hasanta, kar on a conjunct, pre-base
+  kar, ZWNJ, space, backspace, punctuation commit and double hasanta
+  (c0036xx old, c0039xx/c0040xx modern). It is what lets the reader's
+  "supports `.avrolayout`" claim be tested instead of asserted (R-D18).
 - **ANSI output mode (block 11, not a checklist row):** the harness now takes
   `ansi` as a fifth argument, and Jatiya captured in that mode differs from
   Unicode in the ledgers, not only the bytes — `j,d` emits the kar at once
@@ -173,7 +175,7 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (241
+behind it, in both styles, and all seven shipped layouts are replayed (369
 cases). What the checklist still does **not** cover:
 
 - The ANSI/Bijoy output mode: captured (block 11, its Unicode twins in block
@@ -184,6 +186,7 @@ cases). What the checklist still does **not** cover:
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
-- Depth per layout: four presses per file outside Jatiya and Bornona, so a rule
-  that holds in those four could still differ on a fifth key of the same file.
+- Breadth of the key map: fourteen presses per file is a lot more than four but
+  still a sample — the number row, numpad, AltGr and Shift keys of most layouts
+  are not replayed.
 

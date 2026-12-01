@@ -6,3 +6,7 @@
 {"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ك"}], "final": "جك"}, "id": "c003222", "keys": ["j", "k"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
 {"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ا"}, {"erase": 0, "text": "ك"}], "final": "جاك"}, "id": "c003223", "keys": ["j", "a", "k"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
 {"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ك"}, {"erase": 0, "text": "ج"}], "final": "جكج"}, "id": "c003224", "keys": ["j", "k", "j"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}], "final": "ج"}, "id": "c003721", "keys": ["j"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ك"}], "final": "جك"}, "id": "c003722", "keys": ["j", "k"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ا"}, {"erase": 0, "text": "ك"}], "final": "جاك"}, "id": "c003723", "keys": ["j", "a", "k"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
+{"expected": {"edits": [{"erase": 0, "text": "ج"}, {"erase": 0, "text": "ك"}, {"erase": 0, "text": "ج"}], "final": "جكج"}, "id": "c003724", "keys": ["j", "k", "j"], "layout": "kyo-arabic", "mode": "unicode", "source": "delphi", "style": "old"}
