@@ -608,7 +608,10 @@ else copies a table in: the loader takes the file's text and a shell reads it.
 tells you that file's glyphs, so `converted.15.v1..v7.tsv`,
 `edits.*.versions.vN.tsv` and `tests/corpus-versions/` are kept local and
 gitignored, and the checks that read them stand down when they are absent;
-`no_private_mapping_output_is_tracked` fails if one is ever staged. The per-
+`no_private_mapping_output_is_tracked` fails if one is ever staged. The last
+line is `.githooks/pre-push` (enable with `git config core.hooksPath .githooks`),
+which inspects the commits a push would publish and refuses the ones carrying a
+table or a capture, so a `git add -f` still cannot reach a remote. The per-
 version numbers above (239 conversion rows, 44 typed streams) are therefore
 owner-machine checks, not something a clone can reproduce without the tables.
 

@@ -1,0 +1,46 @@
+#!/bin/sh
+# Refuse to publish the private ANSI mapping files or anything taken from them
+# (R-D21): a capture names the glyphs a file chose, so it leaks that table.
+#
+# `.gitignore` keeps them out of a commit, and the tests catch a file that is
+# already staged; this is the last line, for a `git add -f` or a commit made
+# before the rule existed. Enable it once per clone with
+#
+#     git config core.hooksPath .githooks
+#
+# Nothing here is specific to BASH; hooks run under `sh`.
+
+set -eu
+
+# V1 … V7 mapping files (the names the app ships), and their output.
+blocked='(^|/)V[1-7][^/]*\.json$'
+blocked="$blocked|(^|/)assets/V[^/]*\.json$"
+blocked="$blocked|^oracle/capture/converted\.15\.v[1-7]\.tsv$"
+blocked="$blocked|^oracle/capture/edits\.[^/]*\.versions\.v[1-7]\.tsv$"
+blocked="$blocked|^tests/corpus-versions/"
+
+zero=0000000000000000000000000000000000000000
+status=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	# A delete publishes nothing.
+	[ "$local_sha" = "$zero" ] && continue
+
+	if [ "$remote_sha" = "$zero" ]; then
+		# A new branch: everything it brings is new to that remote.
+		range="$local_sha"
+	else
+		range="$remote_sha..$local_sha"
+	fi
+
+	leaks=$(git rev-list --objects "$range" | cut -d' ' -f2- | grep -E "$blocked" || true)
+	if [ -n "$leaks" ]; then
+		echo "pre-push: refusing to push $local_ref -> $remote_ref" >&2
+		echo "pre-push: these are private with the ANSI mapping files:" >&2
+		echo "$leaks" | sed 's/^/    /' >&2
+		echo "pre-push: see docs/DECISIONS.md (R-D21); rewrite the commit first." >&2
+		status=1
+	fi
+done
+
+exit "$status"

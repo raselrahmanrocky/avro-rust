@@ -53,7 +53,9 @@ ignores `V1` … `V7` files, `no_mapping_file_lives_in_this_repository`
 (`tests/mapping_files.rs`) fails if one is put in the tree, and
 `no_private_mapping_output_is_tracked` fails if a capture derived from one is
 ever staged. Tests read them from the app checkout, or from `AVRO_ASSETS` when
-it is set.
+it is set. A clone that wants the same wall before a push runs
+`git config core.hooksPath .githooks` once: `.githooks/pre-push` refuses any
+commit that carries one of these paths, including one added with `git add -f`.
 
 ## What is NOT in this repo
 
