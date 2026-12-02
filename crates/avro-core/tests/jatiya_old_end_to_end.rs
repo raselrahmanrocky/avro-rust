@@ -254,6 +254,32 @@ fn ansi_backspace_peels_a_conjunct_as_one_glyph() {
     assert_eq!(engine.buffer(), "\u{995}", "the hasanta goes with it");
 }
 
+#[test]
+fn ansi_backspace_of_a_reph_tail_types_the_consonant_again() {
+    // Captured from the Delphi engine (`AvroOracle.exe`, Jatiya in `ansi`):
+    // `j,v,g,k` is `0|K`, `0|i`, `0|&`, `2|Z©` — the conjunct is one glyph —
+    // and the backspace is `2|Z`: the reph tail's converted width, with the
+    // consonant typed again rather than a diff of the surviving word.
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    let mut screen = Screen::default();
+
+    for name in ["J", "V", "G", "K"] {
+        screen.press(&mut engine, name, false);
+    }
+    assert_eq!(screen.text, "KZ\u{a9}");
+
+    screen.press_vk(&mut engine, VK_BACK, false);
+    let edit = &screen.edits[4];
+    assert_eq!(edit.erase, 2, "the converted reph tail is two glyphs wide");
+    assert_eq!(edit.insert, "Z", "the consonant comes back on its own");
+    assert_eq!(
+        engine.buffer(),
+        "\u{995}\u{9a4}",
+        "only the reph left the buffer"
+    );
+}
+
 fn press<E: Engine>(engine: &mut E, vk: u32) -> Edit {
     engine.key(KeyEvent {
         vk,

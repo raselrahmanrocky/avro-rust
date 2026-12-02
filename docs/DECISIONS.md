@@ -626,6 +626,16 @@ points and sends `1|`, where deleting only the consonant sent `1|&` and put the
 hasanta back on screen. The port now walks the same ladder; the Unicode side of
 the engine is unchanged.
 
+**Modifiers and tails (blocks 18 and 19).** Block 18 holds Shift, AltGr and
+Shift+AltGr on Jatiya in ANSI (`c0057xx` modern, `c0058xx` old), including the
+punctuation the layout file leaves empty at Shift+AltGr — the key stays the
+host's — and a backspace behind a modified key; block 19 holds the reph and
+phala tails with their backspaces (`c0055xx` modern, `c0056xx` old). The
+tails caught a second correction: `DoBackspace`'s reph branch converts the
+three-character tail for the erase width and types the saved consonant, so
+`j,v,g,k,backspace` is `2|Z`, not the whole-word diff the port emitted (which
+erased one glyph). Phala tails and their backspaces already matched.
+
 **The converter was part of the port.** `poriborton` follows the same chart but
 not the same choice on every row: measured against the captured Delphi
 converter (`AvroOracle.exe convert ansi`, block 15) it differs on 16 of 238 rows
@@ -652,7 +662,7 @@ left mouse button and has no layout name; the importer keeps the raw key and
 spells it `unmapped`, and `corpus run` maps that name back to VK 1. The TSV
 captures are unchanged.
 
-**What it binds.** Blocks 11, 16 and 17 are imported; block 13 remains a
+**What it binds.** Blocks 11 and 16–19 are imported; block 13 remains a
 reference for reading the two modes side by side, not a corpus gate. The
 captures stay authoritative: when an engine and a capture disagree, the port is
 wrong — which is how the pop ladder above was found. R-D3 (Unicode first, ANSI

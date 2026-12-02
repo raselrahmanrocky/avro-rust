@@ -425,6 +425,25 @@ impl Core {
 
         if reph_tail {
             let saved = chars[len - 1];
+            if self.mode == OutputMode::Ansi {
+                // `DoBackspace`'s reph branch converts the three-character
+                // tail for the erase width and types the consonant again; it
+                // does not re-render what survives (capture c005602: `2|Z`,
+                // where a whole-word diff would have retyped the word).
+                let tail: String = chars[len - 3..].iter().collect();
+                let erase = avro_ansi::delphi::convert_engine(&tail)
+                    .encode_utf16()
+                    .count() as u32;
+                let insert = avro_ansi::delphi::convert_engine(&String::from(saved));
+                self.word.backspace(3);
+                self.word.shown.push(saved);
+                self.word.push(&String::from(saved));
+                self.previous = self.word.shown.clone();
+                if self.presses.is_empty() {
+                    self.clear_run();
+                }
+                return Edit::replace(erase, insert);
+            }
             self.word.backspace(3);
             self.word.shown.push(saved);
             self.word.push(&String::from(saved));

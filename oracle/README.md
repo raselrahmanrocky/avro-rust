@@ -85,6 +85,21 @@ Both blocks were imported with `--mode ansi` into
 `tests/corpus/<layout>.<style>.ansi.jsonl` and
 `tests/corpus/avro-jatiyo.<style>.ansi.jsonl` respectively.
 
+Block 18 is the held-modifier pass on Jatiya (`c0057xx` modern, `c0058xx` old)
+and block 19 the reph and phala tails with their backspaces (`c0055xx` modern,
+`c0056xx` old); both are single-layout, so the loop above only needs the one
+fixture:
+
+```
+for style in modern old; do
+  for block in 18 19; do
+    ./oracle/bin/AvroOracle.exe "$LAYOUT" $style \
+      oracle/capture/keys.$style.$block.tsv \
+      oracle/capture/edits.$style.$block.tsv ansi
+  done
+done
+```
+
 The importer replays each edit stream to compute `final`, maps virtual keys to
 the corpus's logical key names, and labels every line `"source": "delphi"`.
 Virtual key 1 has no layout name, so it is spelled `"unmapped"` rather than

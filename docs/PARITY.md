@@ -169,6 +169,17 @@ capture cannot depend on how the machine was left.
   glyph — so a conjunct typed `C` `্` `C` goes as one glyph (`j,g,k,backspace`
   old: `1|—` then `1|`, buffer `ক`), where the port had deleted one code point
   and re-diffed.
+- **Held modifiers and reph/phala tails in ANSI (blocks 18 and 19):** block 18
+  holds Shift, AltGr and Shift+AltGr on Jatiya in ANSI — a shifted kar and
+  hasanta, AltGr's `ৄ`, the shifted punctuation literals, the Shift+AltGr
+  punctuation the layout file leaves empty (so the key stays the host's), and a
+  backspace behind a modified key (`c0057xx` modern, `c0058xx` old). Block 19 is
+  the tails: `j,v,g,k` (reph + consonant) and its backspace, a bare word-final
+  `র্`, the ra-phala `ক্র`, the ya-phala `ক্য` and a joined ya-phala, each with
+  its backspace (`c0055xx` modern, `c0056xx` old). The reph-tail backspace is
+  what they caught: Delphi erases the converted width of the three-character
+  tail and types the consonant again (`2|Z`) instead of diffing the surviving
+  word, and the old engine now does the same.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and
@@ -194,14 +205,14 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (521
-cases, 152 of them ANSI). What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (577
+cases, 208 of them ANSI). What the checklist still does **not** cover:
 
-- Two ANSI shapes: no capture holds a held modifier in ANSI mode, and none
-  reaches a reph or phala tail there — `AnsiVisualPop` hands both to
-  `DoBackspace`'s dedicated branches, so those rules are still proven only by
-  the Unicode captures (R-D19). Block 13 remains a Unicode reference for
-  reading the two modes side by side, not a gate.
+- ANSI combinations: blocks 18 and 19 hold a held modifier and a reph/phala
+  tail, but always one at a time on Jatiya — no capture presses a kar inside a
+  reph or phala tail in ANSI, and no other layout has an ANSI modifier capture.
+  Block 13 remains a Unicode reference for reading the two modes side by side,
+  not a gate.
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
