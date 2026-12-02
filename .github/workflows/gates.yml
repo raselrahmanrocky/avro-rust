@@ -60,12 +60,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: corpus schema
-        run: cargo run -q -p avro-cli -- corpus validate tests/corpus
+        run: cargo run -q -p avro-cli -- corpus validate tests/corpus tests/corpus-phonetic
       # Every case here carries "source": "delphi" (or hand, which proves
       # nothing), so a mismatch is a port bug and must fail the build. The
       # private mapping versions are a separate, local run (R-D21).
       - name: corpus differential
         run: cargo run -q -p avro-cli -- corpus run tests/corpus --compare delphi
+      # The phonetic engine has no oracle: `AvroOracle.exe` drives the fixed
+      # layouts only, so these cases are hand-derived and prove regression, not
+      # parity (docs/PARITY.md). They run without `--compare delphi`.
+      - name: phonetic corpus
+        run: cargo run -q -p avro-cli -- corpus run tests/corpus-phonetic
 
   supply-chain:
     name: deny + audit

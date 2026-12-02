@@ -31,6 +31,7 @@ cannot see.
 | R-D22 | CI runs the gate, and the corpus job is the parity gate | in force |
 | R-D23 | A shell holds a `Session`; the `Engine` trait stays a key interface | in force |
 | R-D24 | The C ABI carries text and values, never ownership | in force |
+| R-D25 | The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence | in force |
 
 ---
 
@@ -860,19 +861,18 @@ the facade does too.
 **`SysDefault` answers `noop`.** `KeyboardMode::SysDefault` passes every key
 to the host, which is what the Delphi dispatcher does when Bengali input is
 off; `Phase::Test` and `Phase::Up` are answered the same way whatever the
-mode. A refused switch (the phonetic layout, a style the document does not
-declare) leaves the session untouched.
+mode. A refused switch (a style the document does not declare) leaves the
+session untouched.
 
 **What it binds.** `Session::new` takes the parsed `Layout`, not a path:
 `avro-core` does no I/O, so the shell reads the document. The phonetic route
-still has no engine (R-D19 note; WP-04), and `Session::new` returns
-`LayoutError::UnknownLayout` for it rather than opening a session that types
-nothing — the variant is reused deliberately, because the id is one this
-build cannot route to an engine, which is what "unknown" means to a shell.
+takes its own engine (R-D25, added in WP-04); until then `Session::new`
+returned `LayoutError::UnknownLayout` for it rather than opening a session
+that types nothing.
 
-**What would change it.** WP-04 adds `ActiveEngine::Phonetic` and the refusal
-goes away; a maintainer decision to put settings on the trait would fold the
-replay into each engine instead.
+**What would change it.** A maintainer decision to put settings on the trait
+would fold the replay into each engine instead. WP-04 added
+`ActiveEngine::Phonetic`, and the refusal this entry described is gone.
 ---
 
 ## R-D24: The C ABI carries text and values, never ownership
@@ -918,3 +918,55 @@ make the buffer an out-parameter with a length handshake; a shell that wants to
 read settings while another thread types, which would put the handle behind a
 lock; or an ABI that must grow a function, which is a version bump with a
 documented migration rather than a silent extra export.
+---
+
+## R-D25: The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence
+
+**Decision.** `avrophonetic*` routes to `PhoneticEngine`
+(`crates/avro-core/src/phonetic_engine.rs`), which holds the keys typed since
+the word began, asks `avro-phonetic` what they spell, and sends the difference
+between the previous and the new rendering as one `Edit` per key. That is the
+char-based path of `TE2BCharBased`: `AddStr` + `ParseAndSendNow`, with
+`ProcessSpace`, `ProcessEnter` and `DoBackspace` around it.
+
+**What it does not port.** `ParseAndSend` is a dictionary search: a regex over
+a shipped dictionary, a candidate list, an abbreviation table, a learned
+choice store (`CandidateDict`), and `FAutoCorrect` deciding which keys a rage
+rewrites. Those are shell behaviour — a preview window with a list the user
+picks from — and the grammar underneath is the same. `avro_dict` exists for
+the shell that wants them; a head-less engine has nothing to show, so it types
+what the grammar says.
+
+**The trailing reph is state, not history.** `DoBackspace` keeps
+`PrevBanglaT`, `NewBanglaText` and `CommittedBanglaT` in step so a backspace at
+the start of a word can take a reph off the word before it. The engine carries
+the same three strings: the word on screen, the word the grammar makes of the
+keys, and the last 500 characters that were committed. Without the third,
+backspace one word back erases the wrong amount.
+
+**The corpus proves regression, not parity.** `oracle/AvroOracle.exe` loads a
+`.avrolayout` and drives `TGenericLayoutModern`/`TGenericLayoutOld`; the
+phonetic engine is `TE2BCharBased`, reached through the main form and the
+preview window, and the harness has no mode for it. So every case in
+`tests/corpus-phonetic/` is `"source": "hand"` and runs without
+`--compare delphi`: under R-D5 a hand case cannot close a parity row, and
+`docs/PARITY.md` says so at the row it is listed against. What the corpus does
+buy is a pin: a grammar table bump in `rupantor`, or a stray state fixup, fails
+the gate instead of being noticed by a user.
+
+**ANSI output is the Bijoy table.** With `OutputIsBijoy = 'YES'` the Pascal
+converts the whole word with `TUnicodeToBijoy2000` and diffs the converted
+strings, so the erase counts are Bijoy bytes, not Unicode units. The engine
+does the same through `avro_ansi::to_ansi`, and keeps the converted word next
+to the logical one so a diff is always between two renders of the same word.
+
+**Evidence.** `crates/avro-core/src/phonetic_engine.rs` (the engine and its
+unit tests), `crates/avro-core/src/session.rs` (`ActiveEngine::Phonetic`),
+`crates/avro-cli/src/corpus.rs` (a phonetic case needs no fixture),
+`tests/corpus-phonetic/avro-phonetic.unicode.jsonl`, `docs/PARITY.md`.
+
+**What would change it.** A phonetic mode on the oracle, which would let the
+corpus carry `delphi` cases and the parity rows close; or a decision to port
+the candidate search into `avro-core`, which would need the dictionary as a
+loaded value rather than a path and would make the engine stateful in a way
+the edit-per-key contract can still express.

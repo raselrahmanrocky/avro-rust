@@ -245,6 +245,52 @@ capture cannot depend on how the machine was left.
   behaviour: it is a plain glyph on a shifted key, and the captures show no
   reorder.
 
+## The phonetic engine (WP-04)
+
+The layout id `avrophonetic*` opens a `Session` now. `Session` routes it to
+`PhoneticEngine` (`crates/avro-core/src/phonetic_engine.rs`), which keeps the
+keys typed since the word began, asks `avro-phonetic` — the `rupantor` port of
+OpenBangla's Avro grammar, the table the shipped Avro Phonetic uses — what they
+spell, and sends the difference from the previous rendering as one `Edit` per
+key (R-D25).
+
+| Behaviour (Pascal routine) | Status | Evidence |
+| --- | --- | --- |
+| One key, one diff edit (`ParseAndSendNow`) | **ported** | c000001–c000007, unit tests |
+| Shortcut / modifier / caret keys pass through and forget the word (`MyProcessVKeyDown`) | **ported** | unit tests |
+| Space and Enter commit the word and belong to the host (`ProcessSpace`, `ProcessEnter`) | **ported** | unit tests |
+| Backspace pops a key, dissolves a trailing reph, then walks back into the committed text (`DoBackspace`) | **ported** | c000003, c000008, unit tests |
+| ANSI output through the Bijoy table (`OutputIsBijoy`) | **ported** | unit tests |
+| The grammar itself: reph (`rr`), conjuncts, kars, `ঁ`, digits, punctuation | **ported** (by `rupantor`) | c000001–c000007 |
+| Candidate list, abbreviation table, dictionary search, learned choices (`ParseAndSend`) | **not ported** — a shell concern | — |
+| Auto-correct on a range of keys (`FAutoCorrect`), `DetermineZWNJ_ZWJ` | **not ported** | — |
+
+“Ported” here means the Rust engine does what the Pascal routine does; it does
+not mean parity, because there is no capture to compare against. The oracle
+harness drives a `.avrolayout` through `TGenericLayoutModern` /
+`TGenericLayoutOld`; the phonetic engine is a different class reached through
+the main form and its preview window, and `AvroOracle.dpr` has no mode for it.
+So `tests/corpus-phonetic/` runs in the gate without `--compare delphi`, every
+case in it is `"source": "hand"`, and R-D5 keeps all of it out of the parity
+ledger above.
+
+Deviations worth naming while the oracle has no phonetic mode:
+
+- `rupantor` is the grammar, so a rule the Delphi table has and this one does
+  not (or spells differently) changes the output. The corpus pins what the Rust
+  build does, which is the point of running it, not evidence about the Delphi
+  build.
+- The grammar ignores the layout document: `clsE2BCharBased` reads keys, not a
+  key map, so a phonetic session opens on any layout id that routes to it.
+  `Session::style` is recorded and ignored — one grammar, one mode.
+- The preview window, its candidate list and the choice it remembers are the
+  shell's (`avro-dict` and, later, the TSF text service); the engine's
+  `keys()` and `preview()` are what such a window reads.
+- `ProcessEnter` commits like a space, but the Pascal trims `CommittedBanglaT`
+  to 500 characters only in `ProcessSpace`; this engine trims on both. Nothing
+  past 500 characters is ever read back, so the difference is bounded memory,
+  not a different edit.
+
 ## Sample-corpus caveat
 
 Most cases in `tests/corpus/` today are derived from this plan, not from a
@@ -264,10 +310,11 @@ cases, 360 of them ANSI). What the checklist still does **not** cover:
   keys per layout, not every shifted and AltGr key the fixtures define.
   Block 13 remains a Unicode reference for reading the two modes side by side,
   not a gate.
-- The phonetic engine: it is a different work package, and it is where `DeadKey`
-  lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
+- The phonetic engine has no oracle: see the section above. Its rows are
+  "ported", never "done", until `AvroOracle.exe` grows a phonetic mode. (It is
+  also where `DeadKey` lives — `clsAvroPhonetic` → `clsE2BCharBased` — which is
+  not a typed layout at all.)
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
 - Breadth of the key map: fourteen presses per file is a lot more than four but
   still a sample — the number row, numpad, AltGr and Shift keys of most layouts
   are not replayed.
-

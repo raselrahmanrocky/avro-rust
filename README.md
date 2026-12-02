@@ -5,10 +5,10 @@ The Rust rewrite of Avro Keyboard: one platform-neutral engine
 InputMethodKit, Linux IBus/Fcitx5.
 
 This repository is in **Phase 0/1**: the workspace and the corpus plumbing are
-in place, and both Unicode and ANSI halves of the modern and old fixed-layout
-engines are ported. The phonetic engine and the dictionary are backed by
-OpenBangla's own Rust crates rather than re-ported (`docs/DECISIONS.md` R-D17),
-and nothing here is published.
+in place, both Unicode and ANSI halves of the modern and old fixed-layout
+engines are ported, and the phonetic engine is wired to OpenBangla's own Rust
+grammar rather than re-ported (`docs/DECISIONS.md` R-D17, R-D25). The dictionary
+is still `upodesh` behind `avro-dict`, and nothing here is published.
 
 ## What is in this repo
 
@@ -24,21 +24,23 @@ and nothing here is published.
 | `crates/avro-tsf`, `avro-ui` | Phase 2/3 stubs |
 | `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Phase 4 stubs |
 | `tests/corpus/` | Golden key-script corpus for the fixed-layout engines (see `tests/corpus/SCHEMA.md`) |
-| `tests/corpus-phonetic/` | Hand scaffolding for the unported phonetic engine, outside the runnable gate |
+| `tests/corpus-phonetic/` | Key scripts for the phonetic engine: runnable, hand-derived, not parity evidence |
 | `docs/DECISIONS.md` | The decisions the code cannot imply |
 | `docs/PARITY.md` | The behaviour checklist the engine is judged against |
 
 The parity gate is green: 729 corpus cases, 718 captured from the Delphi
 harness, including 360 ANSI cases across the seven layouts, both fixed-layout
 styles, held modifiers, the reph/phala tails and the kar's own glyphs and
-splice.
+splice. Eight more cases pin the phonetic engine, which has no oracle mode, so
+they are hand-derived and prove regression rather than parity (`docs/PARITY.md`).
 
 A shell drives one type, `Session`: it routes a layout to the engine
 `dispatch::route` picks, replays the settings, the output mode and the
 `AnsiMapping` onto it, and answers `Edit::noop` for every key while
 `KeyboardMode::SysDefault` is active (`docs/DECISIONS.md` R-D23). The
-`Engine` trait stays a key interface; the two concrete engines are still public
-for the corpus runner and the tests.
+`Engine` trait stays a key interface; the three concrete engines
+(`ModernEngine`, `OldEngine`, `PhoneticEngine`) are still public for the corpus
+runner and the tests.
 
 The ANSI mapping is a file, as it is in the shipped app: `AnsiMapping` (default =
 the built-in table) is set per engine with `Engine::set_ansi_mapping`, or per
@@ -84,9 +86,10 @@ commit that carries one of these paths, including one added with `git add -f`.
 - **Hand-written phonetic and dictionary logic.** `ModernEngine` / `OldEngine`
   implement the Unicode and ANSI fixed-layout rules here, including the
   `UnicodeToBijoy2000` converter and the old engine's ANSI visual stream.
-  The phonetic engine and dictionary delegate to OpenBangla's crates instead
-  of being written again, and `StubEngine` remains for shells not wired yet.
-  What is still open is listed in `docs/PARITY.md`.
+  The transliteration grammar behind the phonetic engine and the word list
+  behind the dictionary are OpenBangla's crates, not new ports; the code here is
+  the word, the key handling and the edit around them. `StubEngine` remains for
+  shells not wired yet. What is still open is listed in `docs/PARITY.md`.
 - **Any shell.** No TSF DLL, no IMK bundle, no IBus engine.
 - **The ANSI mapping files (`Ansi V1` … `Ansi V7`)** — they ship with the app
   and stay out of this repository (R-D21); see above for how the tests find
@@ -100,8 +103,9 @@ commit that carries one of these paths, including one added with `git add -f`.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p avro-cli -- corpus validate tests/corpus
+cargo run -p avro-cli -- corpus validate tests/corpus tests/corpus-phonetic
 cargo run -p avro-cli -- corpus run tests/corpus --compare delphi
+cargo run -p avro-cli -- corpus run tests/corpus-phonetic
 ```
 
 Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual

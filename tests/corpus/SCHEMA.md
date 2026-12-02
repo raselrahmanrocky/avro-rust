@@ -4,7 +4,7 @@ One case per line, JSON Lines (`*.jsonl`), one file per
 **layout × style × mode**:
 
 ```text
-tests/corpus/avro-phonetic.modern.unicode.jsonl
+tests/corpus/avro-jatiyo.modern.unicode.jsonl
              <layout id>.<style>.<mode>.jsonl
 ```
 
@@ -15,7 +15,7 @@ writing one is a sign the file was edited by hand.
 ## A case
 
 ```json
-{"id":"c000001","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["k","sh"],"expected":{"edits":[{"erase":0,"text":"ক্ষ"}],"final":"ক্ষ"},"source":"hand"}
+{"id":"c000201","layout":"avro-jatiyo","style":"old","mode":"unicode","keys":["j","g","k"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"্"},{"erase":0,"text":"ত"}],"final":"ক্ত"},"source":"delphi"}
 ```
 
 | Field | Meaning |
@@ -50,12 +50,14 @@ passes to the host (space, an unmapped character). `final` is the document the
 ## Layout fixtures
 
 `corpus run` loads `<layout>.avrolayout` from `tests/fixtures/`, with one
-alias: `avro-jatiyo` is the shipped `national-jatiya.avrolayout`. A layout with
-no fixture is an error, not a skip. The `avrophonetic*` id routes to the
-phonetic engine, which is not ported, so it cannot be a `corpus run` case yet.
+alias: `avro-jatiyo` is the shipped `national-jatiya.avrolayout`. A fixed
+layout with no fixture is an error, not a skip.
 
-The `avro-phonetic` cases that described the phonetic grammar live in
-`tests/corpus-phonetic/` and are outside the runnable gate; see the README
+The `avrophonetic*` id is the exception and loads nothing: it routes to
+`PhoneticEngine`, which reads keys rather than a table, so a phonetic case names
+no fixture and its `style` is recorded and ignored. Those cases live in
+`tests/corpus-phonetic/`, run in the gate without `--compare delphi`, and are
+all `"source": "hand"` because the oracle has no phonetic mode; see the README
 there.
 
 ## Provenance, and why it is a field
