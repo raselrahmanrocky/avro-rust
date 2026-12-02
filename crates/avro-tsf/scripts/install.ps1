@@ -1,6 +1,7 @@
 # Installs or removes the Avro Bengali text service.
 #
 #   install.ps1              build both DLLs, install them and register the IME
+#   install.ps1 -SkipBuild   register DLLs that are already installed
 #   install.ps1 -Uninstall   remove the registration and the installed DLLs
 #
 # Windows only offers a text service that is registered machine-wide, so this
@@ -100,3 +101,4 @@ Add-LanguageProfile
 Write-Host 'Avro Bengali is installed.'
 Write-Host 'Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Bengali.'
 Write-Host 'Ctrl+Alt+B turns Bengali input on and off inside the profile.'
+
