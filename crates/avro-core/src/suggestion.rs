@@ -1,0 +1,377 @@
+//! The candidate list a phonetic shell shows above its caret.
+//!
+//! The engine's contract is one [`Edit`](crate::Edit) per key; a candidate
+//! window needs a list, and that list is what this module builds from the keys
+//! typed since the word began (`docs/DECISIONS.md` R-D26).
+//!
+//! The model is `riti`'s (OpenBangla, MPL-2.0), the library behind Bongo's
+//! keyboard: a candidate is an autocorrect entry, a dictionary word the typed
+//! prefix can spell, the plain transliteration of the prefix, or the literal
+//! English text, in that order. Dictionary words are ranked by how far they sit
+//! from the transliteration, so `bhal` puts `ভাল` above `বহাল`.
+//!
+//! What is *not* here: emoji, suffix expansion and the learned candidate
+//! dictionary. Emoji needs the cheat-sheet data, suffix expansion needs riti's
+//! 30 MB table, and learning is a shell concern (it writes a file, and this
+//! crate may not do I/O).
+
+use std::collections::BTreeMap;
+
+/// Where a candidate came from. The variants are ordered, and that order is
+/// the order a candidate window shows them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    /// A word from the user's autocorrect table (`ami` → `আমি`).
+    AutoCorrect,
+    /// A word from the shipped dictionary that the prefix can spell.
+    Dictionary,
+    /// The plain transliteration of the prefix (`rupantor`'s answer).
+    Phonetic,
+    /// The literal ASCII keys, for when the user meant English.
+    English,
+}
+
+/// One entry in the candidate list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    text: String,
+    origin: Origin,
+    /// Lower sorts first inside an [`Origin`]. For [`Origin::Dictionary`] it
+    /// is the edit distance to the transliteration, which is what makes `ভালো`
+    /// beat `ভাল` for `bhalo`.
+    rank: u16,
+}
+
+impl Candidate {
+    fn new(text: String, origin: Origin, rank: u16) -> Self {
+        Self { text, origin, rank }
+    }
+
+    /// The text to insert if this candidate is chosen.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where the candidate came from.
+    #[must_use]
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+}
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.origin
+            .cmp(&other.origin)
+            .then(self.rank.cmp(&other.rank))
+            .then_with(|| self.text.cmp(&other.text))
+    }
+}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// How a candidate list is built.
+#[derive(Debug, Clone)]
+pub struct SuggestionOptions<'a> {
+    /// Offer the typed ASCII text itself, for when the user meant English.
+    pub include_english: bool,
+    /// Put the transliteration first even when the dictionary has a match.
+    /// Bongo's default; Avro's own window leaves it off.
+    pub phonetic_first: bool,
+    /// How many candidates to keep. Zero is treated as one.
+    pub limit: usize,
+    /// The shell's autocorrect table: ASCII keys to the Bengali word.
+    pub autocorrect: Option<&'a BTreeMap<String, String>>,
+    /// What the user picked the last time this prefix was typed, so their
+    /// choice survives the next keystroke.
+    pub picks: Option<&'a BTreeMap<String, String>>,
+}
+
+impl Default for SuggestionOptions<'_> {
+    fn default() -> Self {
+        Self {
+            include_english: false,
+            phonetic_first: false,
+            limit: 10,
+            autocorrect: None,
+            picks: None,
+        }
+    }
+}
+
+/// The list a candidate window shows, with one entry selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    phonetic: String,
+    candidates: Vec<Candidate>,
+    selected: usize,
+}
+
+impl Suggestion {
+    /// The plain transliteration the list was built around.
+    ///
+    /// It is also in [`candidates`](Self::candidates) unless a dictionary word
+    /// spells it exactly, in which case the dictionary entry is the only copy.
+    #[must_use]
+    pub fn phonetic(&self) -> &str {
+        &self.phonetic
+    }
+
+    /// The candidates, best first.
+    #[must_use]
+    pub fn candidates(&self) -> &[Candidate] {
+        &self.candidates
+    }
+
+    /// The candidate texts, best first.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.candidates.iter().map(Candidate::text)
+    }
+
+    /// How many candidates there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.candidates.len()
+    }
+
+    /// True when the list is empty, which happens only for an empty buffer.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.candidates.is_empty()
+    }
+
+    /// The index of the selected candidate.
+    #[must_use]
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// The selected candidate's text, if there is one.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<&str> {
+        self.candidates.get(self.selected).map(Candidate::text)
+    }
+
+    /// Moves the selection, clamped to the list.
+    pub fn select(&mut self, index: usize) {
+        if !self.candidates.is_empty() {
+            self.selected = index.min(self.candidates.len() - 1);
+        }
+    }
+}
+
+/// Builds the candidate list for `keys`, the ASCII typed since the word began.
+///
+/// ```
+/// let list = avro_core::suggestion::suggest("bhalo", &Default::default());
+/// assert!(list.texts().any(|text| text == "ভাল"));
+/// assert_eq!(list.phonetic(), "ভাল");
+/// ```
+#[must_use]
+pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
+    let phonetic = crate::phonetic::translate(keys);
+    let mut candidates: Vec<Candidate> = Vec::new();
+
+    if keys.is_empty() {
+        return Suggestion {
+            phonetic,
+            candidates,
+            selected: 0,
+        };
+    }
+
+    if let Some(word) = options.autocorrect.and_then(|table| table.get(keys)) {
+        push(&mut candidates, word, Origin::AutoCorrect, 0);
+    }
+
+    // `upodesh` returns an unordered match set; the distance to the
+    // transliteration is the only ordering that reflects what the user meant.
+    let mut words: Vec<String> = crate::dict::suggest(keys);
+    words.sort_by_key(|word| (distance(word, &phonetic), word.clone()));
+    for word in words {
+        let rank = u16::try_from(distance(&word, &phonetic) * 10).unwrap_or(u16::MAX);
+        push(&mut candidates, &word, Origin::Dictionary, rank);
+    }
+
+    push(&mut candidates, &phonetic, Origin::Phonetic, 10);
+
+    if options.include_english && keys != phonetic {
+        push(&mut candidates, keys, Origin::English, 0);
+    }
+
+    candidates.sort();
+
+    // `phonetic_first` is a display choice, not a rank: the transliteration is
+    // moved to the top after ranking rather than being scored differently.
+    if options.phonetic_first {
+        if let Some(index) = candidates
+            .iter()
+            .position(|candidate| candidate.text == phonetic)
+        {
+            let first = candidates.remove(index);
+            candidates.insert(0, first);
+        }
+    }
+
+    candidates.truncate(options.limit.max(1));
+
+    let selected = options
+        .picks
+        .and_then(|table| table.get(keys))
+        .and_then(|picked| candidates.iter().position(|c| c.text == *picked))
+        .unwrap_or(0);
+
+    Suggestion {
+        phonetic,
+        candidates,
+        selected,
+    }
+}
+
+fn push(candidates: &mut Vec<Candidate>, text: &str, origin: Origin, rank: u16) {
+    if text.is_empty() || candidates.iter().any(|candidate| candidate.text == text) {
+        return;
+    }
+    candidates.push(Candidate::new(text.to_owned(), origin, rank));
+}
+
+/// Levenshtein distance over characters.
+///
+/// `riti` multiplies the distance by ten to rank dictionary words against the
+/// transliteration; this is the same metric without pulling in a crate for it.
+fn distance(left: &str, right: &str) -> usize {
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0; right.len() + 1];
+
+    for (i, left) in left.chars().enumerate() {
+        current[0] = i + 1;
+        for (j, right) in right.iter().enumerate() {
+            let substitution = previous[j] + usize::from(left != *right);
+            current[j + 1] = substitution.min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+
+    previous[right.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> BTreeMap<String, String> {
+        BTreeMap::from([("kkhet".to_owned(), "ক্ষেত".to_owned())])
+    }
+
+    #[test]
+    fn distance_counts_characters_not_bytes() {
+        assert_eq!(distance("কথা", "কথা"), 0);
+        assert_eq!(distance("কথা", "কথ"), 1);
+        assert_eq!(distance("", "কথা"), 3);
+        assert_eq!(distance("kotha", "kotha"), 0);
+    }
+
+    #[test]
+    fn a_typed_word_offers_dictionary_words_before_the_transliteration() {
+        let list = suggest("bhalo", &SuggestionOptions::default());
+        let origins: Vec<Origin> = list.candidates().iter().map(Candidate::origin).collect();
+        assert!(origins.contains(&Origin::Dictionary), "{:?}", list);
+        assert!(
+            origins.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{:?}",
+            list
+        );
+        // The transliteration is `ভাল`, which is also a dictionary word, so the
+        // dedup keeps the dictionary entry and there is no phonetic one.
+        assert_eq!(list.phonetic(), "ভাল");
+        assert_eq!(list.selected_text(), Some("ভাল"));
+    }
+
+    #[test]
+    fn the_transliteration_is_always_a_candidate() {
+        let list = suggest("shadhinota", &SuggestionOptions::default());
+        assert!(list.texts().any(|text| text == "স্বাধীনতা"));
+        assert_eq!(list.phonetic(), "শাধিনতা");
+        assert!(list.texts().any(|text| text == "শাধিনতা"));
+    }
+
+    #[test]
+    fn english_is_offered_only_when_asked_for() {
+        let list = suggest("bhalo", &SuggestionOptions::default());
+        assert!(!list.texts().any(|text| text == "bhalo"));
+
+        let options = SuggestionOptions {
+            include_english: true,
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        assert_eq!(list.candidates().last().map(Candidate::text), Some("bhalo"));
+    }
+
+    #[test]
+    fn an_autocorrect_entry_comes_first() {
+        let table = keys();
+        let options = SuggestionOptions {
+            autocorrect: Some(&table),
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("kkhet", &options);
+        assert_eq!(list.candidates()[0].text(), "ক্ষেত");
+        assert_eq!(list.candidates()[0].origin(), Origin::AutoCorrect);
+    }
+
+    #[test]
+    fn phonetic_first_puts_the_transliteration_on_top() {
+        let options = SuggestionOptions {
+            phonetic_first: true,
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("shadhinota", &options);
+        assert_eq!(list.selected_text(), Some("শাধিনতা"));
+        assert_eq!(list.candidates()[0].text(), "শাধিনতা");
+    }
+
+    #[test]
+    fn a_remembered_pick_is_selected() {
+        let picks = BTreeMap::from([("bhalo".to_owned(), "ভাল".to_owned())]);
+        let options = SuggestionOptions {
+            picks: Some(&picks),
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        if list.texts().any(|text| text == "ভাল") {
+            assert_eq!(list.selected_text(), Some("ভাল"));
+        }
+    }
+
+    #[test]
+    fn an_empty_buffer_has_no_candidates() {
+        let list = suggest("", &SuggestionOptions::default());
+        assert!(list.is_empty());
+        assert_eq!(list.phonetic(), "");
+    }
+
+    #[test]
+    fn the_limit_keeps_the_best_entries() {
+        let options = SuggestionOptions {
+            limit: 3,
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        assert!(list.len() <= 3);
+        assert!(!list.is_empty());
+    }
+
+    #[test]
+    fn selection_is_clamped_to_the_list() {
+        let mut list = suggest("bhalo", &SuggestionOptions::default());
+        list.select(usize::MAX);
+        assert_eq!(list.selected(), list.len() - 1);
+    }
+}

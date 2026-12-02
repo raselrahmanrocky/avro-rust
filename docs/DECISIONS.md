@@ -32,6 +32,7 @@ cannot see.
 | R-D23 | A shell holds a `Session`; the `Engine` trait stays a key interface | in force |
 | R-D24 | The C ABI carries text and values, never ownership | in force |
 | R-D25 | The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence | in force |
+| R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
 
 ---
 
@@ -971,3 +972,50 @@ corpus carry `delphi` cases and the parity rows close; or a decision to port
 the candidate search into `avro-core`, which would need the dictionary as a
 loaded value rather than a path and would make the engine stateful in a way
 the edit-per-key contract can still express.
+
+---
+
+## R-D26: The candidate list is built on demand, in `riti`'s order
+
+**Decision.** `avro_core::suggestion` turns the keys typed since the word
+began into a [`Suggestion`]: an ordered list of [`Candidate`]s and one
+selection. `PhoneticEngine::suggestion` and `Session::suggestion` expose it;
+a fixed layout answers `None`, because its table already decides what a key
+types.
+
+The order is `riti`'s (OpenBangla, MPL-2.0), the library Bongo and
+OpenBangla Keyboard share: an autocorrect entry first, then dictionary words
+by their edit distance to the transliteration, then the transliteration
+itself, then the literal ASCII when the shell asked for English. The data is
+`upodesh`'s FST, already a dependency of \(avro_dict), so a key path loads no
+file.
+
+**Why `riti` and not the Delphi candidate code.** The Pascal's
+`PhoneticMode` window ranked by its own regex search over a 30 MB dictionary
+and a learned store. `riti` is the same behaviour written for the IMEs this
+project is meant to sit beside, and its ranking (distance from the
+transliteration) is what makes a candidate window feel right. Reusing the
+model rather than the Pascal's state machine keeps the engine pure: the keys
+are already in the engine, and a list is a function of them.
+
+**What stays in the shell.** The autocorrect table, the learned picks and
+persistence. They arrive as `&BTreeMap` values in `SuggestionOptions`, so
+`avro-core` still does no I/O and a test can pin a pick without a temporary
+file. `phonetic_first` is a display choice (Bongo's default) and moves the
+transliteration after ranking, not by scoring it differently.
+
+**Not here yet.** Emoji (needs the cheat-sheet data), suffix expansion
+(`riti`'s 30 MB table), and ANSI rendering of candidates. The last is
+`Edit`'s job: a shell commits `Candidate::text` as a word and the engine
+converts it.
+
+**Evidence.** `crates/avro-core/src/suggestion.rs` (the list and its unit
+tests), `crates/avro-core/src/phonetic_engine.rs`
+(`a_typed_word_offers_a_candidate_list`),
+`crates/avro-core/tests/session_facade.rs` (the phonetic session suggests, a
+fixed one does not).
+
+**What would change it.** A shell that needs candidates for fixed layouts
+(the Delphi converter had none, but a future emoji picker might), or a
+decision to ship the learned dictionary inside `avro-core`, which would need
+the core to accept a store it must not own.

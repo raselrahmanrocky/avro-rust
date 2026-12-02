@@ -126,6 +126,16 @@ impl PhoneticEngine {
         &self.keys
     }
 
+    /// The candidate list for the word being typed.
+    ///
+    /// Built on demand rather than on every key: a shell that shows no
+    /// candidate window never pays for it, and a shell that does pays only
+    /// when it repaints.
+    #[must_use]
+    pub fn suggestion(&self, options: &crate::SuggestionOptions<'_>) -> crate::Suggestion {
+        crate::suggestion::suggest(&self.keys, options)
+    }
+
     /// The text the grammar currently makes of [`keys`](Self::keys).
     #[must_use]
     pub fn preview(&self) -> String {
@@ -658,5 +668,24 @@ mod tests {
         assert_eq!(edit, Edit::noop());
         // The host types it, so the word being built is untouched.
         assert_eq!(engine.keys(), "t");
+    }
+
+    #[test]
+    fn a_typed_word_offers_a_candidate_list() {
+        let mut engine = engine();
+        type_keys(&mut engine, "bhal");
+
+        let list = engine.suggestion(&crate::SuggestionOptions::default());
+        assert_eq!(list.phonetic(), "ভাল");
+        assert_eq!(list.selected_text(), Some("ভাল"));
+
+        // A space commits the word and starts the next one, so the list goes
+        // with it: there is nothing to suggest until the next key.
+        engine.key(KeyEvent::key(VK_SPACE, Phase::Down));
+        assert!(
+            engine
+                .suggestion(&crate::SuggestionOptions::default())
+                .is_empty()
+        );
     }
 }

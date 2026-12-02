@@ -8,7 +8,9 @@ This repository is in **Phase 0/1**: the workspace and the corpus plumbing are
 in place, both Unicode and ANSI halves of the modern and old fixed-layout
 engines are ported, and the phonetic engine is wired to OpenBangla's own Rust
 grammar rather than re-ported (`docs/DECISIONS.md` R-D17, R-D25). The dictionary
-is still `upodesh` behind `avro-dict`, and nothing here is published.
+is still `upodesh` behind `avro-dict`, a phonetic session now hands its shell a
+ranked candidate list (`Session::suggestion`, R-D26), and nothing here is
+published.
 
 ## What is in this repo
 
@@ -43,6 +45,12 @@ A shell drives one type, `Session`: it routes a layout to the engine
 `Engine` trait stays a key interface; the three concrete engines
 (`ModernEngine`, `OldEngine`, `PhoneticEngine`) are still public for the corpus
 runner and the tests.
+
+While a phonetic word is in progress the session also answers `suggestion()`:
+the transliteration, the dictionary words the typed keys can spell (ranked by
+distance from it), an autocorrect entry when the shell supplied a table, and
+the literal English when asked for it. That is the candidate model Bongo's
+keyboard shows, minus emoji and the learned file (R-D26).
 
 The ANSI mapping is a file, as it is in the shipped app: `AnsiMapping` (default =
 the built-in table) is set per engine with `Engine::set_ansi_mapping`, or per

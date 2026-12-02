@@ -45,6 +45,7 @@ mod old;
 mod phonetic_engine;
 mod session;
 mod state;
+pub mod suggestion;
 mod typing;
 
 pub use avro_layout::{LayoutError, LayoutId, TypingStyle};
@@ -63,6 +64,7 @@ pub use old::OldEngine;
 pub use phonetic_engine::PhoneticEngine;
 pub use session::Session;
 pub use state::{DeadKey, KarState, State};
+pub use suggestion::{Candidate, Origin, Suggestion, SuggestionOptions};
 pub use typing::{AnsiMapping, TRACK_LEN, TypingSettings};
 
 /// How committed text is encoded.

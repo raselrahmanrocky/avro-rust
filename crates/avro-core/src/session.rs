@@ -183,6 +183,18 @@ impl Session {
         self.engine.key(event)
     }
 
+    /// The candidate list for the word being typed.
+    ///
+    /// Only the phonetic engine has one: a fixed layout types what its layout
+    /// says, so there is nothing to choose between and the answer is `None`.
+    #[must_use]
+    pub fn suggestion(&self, options: &crate::SuggestionOptions<'_>) -> Option<crate::Suggestion> {
+        match &self.engine {
+            ActiveEngine::Phonetic(engine) => Some(engine.suggestion(options)),
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+        }
+    }
+
     /// Forgets the word in progress.
     pub fn reset(&mut self) {
         self.engine.reset();

@@ -99,6 +99,26 @@ fn the_phonetic_layout_opens_its_own_session() {
     // virtual key the Jatiya fixture puts `্` on, which the grammar reads as
     // the letter `k`.
     assert_eq!(session.key(down(0x54)).insert, "ত");
+
+    // The word is `kot` -> `কত`; the session hands the shell a list to show
+    // above the caret, and the plain transliteration is on it.
+    let list = session
+        .suggestion(&avro_core::SuggestionOptions::default())
+        .expect("the phonetic route suggests");
+    assert_eq!(list.phonetic(), "কত");
+    assert!(list.texts().any(|text| text == "কত"), "{:?}", list);
+}
+
+#[test]
+fn a_fixed_layout_has_nothing_to_suggest() {
+    // A fixed layout types what its table says; there is no candidate to
+    // choose between, so the facade says `None` rather than an empty list.
+    let session = bangla(layout("national-jatiya"), TypingStyle::Modern);
+    assert!(
+        session
+            .suggestion(&avro_core::SuggestionOptions::default())
+            .is_none()
+    );
 }
 
 #[test]
