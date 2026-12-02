@@ -159,6 +159,22 @@ int avro_smoke_main(int argc, char **argv) {
              AVRO_STATUS_OK && count == 0u,
          "nothing to suggest after a reset");
 
+  /* An emoticon is a candidate too, next to the typed text. */
+  {
+    const char *face = ":)";
+    size_t i;
+    for (i = 0; face[i] != 0; i++) {
+      memset(&key, 0, sizeof key);
+      key.ch = (uint32_t)face[i];
+      key.phase = AVRO_PHASE_DOWN;
+      expect(avro_engine_key(phonetic, key, &edit) == AVRO_STATUS_OK,
+             "an emoticon key");
+    }
+  }
+  expect(avro_engine_suggest(phonetic, &options, &count, &selected) ==
+             AVRO_STATUS_OK && count >= 2u,
+         "an emoticon and the emoji it stands for");
+
   avro_engine_free(phonetic);
 }
 

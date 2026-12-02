@@ -263,7 +263,8 @@ key (R-D25).
 | ANSI output through the Bijoy table (`OutputIsBijoy`) | **ported** | unit tests |
 | The grammar itself: reph (`rr`), conjuncts, kars, `ঁ`, digits, punctuation | **ported** (by `rupantor`) | c000001–c000007 |
 | Candidate list from the dictionary, ranked against the transliteration (`ParseAndSend`, in `riti`'s order) | **ported** — not parity, no capture | `suggestion.rs`, unit tests, `avro_engine_suggest`, C smoke |
-| Abbreviation table, suffix expansion, learned choices, emoji (`ParseAndSend`) | **not ported** — a shell concern | — |
+| Emoji candidates from an emoticon, a shortcode or a Bengali name (riti's tables, `emojicon`) | **ported** — not parity, no capture | `avro-dict` lookups, `suggestion.rs` tests, C smoke |
+| Abbreviation table, suffix expansion, learned choices (`ParseAndSend`) | **not ported** — a shell concern | — |
 | Auto-correct on a range of keys (`FAutoCorrect`), `DetermineZWNJ_ZWJ` | **not ported** | — |
 
 “Ported” here means the Rust engine does what the Pascal routine does; it does
@@ -285,11 +286,12 @@ Deviations worth naming while the oracle has no phonetic mode:
 - The grammar ignores the layout document: `clsE2BCharBased` reads keys, not a
   key map, so a phonetic session opens on any layout id that routes to it.
   `Session::style` is recorded and ignored — one grammar, one mode.
-- The candidate list is the engine's (`Session::suggestion`, R-D26) but it
-  is not the Pascal's: it ranks `upodesh`'s words by distance from the
-  transliteration and offers the autocorrect and English entries the shell
-  hands it. The preview window, the picks it shows and the file it writes stay
-  the shell's; `keys()` and `preview()` are what such a window reads.
+- The candidate list is the engine's (`Session::suggestion`, R-D26, R-D27)
+  but it is not the Pascal's: it ranks `upodesh`'s words by distance from the
+  transliteration, adds `emojicon`'s emoji for the keys and those words, and
+  offers the autocorrect and English entries the shell hands it. The preview
+  window, the picks it shows and the file it writes stay the shell's;
+  `keys()` and `preview()` are what such a window reads.
 - `ProcessEnter` commits like a space, but the Pascal trims `CommittedBanglaT`
   to 500 characters only in `ProcessSpace`; this engine trims on both. Nothing
   past 500 characters is ever read back, so the difference is bounded memory,

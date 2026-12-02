@@ -48,9 +48,10 @@ runner and the tests.
 
 While a phonetic word is in progress the session also answers `suggestion()`:
 the transliteration, the dictionary words the typed keys can spell (ranked by
-distance from it), an autocorrect entry when the shell supplied a table, and
-the literal English when asked for it. That is the candidate model Bongo's
-keyboard shows, minus emoji and the learned file (R-D26).
+distance from it), the emoji an emoticon or shortcode stands for, an
+autocorrect entry when the shell supplied a table, and the literal English
+when asked for it. That is the candidate model Bongo's keyboard shows, minus
+the learned file (R-D26, R-D27).
 
 The ANSI mapping is a file, as it is in the shipped app: `AnsiMapping` (default =
 the built-in table) is set per engine with `Engine::set_ansi_mapping`, or per

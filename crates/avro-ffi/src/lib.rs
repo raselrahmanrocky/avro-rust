@@ -243,10 +243,13 @@ pub struct avro_suggestion_options {
     pub abi_version: u32,
     /// Offer the typed ASCII text as the last candidate.
     pub include_english: u8,
+    /// Leave emoji out. Zero means offer them, so a zeroed struct asks for
+    /// the default.
+    pub no_emoji: u8,
     /// Put the transliteration first (Bongo's default).
     pub phonetic_first: u8,
     /// Explicit padding: zero, and ignored.
-    pub reserved: [u8; 2],
+    pub reserved: u8,
     /// How many candidates to keep; zero is treated as one.
     pub limit: u32,
 }
@@ -257,8 +260,9 @@ impl Default for avro_suggestion_options {
             size: core::mem::size_of::<Self>() as u32,
             abi_version: ABI_VERSION,
             include_english: 0,
+            no_emoji: 0,
             phonetic_first: 0,
-            reserved: [0; 2],
+            reserved: 0,
             limit: 10,
         }
     }

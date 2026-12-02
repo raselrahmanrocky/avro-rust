@@ -10,6 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+emojicon = { workspace = true, features = ["custom"] }
 upodesh.workspace = true
 mul.workspace = true
 dhoni.workspace = true

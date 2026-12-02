@@ -33,6 +33,7 @@ cannot see.
 | R-D24 | The C ABI carries text and values, never ownership | in force |
 | R-D25 | The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence | in force |
 | R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
+| R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
 
 ---
 
@@ -1021,3 +1022,44 @@ fixed one does not).
 (the Delphi converter had none, but a future emoji picker might), or a
 decision to ship the learned dictionary inside `avro-core`, which would need
 the core to accept a store it must not own.
+
+## R-D27: Emoji candidates come from `emojicon`, riti's own data crate
+
+**Decision.** `avro-dict` exposes three lookups from `emojicon` 0.5 (MIT,
+OpenBangla): `emoji_for_emoticon` (`:)` → 😃), `emoji_by_name` (`smile` →
+😀, 😄) and `emoji_by_bengali` (`হাসি` → ☺️, 😀, …). The candidate list uses
+them in `riti`'s order: the whole typed term as an emoticon, otherwise the
+roman word as a GitHub shortcode, otherwise the Bengali names of the
+dictionary words already offered.
+
+**Why.** `riti` is the engine inside OpenBangla Keyboard and Bongo, and it
+gets emoji from this crate rather than carrying a table of its own. Reusing
+it keeps the emoji a user sees here identical to the ones the shipped
+keyboards show, including the Bengali names, and its tables are compiled in,
+so the lookups stay on the key path without I/O. MIT is on the allow-list in
+`deny.toml`.
+
+**What it binds.** `SuggestionOptions::include_emoji` is on by default (Bongo's
+window shows emoji; an ANSI-mode shell draws no window at all). The C
+spelling is inverted to `avro_suggestion_options::no_emoji` so that a zeroed
+struct asks for the default rather than silently turning them off. Emoji are
+one more `Origin`, ordered after the dictionary and before the
+transliteration.
+
+**Deviations from `riti` worth naming.** `riti` ranks every candidate in one
+`u8` space where an exact dictionary word (distance 0) can beat an emoji
+(rank 1) and an emoji can beat a fuzzy dictionary word (rank ≥ 10). This
+list orders by origin first, so every dictionary word comes before every
+emoji; the transliteration and the letters are unaffected.
+`riti` also pushes the typed term beside an emoticon as a last-ranked
+suggestion and marks it as already added; here it appears as an
+`Origin::English` candidate, which is the same slot at the end of the list.
+
+**Evidence.** `avro-dict` unit tests for all three lookups; `suggestion.rs`
+tests for an emoticon, a shortcode, a Bengali name and the off switch; the C
+smoke test types `:)` through the ABI.
+
+**What would change it.** A shell that needs emoji outside the candidate
+list (a picker, a full emoji panel), which would want the crate's `internal`
+tables; or a user-level emoji table, which is shell data and would arrive
+the way `picks` does.

@@ -5,6 +5,11 @@
 //! (`include_bytes!`), so the key path does no file I/O; this crate only parses
 //! the pattern tables once behind a [`OnceLock`] and sorts what comes back.
 //!
+//! Emoji lookups are [`emojicon`]'s (OpenBangla, MIT), the same crate `riti`
+//! uses: an emoticon, a GitHub shortcode or a Bengali emoji name in, the
+//! matching characters out. Its tables are compiled in too, so the lookups
+//! stay on the key path without I/O.
+//!
 //! Not here yet: the user dictionary (loaded once at activation, per the plan's
 //! no-I/O-on-the-key-path rule), autocorrect, and any ranking — [`upodesh`]
 //! returns an unordered match set, so sorting is the only ordering this crate
@@ -16,6 +21,7 @@
 
 use std::sync::OnceLock;
 
+use emojicon::{BengaliEmoji, Emojicon};
 use upodesh::avro::Suggest;
 
 /// The embedded word list and pattern tables, built once per process.
@@ -63,6 +69,55 @@ pub fn suggest(prefix: &str) -> Vec<String> {
     words
 }
 
+/// The emoji a typed emoticon stands for (`:-)`), as `riti` suggests it.
+///
+/// The table is [`emojicon`]'s, the crate OpenBangla Keyboard and Bongo both
+/// use, so the same emoticon gives the same character everywhere.
+///
+/// ```
+/// assert_eq!(avro_dict::emoji_for_emoticon(":)"), Some("😃"));
+/// assert_eq!(avro_dict::emoji_for_emoticon("smile"), None);
+/// ```
+#[must_use]
+pub fn emoji_for_emoticon(term: &str) -> Option<&'static str> {
+    emojicon().get_by_emoticon(term)
+}
+
+/// The emoji a GitHub shortcode stands for (`smile` → `😀`), best first.
+///
+/// `riti` asks this for the roman word the user typed; the order is the
+/// table's, which puts the most common reading first.
+#[must_use]
+pub fn emoji_by_name(name: &str) -> Vec<&'static str> {
+    emojicon()
+        .get_by_name(name)
+        .map(Iterator::collect)
+        .unwrap_or_default()
+}
+
+/// The emoji a Bengali emoji name stands for (`হাসি` → `☺`), best first.
+///
+/// `riti` asks this for every dictionary word it already offered, which is
+/// how a transliteration picks up the icon for the word it spells.
+#[must_use]
+pub fn emoji_by_bengali(name: &str) -> Vec<&'static str> {
+    bengali_emoji()
+        .get(name)
+        .map(Iterator::collect)
+        .unwrap_or_default()
+}
+
+/// The emoji tables, built once per process like the word list.
+fn emojicon() -> &'static Emojicon {
+    static EMOJICON: OnceLock<Emojicon> = OnceLock::new();
+    EMOJICON.get_or_init(Emojicon::new)
+}
+
+fn bengali_emoji() -> &'static BengaliEmoji {
+    static BENGALI: OnceLock<BengaliEmoji> = OnceLock::new();
+    BENGALI.get_or_init(BengaliEmoji::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +149,26 @@ mod tests {
     #[test]
     fn a_bengali_word_gets_a_phonetic_search_key() {
         assert_eq!(to_phonetic("আমি"), "ami");
+    }
+
+    #[test]
+    fn an_emoticon_has_its_emoji_and_a_name_has_several() {
+        assert_eq!(emoji_for_emoticon(":)"), Some("😃"));
+        assert_eq!(
+            emoji_for_emoticon("smile"),
+            None,
+            "that is a name, not a face"
+        );
+        assert_eq!(emoji_by_name("smile"), ["😀", "😄"]);
+    }
+
+    #[test]
+    fn a_bengali_emoji_name_finds_the_same_characters() {
+        // The first one carries the variation selector; the table decides.
+        assert_eq!(
+            emoji_by_bengali("হাসি"),
+            ["☺\u{fe0f}", "😀", "😁", "😃", "😄", "🙂"]
+        );
+        assert!(emoji_by_bengali("নেই").is_empty());
     }
 }

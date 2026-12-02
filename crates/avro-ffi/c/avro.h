@@ -124,13 +124,15 @@ typedef struct {
 /* How a candidate list is built (R-D26). Fill `size` with
  * sizeof(avro_suggestion_options) and `abi_version` with AVRO_ABI_VERSION;
  * avro_engine_suggest refuses a mismatch. A NULL options pointer means the
- * defaults: no English entry, no phonetic-first, ten candidates. */
+ * defaults: no English entry, emoji on, no phonetic-first, ten candidates.
+ * A zeroed struct is those defaults. */
 typedef struct {
   uint32_t size;
   uint32_t abi_version;
   uint8_t include_english; /* offer the typed ASCII text, last */
+  uint8_t no_emoji; /* 1: leave emoji out; zero asks for the default */
   uint8_t phonetic_first; /* put the transliteration at the top */
-  uint8_t reserved[2]; /* explicit padding: zero, and ignored */
+  uint8_t reserved; /* explicit padding: zero, and ignored */
   uint32_t limit; /* how many candidates to keep; zero means one */
 } avro_suggestion_options;
 

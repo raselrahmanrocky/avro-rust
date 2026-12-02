@@ -161,6 +161,7 @@ impl avro_suggestion_options {
         }
         Ok(avro_core::SuggestionOptions {
             include_english: flag(self.include_english),
+            include_emoji: !flag(self.no_emoji),
             phonetic_first: flag(self.phonetic_first),
             limit: usize::try_from(self.limit).unwrap_or(usize::MAX).max(1),
             autocorrect: None,

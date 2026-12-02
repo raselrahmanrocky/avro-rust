@@ -6,14 +6,19 @@
 //!
 //! The model is `riti`'s (OpenBangla, MPL-2.0), the library behind Bongo's
 //! keyboard: a candidate is an autocorrect entry, a dictionary word the typed
-//! prefix can spell, the plain transliteration of the prefix, or the literal
-//! English text, in that order. Dictionary words are ranked by how far they sit
-//! from the transliteration, so `bhal` puts `ভাল` above `বহাল`.
+//! prefix can spell, an emoji the keys or that word stand for, the plain
+//! transliteration of the prefix, or the literal English text, in that order.
+//! Dictionary words are ranked by how far they sit from the transliteration,
+//! so `bhal` puts `ভাল` above `বহাল`.
 //!
-//! What is *not* here: emoji, suffix expansion and the learned candidate
-//! dictionary. Emoji needs the cheat-sheet data, suffix expansion needs riti's
-//! 30 MB table, and learning is a shell concern (it writes a file, and this
-//! crate may not do I/O).
+//! The emoji tables are `emojicon`'s, the crate `riti` already uses (R-D27):
+//! the whole typed term as an emoticon (`:)`), otherwise the roman word as a
+//! GitHub shortcode (`smile`), otherwise the Bengali names of the dictionary
+//! words the keys already offered.
+//!
+//! What is *not* here: suffix expansion and the learned candidate dictionary.
+//! Suffix expansion needs `riti`'s table and its grammar-aware joins; learning
+//! is a shell concern (it writes a file, and this crate may not do I/O).
 
 use std::collections::BTreeMap;
 
@@ -25,6 +30,8 @@ pub enum Origin {
     AutoCorrect,
     /// A word from the shipped dictionary that the prefix can spell.
     Dictionary,
+    /// An emoji the typed text or one of its dictionary words stands for.
+    Emoji,
     /// The plain transliteration of the prefix (`rupantor`'s answer).
     Phonetic,
     /// The literal ASCII keys, for when the user meant English.
@@ -80,6 +87,9 @@ impl PartialOrd for Candidate {
 pub struct SuggestionOptions<'a> {
     /// Offer the typed ASCII text itself, for when the user meant English.
     pub include_english: bool,
+    /// Offer emoji (§ R-D27). Bongo's window shows them; an ANSI-mode shell
+    /// draws no window at all, so this costs it nothing.
+    pub include_emoji: bool,
     /// Put the transliteration first even when the dictionary has a match.
     /// Bongo's default; Avro's own window leaves it off.
     pub phonetic_first: bool,
@@ -96,6 +106,7 @@ impl Default for SuggestionOptions<'_> {
     fn default() -> Self {
         Self {
             include_english: false,
+            include_emoji: true,
             phonetic_first: false,
             limit: 10,
             autocorrect: None,
@@ -198,6 +209,10 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
         push(&mut candidates, &word, Origin::Dictionary, rank);
     }
 
+    if options.include_emoji {
+        add_emoji(&mut candidates, keys);
+    }
+
     push(&mut candidates, &phonetic, Origin::Phonetic, 10);
 
     if options.include_english && keys != phonetic {
@@ -233,6 +248,39 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
     }
 }
 
+/// Adds the emoji `riti` offers for the keys: the whole term as an emoticon,
+/// or the roman word as a shortcode and the dictionary words as Bengali
+/// names. Emoji are ranked in the order their table lists them.
+fn add_emoji(candidates: &mut Vec<Candidate>, keys: &str) {
+    if let Some(emoji) = crate::dict::emoji_for_emoticon(keys) {
+        push(candidates, emoji, Origin::Emoji, 1);
+        // `riti` keeps the typed term beside the emoji, so the user can still
+        // type the emoticon literally.
+        push(candidates, keys, Origin::English, 30);
+        return;
+    }
+
+    let mut rank = 1u16;
+    for emoji in crate::dict::emoji_by_name(keys) {
+        push(candidates, emoji, Origin::Emoji, rank);
+        rank = rank.saturating_add(1);
+    }
+
+    // The Bengali name is looked up for the words already offered, not for the
+    // transliteration: that is what makes `help` land on `হেল্প`'s 🆘.
+    let words: Vec<String> = candidates
+        .iter()
+        .filter(|candidate| candidate.origin == Origin::Dictionary)
+        .map(|candidate| candidate.text.clone())
+        .collect();
+    for word in words {
+        for emoji in crate::dict::emoji_by_bengali(&word) {
+            push(candidates, emoji, Origin::Emoji, rank);
+            rank = rank.saturating_add(1);
+        }
+    }
+}
+
 fn push(candidates: &mut Vec<Candidate>, text: &str, origin: Origin, rank: u16) {
     if text.is_empty() || candidates.iter().any(|candidate| candidate.text == text) {
         return;
@@ -264,6 +312,49 @@ fn distance(left: &str, right: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emoticon_is_offered_as_an_emoji_beside_itself() {
+        let list = suggest(":)", &SuggestionOptions::default());
+        assert!(list.texts().any(|text| text == "😃"), "{list:?}");
+        assert!(
+            list.candidates()
+                .iter()
+                .any(|candidate| candidate.origin() == Origin::Emoji)
+        );
+        assert!(
+            list.texts().any(|text| text == ":)"),
+            "the typed term stays"
+        );
+    }
+
+    #[test]
+    fn a_shortcode_brings_its_emoji() {
+        let list = suggest("smile", &SuggestionOptions::default());
+        assert!(list.texts().any(|text| text == "😀"), "{list:?}");
+    }
+
+    #[test]
+    fn a_dictionary_word_brings_its_bengali_emoji() {
+        let list = suggest("help", &SuggestionOptions::default());
+        assert!(list.texts().any(|text| text == "🆘"), "{list:?}");
+    }
+
+    #[test]
+    fn emoji_can_be_turned_off() {
+        let list = suggest(
+            "smile",
+            &SuggestionOptions {
+                include_emoji: false,
+                ..SuggestionOptions::default()
+            },
+        );
+        assert!(
+            list.candidates()
+                .iter()
+                .all(|candidate| candidate.origin() != Origin::Emoji)
+        );
+    }
 
     fn keys() -> BTreeMap<String, String> {
         BTreeMap::from([("kkhet".to_owned(), "ক্ষেত".to_owned())])
