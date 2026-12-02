@@ -36,9 +36,9 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_NOTELLSHELL, LoadKeyboardLayoutW};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
-    GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, ITfCategoryMgr,
-    ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, ITfCategoryMgr, ITfInputProcessorProfileMgr,
+    ITfInputProcessorProfiles,
 };
 use windows::core::{Error, GUID, HRESULT, IUnknown, PCWSTR, Result, w};
 
@@ -63,9 +63,8 @@ const US_LAYOUT: PCWSTR = w!("00000409");
 /// text service. `GUID_TFCAT_TIP_KEYBOARD` is the one that matters; the
 /// capabilities are what the service honours. Secure mode is deliberately not
 /// claimed: the service does nothing on a secure desktop.
-const CATEGORIES: [GUID; 5] = [
+const CATEGORIES: [GUID; 4] = [
     GUID_TFCAT_TIP_KEYBOARD,
-    GUID_TFCAT_TIPCAP_COMLESS,
     GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
@@ -418,6 +417,10 @@ pub(super) fn register() -> Result<()> {
     }
 
     if let Ok(profiles) = profiles() {
+        // SAFETY: the class id names this module's in-process COM server.
+        unsafe {
+            let _ = profiles.Register(&CLSID);
+        }
         // SAFETY: the pointers name constants in this module.
         unsafe {
             let _ = profiles.EnableLanguageProfile(&CLSID, LANGID, &PROFILE, true);
@@ -472,8 +475,8 @@ mod tests {
             "{34745C63-B2F0-4784-8B67-5E12C8701A31}"
         );
         assert_eq!(
-            category_string(&CATEGORIES[1]),
-            "{364215D9-75BC-11D7-A6EF-00065B84435C}"
+            category_string(&GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT),
+            "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
         );
     }
 

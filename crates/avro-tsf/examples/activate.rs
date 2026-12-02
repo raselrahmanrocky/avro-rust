@@ -16,7 +16,7 @@ fn main() -> windows::core::Result<()> {
     use windows::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr, ITfInputProcessorProfileMgr,
         ITfInputProcessorProfiles, ITfThreadMgr, ITfThreadMgrEx, TF_INPUTPROCESSORPROFILE,
-        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_PROFILETYPE_INPUTPROCESSOR,
+        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_PROFILETYPE_INPUTPROCESSOR,
     };
     use windows::core::{GUID, Interface};
 
@@ -58,15 +58,27 @@ fn main() -> windows::core::Result<()> {
             profiles.IsEnabledLanguageProfile(&clsid, language, &profile)
         );
 
+        let mut before = TF_INPUTPROCESSORPROFILE::default();
+        println!(
+            "before switch: {:?}",
+            manager.GetActiveProfile(&KEYBOARD, &mut before)
+        );
+        println!(
+            "before profile: type {}, language {:#06x}, service {:?}, profile {:?}",
+            before.dwProfileType, before.langid, before.clsid, before.guidProfile
+        );
+
         let key = manager.ActivateProfile(
             TF_PROFILETYPE_INPUTPROCESSOR,
             language,
             &clsid,
             &profile,
             Default::default(),
-            TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+            TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE | TF_IPPMF_FORSESSION,
         );
-        println!("switch requested: {key:?}");
+        println!("profile marked for activation: {key:?}");
+        let language_result = profiles.ChangeCurrentLanguage(language);
+        println!("current language set to {language:#06x}: {language_result:?}");
         let mut active = TF_INPUTPROCESSORPROFILE::default();
         println!(
             "active profile: {:?}",

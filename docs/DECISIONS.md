@@ -1097,12 +1097,14 @@ nothing on a secure desktop. The manual checklist in
 `crates/avro-tsf/README.md` is still the gate for WP-07: the workspace tests
 reach the planners and the platform helpers, not a live text framework.
   Activation is explicit: `cargo run -p avro-tsf --example activate` queries
-  the registered profile and calls `ITfInputProcessorProfileMgr::ActivateProfile`
-  with `TF_PROFILETYPE_INPUTPROCESSOR` and
-  `TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE`, so it can switch the session to the
-  installed profile even from a console process. The user can still choose the
-  profile with `Win+Space` or the input indicator, and the manual checklist,
-  not the example, decides whether the shell works.
+  the registered profile, marks it for the current desktop with
+  `TF_PROFILETYPE_INPUTPROCESSOR`, `TF_IPPMF_FORSESSION` and
+  `TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE`, and then changes the current
+  language to Bengali (`bn-BD`). The service does not claim
+  `GUID_TFCAT_TIPCAP_COMLESS`: it is created through COM and cannot honour
+  that capability. The user can still choose the profile with `Win+Space` or
+  the input indicator, and the manual checklist, not the example, decides
+  whether the shell works.
 
 **What would change it.** A host that delivers keys on a different thread would
 replace `Apartment` with a marshalled queue; a service that needs a candidate
