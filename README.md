@@ -28,8 +28,9 @@ and nothing here is published.
 | `docs/DECISIONS.md` | The decisions the code cannot imply |
 | `docs/PARITY.md` | The behaviour checklist the engine is judged against |
 
-The parity gate is green: 393 corpus cases, 382 captured from the Delphi
-harness, including the 24 ANSI block-11 cases for both fixed-layout styles.
+The parity gate is green: 521 corpus cases, 510 captured from the Delphi
+harness, including 152 ANSI cases across the seven layouts and both
+fixed-layout styles.
 
 ## What is NOT in this repo
 

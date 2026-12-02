@@ -434,6 +434,51 @@ impl Core {
             return self.finish();
         }
 
+        // `AnsiVisualPop` (step 2d): in ANSI the stream *is* the buffer, so a
+        // backspace pops the last glyph by deleting the cheapest Unicode tail
+        // whose conversion removes it. A conjunct typed as `C` `্` `C` is one
+        // glyph, so the pair goes at once: `জ্ক` + backspace → `জ`, one erase.
+        // Delphi scans up to six code points and keeps the first strictly
+        // cheaper candidate, scoring each by its ANSI diff (`AnsiDiffOps`).
+        if self.mode == OutputMode::Ansi {
+            let chars: Vec<char> = self.word.shown.chars().collect();
+            let mirror = self.ansi_mirror.clone();
+            let mut best: Option<(usize, String, u32)> = None;
+            for cut in 1..=6.min(chars.len()) {
+                if best.as_ref().is_some_and(|(_, _, cost)| *cost <= 1) {
+                    break;
+                }
+                let cand: String = chars[..chars.len() - cut].iter().collect();
+                let ansi = if cand.is_empty() {
+                    String::new()
+                } else {
+                    avro_ansi::delphi::convert_engine(&cand)
+                };
+                let edit = diff(&mirror, &ansi);
+                let cost = edit.erase + edit.insert.chars().count() as u32;
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, _, best_cost)| cost < *best_cost)
+                {
+                    best = Some((chars.len() - cut, ansi, cost));
+                }
+            }
+            if let Some((keep, ansi, _)) = best {
+                // An empty winner leaves nothing of ours behind the caret: the
+                // wipe below sends that edit itself.
+                if keep > 0 {
+                    let edit = diff(&mirror, &ansi);
+                    self.word.backspace(chars.len() - keep);
+                    self.previous = self.word.shown.clone();
+                    self.ansi_mirror = ansi;
+                    if self.presses.is_empty() {
+                        self.clear_run();
+                    }
+                    return edit;
+                }
+            }
+        }
+
         self.word.backspace(delete);
         if self.presses.is_empty() {
             self.clear_run();

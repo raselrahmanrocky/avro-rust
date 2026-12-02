@@ -1,0 +1,10 @@
+{"expected":{"edits":[{"erase":0,"text":"R"}],"final":"R"},"id":"c005201","keys":["j"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"}],"final":"R&"},"id":"c005202","keys":["j","h"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"}],"final":"R‹"},"id":"c005203","keys":["j","h","k"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":"w"}],"final":"R‹w"},"id":"c005204","keys":["j","h","k","f"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"w"}],"final":"Rw"},"id":"c005205","keys":["j","f"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005206","keys":["j","h","oem3"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":""}],"final":"R‹"},"id":"c005207","keys":["j","h","k","space"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":1,"text":""}],"final":"R"},"id":"c005208","keys":["j","h","k","backspace"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"R"},{"erase":0,"text":","}],"final":"RR,"},"id":"c005209","keys":["j","h","j","comma"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005210","keys":["j","h","h"],"layout":"avro-easy","mode":"ansi","source":"delphi","style":"old"}

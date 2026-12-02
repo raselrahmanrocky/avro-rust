@@ -607,6 +607,25 @@ backspace erases one Unicode unit with a prefix or suffix diff, whichever is
 cheaper, so a leading kar disappears without re-typing the consonant. All 24
 block-11 cases match the captured edits and their replayed final text.
 
+**The gate now spans every layout.** Block 16 repeats block 14's ten presses per
+style in ANSI for the six layouts block 11 never reached — Avro Easy, Bijoy,
+Bornona, Kyo Arabic, Munir Optima and Probhat, into
+`tests/corpus/<layout>.<style>.ansi.jsonl` (`c0051xx` modern, `c0052xx` old) —
+and block 17 is a Jatiya stream that commits three words with space, backspaces
+across the boundary and ends on a punctuation commit (`c0053xx` modern,
+`c0054xx` old). 152 ANSI cases replay, up from 24.
+
+**A capture fix: the old pop is a ladder.** Four of the new cases failed at
+first (`j,hasanta,k,backspace` on Avro Easy, Bijoy, Bornona and Probhat, old
+style). In ANSI the Delphi buffer follows the screen, so its backspace is
+`AnsiVisualPop`: it scores the Unicode tails of one to six code points by
+`AnsiDiffOps` — erase plus insert characters of the conversion — and applies the
+first cheapest, which is usually "the last glyph went and nothing moved". A
+conjunct is therefore peeled as a pair: `জ্ক` + backspace deletes both code
+points and sends `1|`, where deleting only the consonant sent `1|&` and put the
+hasanta back on screen. The port now walks the same ladder; the Unicode side of
+the engine is unchanged.
+
 **The converter was part of the port.** `poriborton` follows the same chart but
 not the same choice on every row: measured against the captured Delphi
 converter (`AvroOracle.exe convert ansi`, block 15) it differs on 16 of 238 rows
@@ -633,8 +652,9 @@ left mouse button and has no layout name; the importer keeps the raw key and
 spells it `unmapped`, and `corpus run` maps that name back to VK 1. The TSV
 captures are unchanged.
 
-**What it binds.** Block 11 is imported; block 13 remains a reference for
-reading the two modes side by side, not a corpus gate. The captures stay
-authoritative: when an engine and a capture disagree, the port is wrong. R-D3
-(Unicode first, ANSI in v1.1) still stands. The ANSI corpus runs only for fixed
-layouts; a phonetic layout has no ANSI engine half.
+**What it binds.** Blocks 11, 16 and 17 are imported; block 13 remains a
+reference for reading the two modes side by side, not a corpus gate. The
+captures stay authoritative: when an engine and a capture disagree, the port is
+wrong — which is how the pop ladder above was found. R-D3 (Unicode first, ANSI
+in v1.1) still stands. The ANSI corpus runs only for fixed layouts; a phonetic
+layout has no ANSI engine half.

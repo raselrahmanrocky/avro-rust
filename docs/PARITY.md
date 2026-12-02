@@ -158,6 +158,17 @@ capture cannot depend on how the machine was left.
   engines now emit those streams and the twelve presses per style are corpus
   cases (`c003001`–`c003012` old, `c003101`–`c003112` modern); all 24 match.
   Block 13 is the same keys in Unicode for comparison, not a gate (R-D19).
+- **ANSI on every layout (blocks 16 and 17):** block 16 repeats block 14's ten
+  presses per style in ANSI for the six layouts block 11 never reached (Avro
+  Easy, Bijoy, Bornona, Kyo Arabic, Munir Optima, Probhat — `c0051xx` modern,
+  `c0052xx` old, 10 cases each bar Kyo Arabic's 4), and block 17 is a Jatiya
+  stream that commits three words with space, backspaces across the boundary and
+  ends on a punctuation commit (`c0053xx` modern, `c0054xx` old). All 128 new
+  cases match, and they caught one: the old engine's ANSI backspace is Delphi's
+  `AnsiVisualPop` — the cheapest Unicode tail whose conversion pops the last
+  glyph — so a conjunct typed `C` `্` `C` goes as one glyph (`j,g,k,backspace`
+  old: `1|—` then `1|`, buffer `ক`), where the port had deleted one code point
+  and re-diffed.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and
@@ -183,12 +194,14 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (393
-cases, 24 of them ANSI). What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (521
+cases, 152 of them ANSI). What the checklist still does **not** cover:
 
-- Depth of the ANSI gate: block 11 covers twelve presses per style on Jatiya.
-  The other six layouts, block 13's longer streams, and committed-ledger
-  backspace over several words are not in the ANSI corpus yet (R-D19).
+- Two ANSI shapes: no capture holds a held modifier in ANSI mode, and none
+  reaches a reph or phala tail there — `AnsiVisualPop` hands both to
+  `DoBackspace`'s dedicated branches, so those rules are still proven only by
+  the Unicode captures (R-D19). Block 13 remains a Unicode reference for
+  reading the two modes side by side, not a gate.
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.

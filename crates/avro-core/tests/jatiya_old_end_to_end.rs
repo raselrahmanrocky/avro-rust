@@ -232,6 +232,28 @@ fn ansi_backspace_pops_the_pending_glyph() {
     assert!(screen.edits[2].swallow, "the host must not delete again");
 }
 
+#[test]
+fn ansi_backspace_peels_a_conjunct_as_one_glyph() {
+    // Captured from the Delphi engine (`AvroOracle.exe`, Jatiya in `ansi`):
+    // `j,g,k,backspace` is `0|K`, `0|&`, `1|—`, `1|`. The second-half form of
+    // the conjunct goes as one glyph and the buffer loses the pair, not just
+    // the last consonant (`AnsiVisualPop`'s cheapest-candidate ladder).
+    let mut engine = old();
+    engine.set_mode(OutputMode::Ansi);
+    let mut screen = Screen::default();
+
+    screen.press(&mut engine, "J", false);
+    screen.press(&mut engine, "G", false);
+    screen.press(&mut engine, "K", false);
+    assert_eq!(screen.text, "K\u{2014}");
+
+    screen.press_vk(&mut engine, VK_BACK, false);
+    assert_eq!(screen.text, "K");
+    assert_eq!(screen.edits[3].erase, 1);
+    assert_eq!(screen.edits[3].insert, "");
+    assert_eq!(engine.buffer(), "\u{995}", "the hasanta goes with it");
+}
+
 fn press<E: Engine>(engine: &mut E, vk: u32) -> Edit {
     engine.key(KeyEvent {
         vk,

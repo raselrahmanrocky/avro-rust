@@ -61,6 +61,30 @@ Add `--mode ansi` when the capture was taken in ANSI; it writes `"mode": "ansi"`
 and the edits are the wider, visual-order stream. Block 11 was imported that way
 into `tests/corpus/avro-jatiyo.{old,modern}.ansi.jsonl`.
 
+Block 16 repeats block 14's key scripts in ANSI for the six layouts block 11 does
+not reach (`c0051xx` modern, `c0052xx` old), and block 17 is a Jatiya stream that
+commits words with space and backspaces across the boundary (`c0053xx` modern,
+`c0054xx` old):
+
+```
+for layout in avro-easy bijoy-layout bornona kyo-arabic munir-optima probhat; do
+  for style in modern old; do
+    ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/$layout.avrolayout")" \
+      $style oracle/capture/keys.$style.16.$layout.tsv \
+      oracle/capture/edits.$style.16.$layout.tsv ansi
+  done
+done
+LAYOUT="$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")"
+./oracle/bin/AvroOracle.exe "$LAYOUT" modern oracle/capture/keys.modern.17.tsv \
+    oracle/capture/edits.modern.17.tsv ansi
+./oracle/bin/AvroOracle.exe "$LAYOUT" old oracle/capture/keys.old.17.tsv \
+    oracle/capture/edits.old.17.tsv ansi
+```
+
+Both blocks were imported with `--mode ansi` into
+`tests/corpus/<layout>.<style>.ansi.jsonl` and
+`tests/corpus/avro-jatiyo.<style>.ansi.jsonl` respectively.
+
 The importer replays each edit stream to compute `final`, maps virtual keys to
 the corpus's logical key names, and labels every line `"source": "delphi"`.
 Virtual key 1 has no layout name, so it is spelled `"unmapped"` rather than

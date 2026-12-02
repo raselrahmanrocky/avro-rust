@@ -1,0 +1,10 @@
+{"expected":{"edits":[{"erase":0,"text":"R"}],"final":"R"},"id":"c005121","keys":["j"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"}],"final":"R&"},"id":"c005122","keys":["j","h"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"}],"final":"R‹"},"id":"c005123","keys":["j","h","k"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":2,"text":"wR‹"}],"final":"wR‹"},"id":"c005124","keys":["j","h","k","i"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":1,"text":"wR"}],"final":"wR"},"id":"c005125","keys":["j","i"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005126","keys":["j","h","oem3"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":""}],"final":"R‹"},"id":"c005127","keys":["j","h","k","space"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":1,"text":"&"}],"final":"R&"},"id":"c005128","keys":["j","h","k","backspace"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"R"},{"erase":0,"text":","}],"final":"RR,"},"id":"c005129","keys":["j","h","j","comma"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005130","keys":["j","h","h"],"layout":"bornona","mode":"ansi","source":"delphi","style":"modern"}

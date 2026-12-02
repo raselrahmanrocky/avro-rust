@@ -1,0 +1,4 @@
+{"expected":{"edits":[{"erase":0,"text":"ج"}],"final":"ج"},"id":"c005231","keys":["j"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ك"}],"final":"جك"},"id":"c005232","keys":["j","k"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ا"},{"erase":0,"text":"ك"}],"final":"جاك"},"id":"c005233","keys":["j","a","k"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ك"},{"erase":0,"text":"ج"}],"final":"جكج"},"id":"c005234","keys":["j","k","j"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}

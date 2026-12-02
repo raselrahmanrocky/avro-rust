@@ -1,0 +1,10 @@
+{"expected":{"edits":[{"erase":0,"text":"Z"}],"final":"Z"},"id":"c005241","keys":["j"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"}],"final":"Z&"},"id":"c005242","keys":["j","x"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"}],"final":"Î"},"id":"c005243","keys":["j","x","k"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":0,"text":"w"}],"final":"Îw"},"id":"c005244","keys":["j","x","k","l"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"w"}],"final":"Zw"},"id":"c005245","keys":["j","l"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"Z&"},"id":"c005246","keys":["j","x","oem5"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":0,"text":""}],"final":"Î"},"id":"c005247","keys":["j","x","k","space"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":1,"text":"Z"}],"final":"Z"},"id":"c005248","keys":["j","x","k","backspace"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":1,"text":"—"},{"erase":0,"text":"k"}],"final":"Z—k"},"id":"c005249","keys":["j","x","j","comma"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"Z&"},"id":"c005250","keys":["j","x","x"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"old"}

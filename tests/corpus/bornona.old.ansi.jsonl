@@ -1,0 +1,10 @@
+{"expected":{"edits":[{"erase":0,"text":"R"}],"final":"R"},"id":"c005221","keys":["j"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"}],"final":"R&"},"id":"c005222","keys":["j","h"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"}],"final":"R‹"},"id":"c005223","keys":["j","h","k"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":"w"}],"final":"R‹w"},"id":"c005224","keys":["j","h","k","i"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"w"}],"final":"Rw"},"id":"c005225","keys":["j","i"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005226","keys":["j","h","oem3"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":""}],"final":"R‹"},"id":"c005227","keys":["j","h","k","space"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":1,"text":""}],"final":"R"},"id":"c005228","keys":["j","h","k","backspace"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"R"},{"erase":0,"text":","}],"final":"RR,"},"id":"c005229","keys":["j","h","j","comma"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005230","keys":["j","h","h"],"layout":"bornona","mode":"ansi","source":"delphi","style":"old"}

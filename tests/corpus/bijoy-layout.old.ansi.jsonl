@@ -1,0 +1,10 @@
+{"expected":{"edits":[{"erase":0,"text":"K"}],"final":"K"},"id":"c005211","keys":["j"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"}],"final":"K&"},"id":"c005212","keys":["j","g"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"—"}],"final":"K—"},"id":"c005213","keys":["j","g","k"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"—"},{"erase":0,"text":"w"}],"final":"K—w"},"id":"c005214","keys":["j","g","k","d"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"w"}],"final":"Kw"},"id":"c005215","keys":["j","d"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"}],"final":"K‹"},"id":"c005216","keys":["j","g","j"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"—"},{"erase":0,"text":""}],"final":"K—"},"id":"c005217","keys":["j","g","k","space"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"—"},{"erase":1,"text":""}],"final":"K"},"id":"c005218","keys":["j","g","k","backspace"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":","}],"final":"K‹,"},"id":"c005219","keys":["j","g","j","comma"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"K"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"K&"},"id":"c005220","keys":["j","g","g"],"layout":"bijoy-layout","mode":"ansi","source":"delphi","style":"old"}

@@ -1,0 +1,10 @@
+{"expected":{"edits":[{"erase":0,"text":"R"}],"final":"R"},"id":"c005251","keys":["j"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"}],"final":"R&"},"id":"c005252","keys":["j","oem2"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"}],"final":"R‹"},"id":"c005253","keys":["j","oem2","k"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":"w"}],"final":"R‹w"},"id":"c005254","keys":["j","oem2","k","i"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"w"}],"final":"Rw"},"id":"c005255","keys":["j","i"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005256","keys":["j","oem2","oem5"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":0,"text":""}],"final":"R‹"},"id":"c005257","keys":["j","oem2","k","space"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"‹"},{"erase":1,"text":""}],"final":"R"},"id":"c005258","keys":["j","oem2","k","backspace"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":1,"text":"R"},{"erase":0,"text":","}],"final":"RR,"},"id":"c005259","keys":["j","oem2","j","comma"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"R"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"R&"},"id":"c005260","keys":["j","oem2","oem2"],"layout":"probhat","mode":"ansi","source":"delphi","style":"old"}
