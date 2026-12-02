@@ -7,6 +7,8 @@ mod oracle;
 use std::path::Path;
 use std::process::ExitCode;
 
+use avro_core::AnsiMapping;
+
 const USAGE: &str = "\
 avro-cli — Avro engine tooling
 
@@ -14,6 +16,7 @@ USAGE:
     avro-cli --version
     avro-cli corpus validate <path>...
     avro-cli corpus run <path>... [--report-only] [--engine rust] [--compare rust]
+                       [--ansi-mapping <file>]
     avro-cli oracle import <keys.tsv> <edits.tsv> --layout <id> --style <modern|old> [--mode <unicode|ansi>] --out <file>
 
 ARGS:
@@ -23,6 +26,9 @@ OPTIONS:
     --report-only     report mismatches but exit 0
     --engine rust     the only engine that exists
     --compare delphi  needs at least one `\"source\": \"delphi\"` case
+    --ansi-mapping <file>
+                      type with a shipped `Ansi V1` … `Ansi V7` mapping file
+                      instead of the built-in table (docs/DECISIONS.md R-D21)
 
   `oracle import` transcribes a capture from oracle/AvroOracle.exe into corpus
   lines labelled \"source\": \"delphi\"; see oracle/README.md.
@@ -64,6 +70,7 @@ fn corpus_command(args: &[String]) -> Result<ExitCode, String> {
     let mut paths: Vec<String> = Vec::new();
     let mut report_only = false;
     let mut compare = None;
+    let mut mapping_path = None;
     let mut index = 0;
     while index < rest.len() {
         let arg = rest[index].as_str();
@@ -86,6 +93,13 @@ fn corpus_command(args: &[String]) -> Result<ExitCode, String> {
                 index += 1;
                 compare = Some(value.clone());
             }
+            "--ansi-mapping" => {
+                let value = rest
+                    .get(index)
+                    .ok_or_else(|| "`--ansi-mapping` needs a file".to_owned())?;
+                index += 1;
+                mapping_path = Some(value.clone());
+            }
             other if other.starts_with("--") => {
                 return Err(format!("unknown option `{other}`"));
             }
@@ -105,10 +119,35 @@ fn corpus_command(args: &[String]) -> Result<ExitCode, String> {
     }
 
     match verb.as_str() {
-        "validate" => validate(&paths),
-        "run" => run_corpus(&paths, report_only, compare.as_deref()),
+        "validate" => {
+            if mapping_path.is_some() {
+                return Err(
+                    "--ansi-mapping is for `corpus run`: validate reads no typing".to_owned(),
+                );
+            }
+            validate(&paths)
+        }
+        "run" => {
+            let mapping = match mapping_path {
+                Some(path) => Some(load_mapping(&path)?),
+                None => None,
+            };
+            run_corpus(&paths, report_only, compare.as_deref(), mapping.as_ref())
+        }
         other => Err(format!("unknown corpus verb `{other}`")),
     }
+}
+
+/// Reads an `Ansi V1` … `Ansi V7` mapping file for typing (R-D21).
+///
+/// The file's bytes are read here, not in `avro-ansi` or `avro-core`: the
+/// conversion crates take text and never touch the host.
+fn load_mapping(path: &str) -> Result<AnsiMapping, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read the mapping file `{path}`: {error}"))?;
+    let mapping = avro_core::ansi::mapping::Mapping::from_json(&text)
+        .map_err(|error| format!("{path}: {error}"))?;
+    Ok(AnsiMapping::new(mapping))
 }
 
 fn oracle_command(args: &[String]) -> Result<ExitCode, String> {
@@ -204,6 +243,7 @@ fn run_corpus(
     paths: &[String],
     report_only: bool,
     compare: Option<&str>,
+    mapping: Option<&AnsiMapping>,
 ) -> Result<ExitCode, String> {
     let corpus = corpus::load_many(paths)?;
     if compare == Some("delphi") && corpus.counts().delphi == 0 {
@@ -213,9 +253,18 @@ fn run_corpus(
                 .to_owned(),
         );
     }
-    let report = corpus::run(&corpus);
+    let report = match mapping {
+        Some(mapping) => corpus::run_with_ansi_mapping(&corpus, mapping),
+        None => corpus::run(&corpus),
+    };
 
-    println!("avro-cli corpus run (engine: rust)");
+    match mapping {
+        Some(mapping) => println!(
+            "avro-cli corpus run (engine: rust, ansi mapping: {})",
+            mapping.mapping().encoding
+        ),
+        None => println!("avro-cli corpus run (engine: rust)"),
+    }
     println!(
         "  cases: {}  matched: {}  mismatched: {}",
         report.total,

@@ -948,10 +948,14 @@ pub fn convert_engine(text: &str) -> String {
     convert_engine_with(Mapping::builtin(), text)
 }
 
-/// The conversion the layout engines perform, with a loaded mapping file.
+/// The conversion the layout engines perform, with `m` selected.
+///
+/// A file fills the full-form tables the way `ResetAnsiToDefaults` does, so the
+/// engines then run the full-form stages; the built-in table does not, which is
+/// what the built-in captures show (ক্ত is `K—` there and `³` under V1).
 #[must_use]
 pub fn convert_engine_with(m: &Mapping, text: &str) -> String {
-    convert_stages(m, text, false)
+    convert_stages(m, text, m.has_file_tables())
 }
 
 /// The shared pipeline. prepared selects the two table-driven full-form

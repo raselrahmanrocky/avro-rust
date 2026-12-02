@@ -48,20 +48,21 @@ fn the_default_mapping_is_the_built_in_table() {
 }
 
 #[test]
-fn switching_the_mapping_keeps_the_buffer_and_converts_it_again() {
+fn switching_the_mapping_starts_a_new_word() {
     let mut engine = common::old();
     engine.set_mode(OutputMode::Ansi);
 
     let mut screen = common::Screen::default();
     screen.press(&mut engine, "G", false);
     screen.press(&mut engine, "H", false);
+    let typed = screen.text.clone();
 
     engine.set_ansi_mapping(AnsiMapping::new(
         Mapping::from_json(FIXTURE).expect("the fixture parses"),
     ));
-    // The next key still converts the word with the new table; the buffer was
-    // not thrown away by the switch.
+    // The glyphs already on screen came from the old table, so the switch does
+    // not re-convert them: the next key appends to what is there.
     screen.press(&mut engine, "J", false);
 
-    assert!(screen.text.ends_with('X'), "got {:?}", screen.text);
+    assert_eq!(screen.text, format!("{typed}X"));
 }

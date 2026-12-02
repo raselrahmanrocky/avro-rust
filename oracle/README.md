@@ -17,8 +17,12 @@ assigned, the class calls it instead of `SendInput`, so no hook, message pump or
 form is involved and nothing is typed into the foreground window.
 
 ```
-AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi]
+AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi] [mapping.json]
 ```
+
+The optional sixth argument selects an `Ansi V1` … `Ansi V7` mapping file, the
+same one `convert` takes, so a version can be captured *by typing* and not only
+by conversion.
 
 The optional fifth argument is the output mode Avro's `OutputIsBijoy` setting
 chooses. `unicode` is the default; `ansi` sets the setting to `YES` so the
@@ -65,6 +69,29 @@ Block 16 repeats block 14's key scripts in ANSI for the six layouts block 11 doe
 not reach (`c0051xx` modern, `c0052xx` old), and block 17 is a Jatiya stream that
 commits words with space and backspaces across the boundary (`c0053xx` modern,
 `c0054xx` old):
+
+### One capture per ANSI version
+
+`keys.{modern,old}.versions.tsv` is block 11's and block 14's Jatiya key scripts
+(22 each); replaying it with each file gives the per-version typing truth in
+`tests/corpus-versions/vN/`, which `avro-cli corpus run … --ansi-mapping` checks
+(block 17 is left out: it backspaces across a committed delimiter, and a version
+table's wider erase units can walk past the start of that document):
+
+```
+for v in 1 2 3 4 5 6 7; do
+  for style in modern old; do
+    ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")" \
+      $style oracle/capture/keys.$style.versions.tsv \
+      oracle/capture/edits.$style.versions.v$v.tsv ansi \
+      "$(cygpath -w "C:/Users/rasel/Desktop/Avro-Dev/assets/V$v …json")"
+    avro-cli oracle import oracle/capture/keys.$style.versions.tsv \
+      oracle/capture/edits.$style.versions.v$v.tsv \
+      --layout avro-jatiyo --style $style --mode ansi \
+      --out tests/corpus-versions/v$v/avro-jatiyo.$style.ansi.jsonl
+  done
+done
+```
 
 ```
 for layout in avro-easy bijoy-layout bornona kyo-arabic munir-optima probhat; do

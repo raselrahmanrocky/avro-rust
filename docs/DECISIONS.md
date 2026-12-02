@@ -558,6 +558,15 @@ and `RaPhalaGroups` with the `matchMode`/`process` fields honoured; `RfolaRules`
 as `MatchRfola`'s tail match (context group first, then `replaceLen`, then the
 hardcoded fallback); and `KarCorrections` before the sanitising pass.
 
+**A file turns the full-form tables on; the default does not.** The engines in
+the shipped app never call `ResetAnsiToDefaults`, which is why the built-in
+captures assemble ক্ত from its stages (`K—`). Loading a file fills those tables
+the way the settings load does, so the engines collapse it to the file's single
+glyph (`³` under V1). `convert_engine_with` therefore runs the full-form stages
+for a mapping that came from a file and skips them for the compiled table — the
+built-in corpus is unchanged by this, and the per-version typing captures below
+would disagree otherwise.
+
 **Where this stands, measured.** `AvroOracle convert ansi <texts> <out>
 <mapping.json>` loads a file too, so each version has its own captured truth
 (`oracle/capture/converted.15.v1.tsv` … `v7`, same 239 strings as
@@ -566,17 +575,33 @@ seven versions**, and `tests/mapping_files.rs` holds it there (the test stands
 down when the app checkout is absent, because the mapping files live there and
 the captures live here).
 
+The harness's engine mode takes a mapping as its sixth argument, so a version is
+captured *by typing* as well: `oracle/capture/keys.{modern,old}.versions.tsv`
+(the Jatiya ANSI scripts of blocks 11 and 14) replayed with each file gives
+`edits.{modern,old}.versions.vN.tsv`, imported into
+`tests/corpus-versions/vN/`. `avro-cli corpus run tests/corpus-versions/vN
+--ansi-mapping <file>` matches **44 of 44 on all seven versions** (22 modern, 22
+old key scripts), the built-in run stays `tests/corpus` at 729/729, and
+`oracle/README.md` has the loop.
+
 **A session picks one.** `avro-core` carries an `AnsiMapping` (built-in by
 default, `Arc`-backed because a mapping is large and copied per engine), settable
 through `Engine::set_ansi_mapping` and the inherent setter on both engines; every
-conversion an engine makes goes through `convert_engine_with`, so the word diff,
+conversion an engine makes goes through `AnsiMapping::convert`, so the word diff,
 the kar run and the backspace ladder all follow the selected file.
-`Mapping::from_file` reads a shipped `Ansi V1` … `Ansi V7` file, and
+`avro-cli` reads the file (the conversion crates take text, never the
+filesystem) and `--ansi-mapping <file>` types the corpus with it;
 `tests/ansi_mapping.rs` types with a file whose ক is `X` to show the edits
 follow it. It is *not* part of `TypingSettings`: that struct is `Copy` and is
 written by the settings dialog, while the mapping is the version picker's
 choice — one value per engine, switched the way `uAnsiEngineManager` switches
 them.
+
+**A switch is not a keystroke.** `set_ansi_mapping` resets the session rather
+than re-converting the live word: the glyphs on screen were made by the old
+table, so a mirror recomputed from the new one would claim glyphs the screen
+does not have and the next diff would erase nothing. The app rebuilds its engine
+when the version changes, and so does this.
 
 ## R-D20: The Delphi converter is ported, and it is the conversion the engine uses
 

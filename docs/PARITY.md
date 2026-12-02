@@ -217,8 +217,20 @@ capture cannot depend on how the machine was left.
   `avro-core`, default = the built-in table) is set through
   `Engine::set_ansi_mapping` or the inherent setter on both engines, and every
   conversion the engine makes — the word diff, the kar run, the backspace
-  ladder — goes through `convert_engine_with`. `tests/ansi_mapping.rs` types
+  ladder — goes through `AnsiMapping::convert`. `tests/ansi_mapping.rs` types
   with a file whose ক is `X` and shows the edit follows it.
+
+- **Typing under each version matches the real engine (per version, 44 rows
+  each):** the harness's engine mode takes a mapping file as its sixth argument,
+  so the Jatiya ANSI key scripts of blocks 11 and 14 were replayed with each of
+  the seven files (`oracle/capture/edits.{modern,old}.versions.vN.tsv`) and
+  imported into `tests/corpus-versions/vN/`. `avro-cli corpus run
+  tests/corpus-versions/vN --ansi-mapping <file>` is 44/44 on all seven — 22
+  modern and 22 old key scripts, the edit streams included, not just the final
+  text. One finding this exposed: a file fills the full-form tables, so its
+  engines collapse ক্ত to the file's glyph (`³` under V1) where the built-in
+  table spells it `K—`; `convert_engine_with` now runs those stages for a file
+  and still skips them for the compiled table.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and

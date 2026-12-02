@@ -105,11 +105,6 @@ struct Core {
 }
 
 impl Core {
-    /// The conversion this session uses for ANSI output (`convert_engine_with`).
-    fn ansi(&self, text: &str) -> String {
-        avro_ansi::delphi::convert_engine_with(&self.mapping, text)
-    }
-
     /// A kar press is live: it is armed and the run is not empty.
     fn kar_active(&self) -> bool {
         self.armed.is_some() && !self.presses.is_empty()
@@ -165,6 +160,29 @@ impl Core {
         self.word.reset();
         self.previous.clear();
         self.clear_ink();
+    }
+
+    /// Forgets everything this session typed. Shared by [`Engine::reset`] and
+    /// by a mapping switch, because both leave text on screen that the engine
+    /// no longer models.
+    fn reset_session(&mut self) {
+        self.forget();
+        self.clear_run();
+        self.ansi_mirror.clear();
+        self.committed.clear();
+        self.pending_host_chars = 0;
+    }
+
+    /// Installs an ANSI mapping (R-D21).
+    ///
+    /// A version switch is not a keystroke. The glyphs already on screen were
+    /// made by the old table, so the live word is abandoned rather than
+    /// re-converted: a mirror recomputed from the new table would claim glyphs
+    /// the screen does not have, and the next diff would then erase nothing
+    /// and leave the old version's text behind.
+    fn install_mapping(&mut self, mapping: AnsiMapping) {
+        self.mapping = mapping;
+        self.reset_session();
     }
 
     /// `PressPreBaseKar`: a pre-base kar key.
@@ -226,15 +244,15 @@ impl Core {
     /// (captures `c006201`).
     fn stream_glyph(&self, kar: &str) -> String {
         if self.word.shown.is_empty() {
-            return self.ansi(kar);
+            return self.mapping.convert(kar);
         }
-        let first = self.ansi("ক");
-        let last = self.ansi("র");
-        let mid = self.ansi(&format!("কর{kar}"));
+        let first = self.mapping.convert("ক");
+        let last = self.mapping.convert("র");
+        let mid = self.mapping.convert(&format!("কর{kar}"));
         if mid.len() > first.len() + last.len() && mid.starts_with(&first) && mid.ends_with(&last) {
             mid[first.len()..mid.len() - last.len()].to_owned()
         } else {
-            self.ansi(kar)
+            self.mapping.convert(kar)
         }
     }
 
@@ -337,7 +355,7 @@ impl Core {
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
         let edit = if self.mode == OutputMode::Ansi {
-            let after = self.ansi(&new);
+            let after = self.mapping.convert(&new);
             let edit = diff(&self.ansi_mirror, &after);
             self.ansi_mirror = after;
             edit
@@ -369,7 +387,7 @@ impl Core {
                         self.press_glyphs.pop();
                     }
                 }
-                let after = self.ansi_splice(&self.ansi(&self.word.shown));
+                let after = self.ansi_splice(&self.mapping.convert(&self.word.shown));
                 let edit = diff(&old_mirror, &after);
                 self.ansi_mirror = after;
                 edit
@@ -423,7 +441,7 @@ impl Core {
                     }
                 }
                 // No ink of our own behind the caret: the buffer decides.
-                let after = self.ansi(&self.word.shown);
+                let after = self.mapping.convert(&self.word.shown);
                 let edit = diff(&self.ansi_mirror, &after);
                 self.clear_run();
                 self.ansi_mirror = after;
@@ -499,8 +517,8 @@ impl Core {
                 } else {
                     chars[..count - 1].iter().collect()
                 };
-                let before = self.ansi(&self.committed);
-                let after = self.ansi(&new_committed);
+                let before = self.mapping.convert(&self.committed);
+                let after = self.mapping.convert(&new_committed);
                 self.committed = new_committed;
                 self.forget();
                 self.ansi_mirror.clear();
@@ -508,7 +526,7 @@ impl Core {
             }
 
             let erase: u32 = if self.mode == OutputMode::Ansi {
-                self.ansi_splice(&self.ansi(&self.word.shown))
+                self.ansi_splice(&self.mapping.convert(&self.word.shown))
                     .encode_utf16()
                     .count() as u32
             } else {
@@ -544,10 +562,10 @@ impl Core {
                 // `2|Z`); it is not a diff of the surviving word. The screen
                 // is the buffer's conversion afterwards, so the mirror — the
                 // baseline the NEXT key diffs against — follows it (c006001).
-                let erase = self.ansi(&tail).encode_utf16().count() as u32;
-                let insert = self.ansi(&String::from(saved));
+                let erase = self.mapping.convert(&tail).encode_utf16().count() as u32;
+                let insert = self.mapping.convert(&String::from(saved));
                 self.previous = self.word.shown.clone();
-                self.ansi_mirror = self.ansi(&self.word.shown);
+                self.ansi_mirror = self.mapping.convert(&self.word.shown);
                 return Edit::replace(erase, insert);
             }
             return self.finish();
@@ -571,7 +589,7 @@ impl Core {
                 let ansi = if cand.is_empty() {
                     self.ink.clone()
                 } else {
-                    self.ansi_splice(&self.ansi(&cand))
+                    self.ansi_splice(&self.mapping.convert(&cand))
                 };
                 let edit = diff(&mirror, &ansi);
                 let cost = edit.erase + edit.insert.chars().count() as u32;
@@ -972,7 +990,7 @@ impl Core {
         };
         let had_ink = self.mode == OutputMode::Ansi
             && !run.is_empty()
-            && self.ansi_mirror != self.ansi(&self.word.shown);
+            && self.ansi_mirror != self.mapping.convert(&self.word.shown);
         let binds = single_char(key).is_some_and(is_pure_consonant);
 
         let (emit, forget) = self.dispatch(event.vk, key);
@@ -1000,7 +1018,7 @@ impl Core {
                 }
                 if self.ink.is_empty() {
                     self.ink_anchor = self.word.shown.clone();
-                    self.ink_anchor_conv = self.ansi(&self.ink_anchor);
+                    self.ink_anchor_conv = self.mapping.convert(&self.ink_anchor);
                 }
                 self.press_glyphs.push(glyph.clone());
                 self.ink.push_str(&glyph);
@@ -1113,13 +1131,10 @@ impl OldEngine {
     }
 
     /// Switches the ANSI mapping: the built-in table, or one of the shipped
-    /// `Ansi V1` … `Ansi V7` files. The buffer is kept; the next key converts
-    /// with the new table.
+    /// `Ansi V1` … `Ansi V7` files. The word being typed is abandoned, because
+    /// its glyphs were made by the table being replaced.
     pub fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
-        self.core.mapping = mapping;
-        if self.core.mode == OutputMode::Ansi {
-            self.core.ansi_mirror = self.core.ansi(&self.core.word.shown);
-        }
+        self.core.install_mapping(mapping);
     }
 
     /// Replaces the settings.
@@ -1137,11 +1152,7 @@ impl Engine for OldEngine {
     }
 
     fn reset(&mut self) {
-        self.core.forget();
-        self.core.clear_run();
-        self.core.ansi_mirror.clear();
-        self.core.committed.clear();
-        self.core.pending_host_chars = 0;
+        self.core.reset_session();
     }
 
     fn set_layout(&mut self, layout: LayoutId) -> Result<(), LayoutError> {
@@ -1157,9 +1168,6 @@ impl Engine for OldEngine {
     }
 
     fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
-        self.core.mapping = mapping;
-        if self.core.mode == OutputMode::Ansi {
-            self.core.ansi_mirror = self.core.ansi(&self.core.word.shown);
-        }
+        self.core.install_mapping(mapping);
     }
 }

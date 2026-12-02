@@ -74,11 +74,6 @@ struct Core {
 }
 
 impl Core {
-    /// The conversion this session uses for ANSI output (`convert_engine_with`).
-    fn ansi(&self, text: &str) -> String {
-        avro_ansi::delphi::convert_engine_with(&self.mapping, text)
-    }
-
     /// `InsertKar`: places a kar, fixing the chandrabindu order first.
     ///
     /// With `AutomaticallyFixChandra` on, a chandrabindu already in the buffer
@@ -175,6 +170,24 @@ impl Core {
         self.word.reset();
     }
 
+    /// Forgets everything this session typed; see [`Engine::reset`].
+    fn reset_session(&mut self) {
+        self.reset_word();
+        self.previous.clear();
+        self.committed.clear();
+        self.pending_host_chars = 0;
+    }
+
+    /// Installs an ANSI mapping (R-D21).
+    ///
+    /// A version switch is not a keystroke: `finish` converts `previous` as the
+    /// text on screen, so keeping a word typed under the old table would diff
+    /// against glyphs the new one never put there.
+    fn install_mapping(&mut self, mapping: AnsiMapping) {
+        self.mapping = mapping;
+        self.reset_session();
+    }
+
     /// Emits the single diff for this keystroke: erase the mismatched tail of
     /// what was on screen, type what replaced it (`ParseAndSendNow`).
     fn finish(&mut self) -> Edit {
@@ -183,8 +196,8 @@ impl Core {
             // The Pascal keeps the previous buffer in logical order and
             // converts both sides for every keystroke, so a kar reorder shows
             // up as an erase-and-retype (``j, d`` is ``1|wK``, not ``0|wK``).
-            let before = self.ansi(&self.previous);
-            let after = self.ansi(&new);
+            let before = self.mapping.convert(&self.previous);
+            let after = self.mapping.convert(&new);
             diff(&before, &after)
         } else {
             diff(&self.previous, &new)
@@ -264,8 +277,8 @@ impl Core {
                 } else {
                     chars[..count - 1].iter().collect()
                 };
-                let before = self.ansi(&self.committed);
-                let after = self.ansi(&new_committed);
+                let before = self.mapping.convert(&self.committed);
+                let after = self.mapping.convert(&new_committed);
                 self.committed = new_committed;
                 self.reset_word();
                 self.previous.clear();
@@ -291,7 +304,7 @@ impl Core {
                 .count();
             if pending == len && !self.word.is_empty() && self.pending_host_chars == 0 {
                 if self.mode == OutputMode::Ansi {
-                    let before = self.ansi(&self.previous);
+                    let before = self.mapping.convert(&self.previous);
                     let after = String::new();
                     let edit = diff(&before, &after);
                     self.reset_word();
@@ -320,8 +333,8 @@ impl Core {
                 // the erase width and the converted consonant as the insert;
                 // the surviving text is not re-diffed.
                 let tail: String = chars[len - 3..].iter().collect();
-                let erase = self.ansi(&tail).encode_utf16().count() as u32;
-                let insert = self.ansi(&String::from(saved));
+                let erase = self.mapping.convert(&tail).encode_utf16().count() as u32;
+                let insert = self.mapping.convert(&String::from(saved));
                 self.word.backspace(3);
                 self.word.shown.push(saved);
                 self.word.push(&String::from(saved));
@@ -548,10 +561,10 @@ impl ModernEngine {
     }
 
     /// Switches the ANSI mapping: the built-in table, or one of the shipped
-    /// `Ansi V1` … `Ansi V7` files. The buffer is kept; the next key converts
-    /// with the new table.
+    /// `Ansi V1` … `Ansi V7` files. The word being typed is abandoned, because
+    /// its glyphs were made by the table being replaced.
     pub fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
-        self.core.mapping = mapping;
+        self.core.install_mapping(mapping);
     }
 
     /// Replaces the settings; the buffer is kept, because a settings change is
@@ -582,10 +595,7 @@ impl Engine for ModernEngine {
     }
 
     fn reset(&mut self) {
-        self.core.reset_word();
-        self.core.previous.clear();
-        self.core.committed.clear();
-        self.core.pending_host_chars = 0;
+        self.core.reset_session();
     }
 
     fn set_layout(&mut self, layout: LayoutId) -> Result<(), LayoutError> {
@@ -603,7 +613,7 @@ impl Engine for ModernEngine {
     }
 
     fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
-        self.core.mapping = mapping;
+        self.core.install_mapping(mapping);
     }
 }
 

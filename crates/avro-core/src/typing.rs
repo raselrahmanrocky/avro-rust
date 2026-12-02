@@ -57,6 +57,15 @@ impl AnsiMapping {
     pub fn mapping(&self) -> &Mapping {
         &self.0
     }
+
+    /// Converts `text` to ANSI with this table.
+    ///
+    /// Both engines convert through here and nowhere else; a shell that wants
+    /// to convert a doc's text uses the same call, so the two cannot drift.
+    #[must_use]
+    pub fn convert(&self, text: &str) -> String {
+        avro_ansi::delphi::convert_engine_with(self, text)
+    }
 }
 
 impl std::ops::Deref for AnsiMapping {

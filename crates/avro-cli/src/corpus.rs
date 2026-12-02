@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use avro_core::layout::keymap::{self, Suffix};
 use avro_core::layout::{Layout, avrolayout};
 use avro_core::{
-    Edit, Engine, KeyEvent, LayoutId, ModernEngine, Modifiers, OldEngine, OutputMode, Phase,
-    TypingStyle, dispatch,
+    AnsiMapping, Edit, Engine, KeyEvent, LayoutId, ModernEngine, Modifiers, OldEngine, OutputMode,
+    Phase, TypingStyle, dispatch,
 };
 use serde::Deserialize;
 
@@ -258,10 +258,27 @@ pub fn run(corpus: &Corpus) -> RunReport {
 /// Replays every case through the Rust engine, reading layouts from `fixtures`.
 #[must_use]
 pub fn run_with(corpus: &Corpus, fixtures: &Path) -> RunReport {
+    run_with_mapping(corpus, fixtures, None)
+}
+
+/// Replays every case with `mapping` selected instead of the built-in table
+/// (`--ansi-mapping`), which is how a version is verified by typing.
+#[must_use]
+pub fn run_with_ansi_mapping(corpus: &Corpus, mapping: &AnsiMapping) -> RunReport {
+    run_with_mapping(corpus, &default_fixtures(), Some(mapping))
+}
+
+/// Replays every case with `mapping` selected instead of the built-in table.
+#[must_use]
+pub fn run_with_mapping(
+    corpus: &Corpus,
+    fixtures: &Path,
+    mapping: Option<&AnsiMapping>,
+) -> RunReport {
     let mut report = RunReport::default();
     for case in corpus.cases() {
         report.total += 1;
-        match run_case(case, fixtures) {
+        match run_case(case, fixtures, mapping) {
             None => report.matched += 1,
             Some(detail) => report.mismatches.push(Mismatch {
                 id: case.id.clone(),
@@ -273,7 +290,7 @@ pub fn run_with(corpus: &Corpus, fixtures: &Path) -> RunReport {
 }
 
 /// Runs one case; `None` means it matched.
-fn run_case(case: &Case, fixtures: &Path) -> Option<String> {
+fn run_case(case: &Case, fixtures: &Path, mapping: Option<&AnsiMapping>) -> Option<String> {
     let Some(mode) = OutputMode::parse(&case.mode) else {
         return Some(format!("unknown mode `{}`", case.mode));
     };
@@ -318,6 +335,9 @@ fn run_case(case: &Case, fixtures: &Path) -> Option<String> {
         TypingStyle::Old => Box::new(OldEngine::new(layout)),
     };
     engine.set_mode(mode);
+    if let Some(mapping) = mapping {
+        engine.set_ansi_mapping(mapping.clone());
+    }
 
     // One edit per key. A swallowed key (a buffered kar, a backspace that only
     // cancels one) has no text and is written `{erase:0, text:""}`, exactly like
@@ -543,7 +563,7 @@ mod tests {
             vec![edit(0, "ক"), edit(0, "্"), edit(0, "ত")],
             "ক্ত",
         );
-        assert_eq!(run_case(&case, &fixtures()), None);
+        assert_eq!(run_case(&case, &fixtures(), None), None);
     }
 
     #[test]
@@ -556,7 +576,7 @@ mod tests {
             vec![edit(0, "ক"), edit(0, ""), edit(0, "")],
             "ক",
         );
-        assert_eq!(run_case(&case, &fixtures()), None);
+        assert_eq!(run_case(&case, &fixtures(), None), None);
     }
 
     #[test]
@@ -569,7 +589,7 @@ mod tests {
             vec![edit(0, "ক্ষ")],
             "ক্ষ",
         );
-        let error = run_case(&case, &fixtures()).expect("the unknown key must be refused");
+        let error = run_case(&case, &fixtures(), None).expect("the unknown key must be refused");
         assert!(error.contains("unknown key name `sh`"), "{error}");
     }
 
@@ -583,7 +603,7 @@ mod tests {
             vec![edit(0, "ক")],
             "ক",
         );
-        let error = run_case(&case, &fixtures()).expect("the phonetic route must be refused");
+        let error = run_case(&case, &fixtures(), None).expect("the phonetic route must be refused");
         assert!(error.contains("phonetic engine"), "{error}");
     }
 

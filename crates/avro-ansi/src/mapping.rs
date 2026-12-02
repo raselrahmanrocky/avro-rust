@@ -23,10 +23,8 @@ use crate::bijoy2000_table::REGISTRY;
 /// Why a mapping file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MappingError {
-    /// The file is not JSON.
+    /// The text is not a mapping file.
     Json(String),
-    /// The file could not be read.
-    Io(String),
     /// The file parses but has no `Constants` object.
     NoConstants,
     /// A constant's `Value` or `UnicodeKey` is not a string.
@@ -37,7 +35,6 @@ impl std::fmt::Display for MappingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Json(message) => write!(formatter, "not a mapping file: {message}"),
-            Self::Io(message) => write!(formatter, "cannot read the mapping file: {message}"),
             Self::NoConstants => write!(formatter, "no Constants section"),
             Self::BadConstant(name) => write!(formatter, "constant {name} is not a string"),
         }
@@ -143,9 +140,23 @@ pub struct Mapping {
     pub ansi_groups: HashMap<String, Vec<String>>,
     /// `ConsonantGroups`: group name → Unicode cluster texts.
     pub consonant_groups: HashMap<String, Vec<String>>,
+    /// Whether this table came from a file.
+    ///
+    /// It decides whether the layout engines apply the full-form tables: the
+    /// shipped default never called `ResetAnsiToDefaults`, so its engines
+    /// assemble ক্ত from its stages (and the built-in captures say `K—`), while
+    /// loading a file fills those tables and the engines then collapse it to
+    /// the file's single glyph.
+    file_tables: bool,
 }
 
 impl Mapping {
+    /// Whether a file supplied these tables (see the field).
+    #[must_use]
+    pub fn has_file_tables(&self) -> bool {
+        self.file_tables
+    }
+
     /// The built-in table: what the app converts with when no file is loaded.
     pub fn builtin() -> &'static Self {
         static BUILTIN: OnceLock<Mapping> = OnceLock::new();
@@ -269,19 +280,10 @@ impl Mapping {
         &self.constants
     }
 
-    /// Reads and parses one of the shipped `Ansi V1` … `Ansi V7` files.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MappingError`] when the file cannot be read or is not a
-    /// mapping file.
-    pub fn from_file(path: &std::path::Path) -> Result<Self, MappingError> {
-        let text =
-            std::fs::read_to_string(path).map_err(|error| MappingError::Io(error.to_string()))?;
-        Self::from_json(&text)
-    }
-
     /// Parses a mapping file's JSON.
+    ///
+    /// Reading the file is the shell's job: this crate converts text and
+    /// nothing else, so it takes the text the host has already read.
     ///
     /// # Errors
     ///
@@ -355,6 +357,7 @@ impl Mapping {
             encoding,
             by_name,
             constants: constant_rows,
+            file_tables: true,
             ..Self::default()
         };
         mapping.pre_replacements = replacements(&doc, "PreReplacements", &mapping);
