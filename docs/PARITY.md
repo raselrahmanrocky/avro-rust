@@ -311,18 +311,19 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (729
-cases, 360 of them ANSI). What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (1713
+cases, 1344 of them ANSI). The held-modifier depth pass (blocks 25 and 26)
+presses every key the seven fixtures give a Shift, AltGr or Shift+AltGr glyph
+— after `j` (ক), so the glyph meets live ink — and adds the Shift+AltGr press
+on the punctuation keys that define no glyph. What the checklist still does
+**not** cover:
 
-- Depth of the held-modifier pass: blocks 18 and 21 use one or two modifier
-  keys per layout, not every shifted and AltGr key the fixtures define.
-  Block 13 remains a Unicode reference for reading the two modes side by side,
+- Block 13 remains a Unicode reference for reading the two modes side by side,
   not a gate.
 - The phonetic engine has no oracle: see the section above. Its rows are
   "ported", never "done", until `AvroOracle.exe` grows a phonetic mode. (It is
   also where `DeadKey` lives — `clsAvroPhonetic` → `clsE2BCharBased` — which is
   not a typed layout at all.)
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
-- Breadth of the key map: fourteen presses per file is a lot more than four but
-  still a sample — the number row, numpad, AltGr and Shift keys of most layouts
-  are not replayed.
+- The fixtures define no numpad keys, so `NumPadBangla` stays covered by unit
+  tests rather than by a capture.

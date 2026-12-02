@@ -147,6 +147,29 @@ presses a pre-base kar on its own (`c0066xx`/`c0067xx`), and block 24 the
 layouts, block 22 from the Jatiya fixture, and blocks 23 and 24 from Avro Easy,
 captured with `ansi` like the rest.
 
+Blocks 25 and 26 are the held-modifier depth pass: every `<Key_X_Shift>`,
+`<Key_X_AltGr>` and `<Key_X_ShiftAltGr>` glyph the seven fixtures define is
+pressed after `j` (ক), and the punctuation keys that define no Shift+AltGr
+glyph get that press as a no-glyph control. Block 25 is the modern style
+(`c0070xx` Jatiya, `c0071xx` … `c0076xx` the other layouts), block 26 the old
+(`c0080xx` …`c0086xx`); the captures append to the existing
+`<layout>.<style>.ansi.jsonl` files:
+
+```
+for layout in national-jatiya avro-easy bijoy-layout bornona kyo-arabic munir-optima probhat; do
+ for style in modern old; do
+  block=25; [ $style = old ] && block=26
+  ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/$layout.avrolayout")" \
+   $style oracle/capture/keys.$style.$block.$layout.tsv \
+   oracle/capture/edits.$style.$block.$layout.tsv ansi
+  avro-cli oracle import oracle/capture/keys.$style.$block.$layout.tsv \
+   oracle/capture/edits.$style.$block.$layout.tsv --layout "${layout/national-jatiya/avro-jatiyo}" \
+   --style $style --mode ansi --out /tmp/depth.jsonl
+  cat /tmp/depth.jsonl >> "tests/corpus/${layout/national-jatiya/avro-jatiyo}.$style.ansi.jsonl"
+ done
+done
+```
+
 Both forms take an optional final argument naming an ANSI mapping file, which
 is loaded with `LoadAnsiMappingFromJSON` before anything runs:
 

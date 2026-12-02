@@ -30,10 +30,10 @@ published.
 | `docs/DECISIONS.md` | The decisions the code cannot imply |
 | `docs/PARITY.md` | The behaviour checklist the engine is judged against |
 
-The parity gate is green: 729 corpus cases, 718 captured from the Delphi
-harness, including 360 ANSI cases across the seven layouts, both fixed-layout
-styles, held modifiers, the reph/phala tails and the kar's own glyphs and
-splice. Eight more cases cover the phonetic engine, which has no oracle mode:
+The parity gate is green: 1713 corpus cases, 1702 captured from the Delphi
+harness, including 1344 ANSI cases across the seven layouts, both fixed-layout
+styles, every shifted and AltGr key each layout defines, held modifiers, the
+reph/phala tails and the kar's own glyphs and splice. Eight more cases cover the phonetic engine, which has no oracle mode:
 they are hand-derived, replayed by `cargo test -p avro-cli`, and kept out of
 the parity job because they prove regression rather than parity
 (`docs/PARITY.md`).
