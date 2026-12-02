@@ -16,9 +16,13 @@
 //! GitHub shortcode (`smile`), otherwise the Bengali names of the dictionary
 //! words the keys already offered.
 //!
-//! What is *not* here: suffix expansion and the learned candidate dictionary.
-//! Suffix expansion needs `riti`'s table and its grammar-aware joins; learning
-//! is a shell concern (it writes a file, and this crate may not do I/O).
+//! A word that ends in one of `riti`'s roman endings (`kothagulo`) also gets
+//! the dictionary's base words with the Bengali ending attached (`কথাগুলো`),
+//! joined by the same rules the Delphi engine uses (R-D28).
+//!
+//! What is *not* here: the abbreviation table and the learned candidate
+//! dictionary. Learning is a shell concern (it writes a file, and this crate
+//! may not do I/O).
 
 use std::collections::BTreeMap;
 
@@ -203,10 +207,30 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
     // `upodesh` returns an unordered match set; the distance to the
     // transliteration is the only ordering that reflects what the user meant.
     let mut words: Vec<String> = crate::dict::suggest(keys);
+    let expands_suffix = words.is_empty();
     words.sort_by_key(|word| (distance(word, &phonetic), word.clone()));
     for word in words {
         let rank = u16::try_from(distance(&word, &phonetic) * 10).unwrap_or(u16::MAX);
         push(&mut candidates, &word, Origin::Dictionary, rank);
+    }
+
+    if options.include_emoji {
+        add_emoji(&mut candidates, keys);
+    }
+
+    // `riti` also offers the dictionary's base words with the ending the
+    // user typed attached, which is how a plural reaches a word the plain
+    // transliteration does not spell. It only matters when the whole typed
+    // string is not itself a dictionary word: splitting `bhalo` into `bh` +
+    // `alo` invents words, splitting `shadhinotagulo` recovers one.
+    if expands_suffix {
+        for (base, suffix) in crate::dict::split_suffixes(keys) {
+            for word in crate::dict::suggest(base) {
+                let joined = join_suffix(&word, suffix);
+                let rank = u16::try_from(distance(&joined, &phonetic) * 10).unwrap_or(u16::MAX);
+                push(&mut candidates, &joined, Origin::Dictionary, rank);
+            }
+        }
     }
 
     if options.include_emoji {
@@ -281,6 +305,57 @@ fn add_emoji(candidates: &mut Vec<Candidate>, keys: &str) {
     }
 }
 
+/// Attaches a Bengali ending to a Bengali base, by `riti`'s rules:
+/// an independent vowel before a kar takes a that-bearer, a final `ৎ`
+/// becomes `ত`, and a final `ং` becomes `ঙ`.
+#[must_use]
+pub fn join_suffix(base: &str, suffix: &str) -> String {
+    let mut word = String::with_capacity(base.len() + suffix.len() + 4);
+    word.push_str(base);
+    match word.chars().last() {
+        Some(vowel) if is_vowel(vowel) && suffix.chars().next().is_some_and(is_kar) => {
+            word.push('\u{09DF}');
+        }
+        Some('ৎ') => {
+            word.pop();
+            word.push('ত');
+        }
+        Some('ং') => {
+            word.pop();
+            word.push('ঙ');
+        }
+        _ => {}
+    }
+    word.push_str(suffix);
+    word
+}
+
+/// Vowels, independent and dependent, exactly the set `riti` calls vowels.
+fn is_vowel(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0985}'..='\u{098C}'
+            | '\u{098F}'
+            | '\u{0990}'
+            | '\u{0993}'
+            | '\u{0994}'
+            | '\u{09E1}'
+            | '\u{09BE}'..='\u{09C4}'
+            | '\u{09C7}'
+            | '\u{09C8}'
+            | '\u{09CB}'
+            | '\u{09CC}'
+    )
+}
+
+/// A dependent vowel sign, the marks a suffix can start with.
+fn is_kar(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{09BE}'..='\u{09C4}' | '\u{09C7}' | '\u{09C8}' | '\u{09CB}' | '\u{09CC}'
+    )
+}
+
 fn push(candidates: &mut Vec<Candidate>, text: &str, origin: Origin, rank: u16) {
     if text.is_empty() || candidates.iter().any(|candidate| candidate.text == text) {
         return;
@@ -312,6 +387,22 @@ fn distance(left: &str, right: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_suffix_reaches_a_base_word_the_plain_letters_do_not() {
+        // rupantor spells the typed letters as শাধিনতাগুলো; the dictionary
+        // base স্বাধীনতা plus গুলো is the word the user meant.
+        let list = suggest("shadhinotagulo", &SuggestionOptions::default());
+        assert!(list.texts().any(|text| text == "স্বাধীনতাগুলো"), "{list:?}");
+    }
+
+    #[test]
+    fn the_join_rules_are_the_delphi_engines() {
+        assert_eq!(join_suffix("ভালো", "গুলো"), "ভালোগুলো");
+        assert_eq!(join_suffix("কথা", "ের"), "কথা\u{09DF}ের");
+        assert_eq!(join_suffix("হঠাৎ", "ের"), "হঠাতের");
+        assert_eq!(join_suffix("রং", "ের"), "রঙের");
+    }
 
     #[test]
     fn an_emoticon_is_offered_as_an_emoji_beside_itself() {

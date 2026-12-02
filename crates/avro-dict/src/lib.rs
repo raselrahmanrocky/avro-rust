@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use emojicon::{BengaliEmoji, Emojicon};
@@ -67,6 +68,44 @@ pub fn suggest(prefix: &str) -> Vec<String> {
     words.sort();
     words.dedup();
     words
+}
+
+/// The roman endings that take a Bengali suffix, longest first, with the
+/// base of `word` still attached to each.
+///
+/// The table is `riti`'s (`data/suffix.json`, MPL-2.0): `gulo` → `গুলো`,
+/// `er` → `ের` and 735 more. Joining the two halves is the caller's job,
+/// because the join depends on the last Bengali character of the base.
+///
+/// ```
+/// let endings = avro_dict::split_suffixes("kothagulo");
+/// assert_eq!(endings[0].1, "গুলো");
+/// assert_eq!(endings[0].0, "kotha");
+/// ```
+#[must_use]
+pub fn split_suffixes(word: &str) -> Vec<(&str, &'static str)> {
+    let mut found: Vec<(&str, &'static str)> = Vec::new();
+    for (roman, bengali) in suffixes().iter() {
+        if let Some(base) = word.strip_suffix(roman.as_str())
+            && base.chars().count() > 1
+        {
+            found.push((base, bengali.as_str()));
+        }
+    }
+    // The longest ending is the most specific one: `kothagulo` is not
+    // `kothagul` + `o` if the table knows `gulo`.
+    found.sort_by_key(|(base, _)| std::cmp::Reverse(word.len() - base.len()));
+    found.truncate(4);
+    found
+}
+
+/// The suffix table, parsed once per process.
+fn suffixes() -> &'static BTreeMap<String, String> {
+    static SUFFIXES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    SUFFIXES.get_or_init(|| {
+        serde_json::from_str(include_str!("../data/suffix.json"))
+            .expect("the suffix table is valid JSON")
+    })
 }
 
 /// The emoji a typed emoticon stands for (`:-)`), as `riti` suggests it.
@@ -149,6 +188,18 @@ mod tests {
     #[test]
     fn a_bengali_word_gets_a_phonetic_search_key() {
         assert_eq!(to_phonetic("আমি"), "ami");
+    }
+
+    #[test]
+    fn a_roman_ending_splits_into_a_base_and_a_suffix() {
+        let endings = split_suffixes("kothagulo");
+        assert_eq!(endings[0], ("kotha", "গুলো"));
+        assert!(split_suffixes("o").is_empty(), "one letter is no base");
+        assert!(
+            split_suffixes("kotha")
+                .iter()
+                .all(|(base, _)| !base.is_empty())
+        );
     }
 
     #[test]

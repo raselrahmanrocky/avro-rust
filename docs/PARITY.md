@@ -264,7 +264,8 @@ key (R-D25).
 | The grammar itself: reph (`rr`), conjuncts, kars, `ঁ`, digits, punctuation | **ported** (by `rupantor`) | c000001–c000007 |
 | Candidate list from the dictionary, ranked against the transliteration (`ParseAndSend`, in `riti`'s order) | **ported** — not parity, no capture | `suggestion.rs`, unit tests, `avro_engine_suggest`, C smoke |
 | Emoji candidates from an emoticon, a shortcode or a Bengali name (riti's tables, `emojicon`) | **ported** — not parity, no capture | `avro-dict` lookups, `suggestion.rs` tests, C smoke |
-| Abbreviation table, suffix expansion, learned choices (`ParseAndSend`) | **not ported** — a shell concern | — |
+| Suffix expansion: a dictionary base plus a plural or case ending (`kothagulo`) | **ported** — not parity, no capture | riti's table, `split_suffixes`, `join_suffix`, tests |
+| Abbreviation table, learned choices (`ParseAndSend`) | **not ported** — a shell concern | — |
 | Auto-correct on a range of keys (`FAutoCorrect`), `DetermineZWNJ_ZWJ` | **not ported** | — |
 
 “Ported” here means the Rust engine does what the Pascal routine does; it does
@@ -288,8 +289,9 @@ Deviations worth naming while the oracle has no phonetic mode:
   `Session::style` is recorded and ignored — one grammar, one mode.
 - The candidate list is the engine's (`Session::suggestion`, R-D26, R-D27)
   but it is not the Pascal's: it ranks `upodesh`'s words by distance from the
-  transliteration, adds `emojicon`'s emoji for the keys and those words, and
-  offers the autocorrect and English entries the shell hands it. The preview
+  transliteration, adds `emojicon`'s emoji for the keys and those words,
+  attaches `riti`'s endings to a base word, and offers the autocorrect and
+  English entries the shell hands it. The preview
   window, the picks it shows and the file it writes stay the shell's;
   `keys()` and `preview()` are what such a window reads.
 - `ProcessEnter` commits like a space, but the Pascal trims `CommittedBanglaT`

@@ -36,6 +36,7 @@ dependencies = [
  "dhoni",
  "emojicon",
  "mul",
+ "serde_json",
  "upodesh",
 ]
 

@@ -34,6 +34,7 @@ cannot see.
 | R-D25 | The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence | in force |
 | R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
 | R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
+| R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
 
 ---
 
@@ -1063,3 +1064,42 @@ smoke test types `:)` through the ABI.
 list (a picker, a full emoji panel), which would want the crate's `internal`
 tables; or a user-level emoji table, which is shell data and would arrive
 the way `picks` does.
+
+## R-D28: Suffix expansion uses `riti`'s table and join rules
+
+**Decision.** `crates/avro-dict/data/suffix.json` is `riti`'s table
+(MPL-2.0, 737 roman endings), copied unchanged and parsed once.
+`avro_dict::split_suffixes` returns the base and the Bengali ending for each
+roman ending the typed word ends with, longest first. `suggestion.rs` offers
+the dictionary's base words with that ending attached, joining with `riti`'s
+three rules: a vowel before a kar takes a that-bearer (`কথা` + `ের` →
+`কথায়ের`), a final `ৎ` becomes `ত`, and a final `ং` becomes `ঙ`. The
+expansion runs only when the whole typed string is not itself a dictionary
+word: `bhalo` is a word, while `shadhinotagulo` is not.
+
+**Why.** A suggestion window that only knows words cannot answer a plural or
+a case ending, and Bongo's window does: typing `shadhinotagulo` offers
+`স্বাধীনতাগুলো` even though the transliteration spells `শাধিনতাগুলো`.
+`riti` is where the ending list comes from and MPL-2.0 is this repository's
+licence, so the data moves with attribution rather than being re-invented.
+
+**What it binds.** `avro_dict` is allowed one data file next to the compiled
+tables; it is read with `include_str!`, so there is still no I/O. Ranking is
+the dictionary's: distance from the transliteration, not `riti`'s inherited
+base rank.
+
+**Deviations from `riti` worth naming.** `riti` builds the ending from the
+per-keystroke cache, so a base only contributes if the user's typing passed
+through that exact prefix; this builds it from the full typed string, which
+is the same in practice and answers a pasted word too. It also reuses the
+base's rank for the joined word; here the joined word is rescored, because
+the transliteration of `kothagulo` is not the transliteration of `kotha`.
+Finally, `riti` slices bytes when looking for endings, which is only safe
+because the typed term is ASCII; the splitter here is suffix-based.
+
+**Evidence.** `avro-dict` tests for the split and the table; `suggestion.rs`
+tests for `shadhinotagulo` and all four join rules.
+
+**What would change it.** A user-editable ending table belongs to the shell
+the way `picks` does; a table that needs more than a verbatim append would
+mean porting `riti`'s `add_suffix_to_suggestions` more literally.

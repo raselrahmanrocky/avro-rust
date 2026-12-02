@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 emojicon = { workspace = true, features = ["custom"] }
+serde_json.workspace = true
 upodesh.workspace = true
 mul.workspace = true
 dhoni.workspace = true
