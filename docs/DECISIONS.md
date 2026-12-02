@@ -601,10 +601,16 @@ them.
 the app, not to this repository: `.gitignore` keeps a copy out of a commit, and
 `no_mapping_file_lives_in_this_repository` in `tests/mapping_files.rs` fails if
 one appears in the tree at all. Everything this repo checks about them reads the
-files from outside (by default the Avro checkout, or `AVRO_ASSETS`), and the
-captures under `oracle/capture` are the harness's output, not the tables.
-Nothing else copies a table in: the loader takes the file's text and a shell
-reads it.
+files from outside (by default the Avro checkout, or `AVRO_ASSETS`). Nothing
+else copies a table in: the loader takes the file's text and a shell reads it.
+
+**Their output is private with them.** A capture taken with one of those files
+tells you that file's glyphs, so `converted.15.v1..v7.tsv`,
+`edits.*.versions.vN.tsv` and `tests/corpus-versions/` are kept local and
+gitignored, and the checks that read them stand down when they are absent;
+`no_private_mapping_output_is_tracked` fails if one is ever staged. The per-
+version numbers above (239 conversion rows, 44 typed streams) are therefore
+owner-machine checks, not something a clone can reproduce without the tables.
 
 **A switch is not a keystroke.** `set_ansi_mapping` resets the session rather
 than re-converting the live word: the glyphs on screen were made by the old

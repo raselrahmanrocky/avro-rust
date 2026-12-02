@@ -84,9 +84,9 @@ fn a_mapping_file_that_is_not_one_is_an_error() {
 /// The seven files Avro ships under `assets`, held to the bytes the real
 /// converter returns with the same file loaded (`oracle/capture/converted.15.vN`).
 ///
-/// The captures are in this repo; the mapping files are in the app checkout, so
-/// the test stands down when that checkout is not there (the same assumption
-/// `oracle/build.sh` makes).
+/// Neither side is in this repository: the tables come from the app checkout
+/// and the captures are private output kept beside it, so the test stands down
+/// when either is missing (the same assumption `oracle/build.sh` makes).
 /// The app's `assets` directory, from `AVRO_ASSETS` (set it to the checkout's
 /// `assets` folder) or the historical default.
 fn assets_directory() -> std::path::PathBuf {
@@ -136,14 +136,18 @@ fn every_shipped_mapping_file_matches_its_capture() {
         );
 
         let version = name.split(' ').next().unwrap_or_default().to_lowercase();
-        let capture = std::fs::read_to_string(format!(
+        // The captures are the file's own output, so they are private too and
+        // not in the repository: without them there is nothing to compare.
+        let Ok(capture) = std::fs::read_to_string(format!(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../oracle/capture/converted.15.{}.tsv"
             ),
             version
-        ))
-        .unwrap_or_else(|error| panic!("{name}: no capture: {error}"));
+        )) else {
+            eprintln!("no converted.15.{version}.tsv (private): standing down");
+            return;
+        };
         let want: Vec<&str> = capture
             .trim_start_matches('\u{feff}')
             .lines()
@@ -205,4 +209,47 @@ fn no_mapping_file_lives_in_this_repository() {
         found.is_empty(),
         "the ANSI mapping files are private and must not be in this repository: {found:?}"
     );
+}
+
+/// A capture taken with one of those files is that file's output, so it is
+/// private as well (R-D21).
+///
+/// The files may sit in the working tree — `.gitignore` keeps them out of a
+/// commit — so the check asks git what is tracked, and stands down when git or
+/// the checkout is not available. The list here mirrors `.gitignore`.
+#[test]
+fn no_private_mapping_output_is_tracked() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let Ok(output) = std::process::Command::new("git")
+        .arg("ls-files")
+        .current_dir(&root)
+        .output()
+    else {
+        eprintln!("no git here: standing down");
+        return;
+    };
+    if !output.status.success() {
+        eprintln!("not a git checkout: standing down");
+        return;
+    }
+    let tracked = String::from_utf8_lossy(&output.stdout);
+    let leaks: Vec<&str> = tracked.lines().filter(|path| is_private(path)).collect();
+    assert!(
+        leaks.is_empty(),
+        "these are derived from the private mapping files and must not be tracked: {leaks:?}"
+    );
+}
+
+/// The patterns `.gitignore` uses for the private mapping files and their
+/// output.
+fn is_private(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mapping_file = matches!(name.as_bytes().get(1), Some(b'1'..=b'7'))
+        && name.starts_with('V')
+        && name.ends_with(".json");
+    let converted = name.starts_with("converted.15.v") && name.ends_with(".tsv");
+    let version_edits = name.starts_with("edits.")
+        && name.contains(".versions.v")
+        && path.contains("oracle/capture/");
+    mapping_file || converted || version_edits || path.starts_with("tests/corpus-versions/")
 }

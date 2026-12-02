@@ -44,12 +44,16 @@ avro-cli corpus run tests/corpus-versions/v3 \
 
 All seven convert their captured 239 strings exactly (`tests/mapping_files.rs`)
 and replay their captured 44 ANSI key scripts exactly
-(`tests/corpus-versions/`).
+(`tests/corpus-versions/`). Both of those live only on the owner's machine: a
+capture taken with a mapping file is that file's output, so it is private too.
+The tests stand down when the files or the captures are not there.
 
 The mapping files themselves are private and never committed: `.gitignore`
-ignores `V1` … `V7` files, and `no_mapping_file_lives_in_this_repository`
-(`tests/mapping_files.rs`) fails if one is put in the tree. Tests read them from
-the app checkout, or from `AVRO_ASSETS` when it is set.
+ignores `V1` … `V7` files, `no_mapping_file_lives_in_this_repository`
+(`tests/mapping_files.rs`) fails if one is put in the tree, and
+`no_private_mapping_output_is_tracked` fails if a capture derived from one is
+ever staged. Tests read them from the app checkout, or from `AVRO_ASSETS` when
+it is set.
 
 ## What is NOT in this repo
 

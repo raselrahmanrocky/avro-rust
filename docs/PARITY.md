@@ -209,9 +209,10 @@ capture cannot depend on how the machine was left.
   `PreReplacements`/`FullFormReplacements`/`PostReplacements`, `VowelRules`
   with `ConsonantGroups` (the `pre`, main and `post` cluster passes),
   `RaPhalaGroups` with `RfolaRules` (the `MatchRfola` tail match and its
-  fallback) and `KarCorrections`. `convert_with` matches **239/239 on every one
+  fallback) and `KarCorrections`.   `convert_with` matches **239/239 on every one
   of the seven versions**, and `tests/mapping_files.rs` holds it there against
-  the captures.
+  the captures — which are private with the files, so that test stands down on
+  a clone that does not have them (R-D21).
 
   The engines type with the mapping they are given too: `AnsiMapping` (in
   `avro-core`, default = the built-in table) is set through
@@ -224,10 +225,10 @@ capture cannot depend on how the machine was left.
   each):** the harness's engine mode takes a mapping file as its sixth argument,
   so the Jatiya ANSI key scripts of blocks 11 and 14 were replayed with each of
   the seven files (`oracle/capture/edits.{modern,old}.versions.vN.tsv`) and
-  imported into `tests/corpus-versions/vN/`. `avro-cli corpus run
-  tests/corpus-versions/vN --ansi-mapping <file>` is 44/44 on all seven — 22
-  modern and 22 old key scripts, the edit streams included, not just the final
-  text. One finding this exposed: a file fills the full-form tables, so its
+  imported into `tests/corpus-versions/vN/` (local and private, like the
+  files). `avro-cli corpus run tests/corpus-versions/vN --ansi-mapping <file>`
+  is 44/44 on all seven — 22 modern and 22 old key scripts, the edit streams
+  included, not just the final text. One finding this exposed: a file fills the full-form tables, so its
   engines collapse ক্ত to the file's glyph (`³` under V1) where the built-in
   table spells it `K—`; `convert_engine_with` now runs those stages for a file
   and still skips them for the compiled table.

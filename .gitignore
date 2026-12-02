@@ -22,3 +22,10 @@ oracle/dcu/
 # crates/avro-ansi/tests/mapping_files.rs, which fails if one is added.
 V[1-7]*.json
 assets/V*.json
+
+# Private mapping output. A capture taken with one of those files reveals that
+# file's table, so these stay local too, and the checks that read them stand
+# down when they are not there (R-D21).
+oracle/capture/converted.15.v*.tsv
+oracle/capture/edits.*.versions.v*.tsv
+tests/corpus-versions/

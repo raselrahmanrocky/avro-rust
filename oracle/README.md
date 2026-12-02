@@ -80,7 +80,10 @@ table's wider erase units can walk past the start of that document):
 
 The mapping files are private and stay outside this repository (R-D21); point
 `AVRO_ASSETS` at the app's `assets` directory (the Rust tests read it from
-there too) and the loop picks each file from it:
+there too) and the loop picks each file from it. Everything the loop writes —
+`edits.*.versions.vN.tsv` and `tests/corpus-versions/` — is that file's output
+and is private with it: both are gitignored and kept local, and the checks that
+read them stand down elsewhere.
 
 ```
 AVRO_ASSETS="${AVRO_ASSETS:-/c/Users/rasel/Desktop/Avro-Dev/assets}"
