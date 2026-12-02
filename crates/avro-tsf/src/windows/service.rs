@@ -181,6 +181,8 @@ struct Lifecycle {
     key_sink: Option<Apartment<ITfKeyEventSink>>,
     event_cookie: Option<u32>,
     focus_cookie: Option<u32>,
+    /// The compartment publication left for after the lock is released.
+    pending_compartments: Option<(Apartment<ITfThreadMgr>, u32, bool)>,
 }
 
 const fn preserved_key() -> TF_PRESERVEDKEY {
@@ -280,8 +282,6 @@ impl TextService {
             // description slice outlives the call.
             let _ = unsafe { keystroke.PreserveKey(tid, &HOTKEY, &key, &description) };
 
-            self.publish_compartments(thread_mgr, tid, read_only)?;
-
             let mut state = lock(&self.state);
             state.active = true;
             state.tid = tid;
@@ -296,6 +296,22 @@ impl TextService {
             life.key_sink = Some(Apartment(key_sink));
             life.event_cookie = Some(event_cookie);
             life.focus_cookie = Some(focus_cookie);
+            life.pending_compartments = Some((Apartment(thread_mgr.clone()), tid, read_only));
+        }
+
+        // The language-bar compartments are published outside the lock. A
+        // document that opens during activation asks for the same manager
+        // through the thread manager, so holding the activation lock across
+        // the call would let the two waits meet.
+        let pending = {
+            let mut life = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            life.pending_compartments.take()
+        };
+        if let Some((thread_mgr, tid, read_only)) = pending {
+            self.publish_compartments(&thread_mgr, tid, read_only)?;
         }
         Ok(())
     }

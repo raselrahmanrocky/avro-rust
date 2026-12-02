@@ -119,3 +119,75 @@ fn dead_keys_stay_with_the_keyboard() {
     };
     assert!(!is_dead_key_position(VK_OEM_1.0 as u32, controlled));
 }
+
+/// Starts a single-threaded apartment and a thread manager, the pair TSF
+/// requires before it answers any profile question.
+fn thread_manager() -> windows::Win32::UI::TextServices::ITfThreadMgr {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::UI::TextServices::{CLSID_TF_ThreadMgr, ITfThreadMgrEx};
+
+    // SAFETY: the apartment is entered once per test thread and released
+    // here; the calls below return their own errors.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let thread: windows::Win32::UI::TextServices::ITfThreadMgr =
+            CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)
+                .expect("the thread manager is registered on every Windows install");
+        let extended: ITfThreadMgrEx = thread
+            .cast()
+            .expect("the thread manager is an even newer one");
+        let mut client = 0u32;
+        extended
+            .ActivateEx(&mut client, 0)
+            .expect("the thread activates");
+        thread
+    }
+}
+
+/// Creates the text service the way the shell does, from the registered
+/// class id, and hands back the object with no interface the service promises
+/// so the test can ask for one itself.
+fn created_service() -> windows::core::IUnknown {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+
+    // SAFETY: the class id is the registered one and COM returns its own
+    // error when the registration is missing.
+    unsafe {
+        CoCreateInstance::<_, windows::core::IUnknown>(&CLSID, None, CLSCTX_INPROC_SERVER)
+            .expect("the text service is registered; run the installer first")
+    }
+}
+
+#[test]
+fn the_service_is_an_input_processor() {
+    use windows::Win32::UI::TextServices::ITfTextInputProcessor;
+
+    let _thread = thread_manager();
+    let service = created_service();
+    let processor: windows::core::Result<ITfTextInputProcessor> = service.cast();
+    assert!(processor.is_ok(), "the shell asks for this interface first");
+}
+
+#[test]
+fn the_service_refuses_to_activate_outside_a_host() {
+    use windows::Win32::UI::TextServices::{ITfTextInputProcessor, ITfThreadMgrEx};
+
+    let thread = thread_manager();
+    let service = created_service();
+    let processor: ITfTextInputProcessor = service.cast().expect("an input processor");
+    let extended: ITfThreadMgrEx = thread.cast().expect("an even newer thread manager");
+    let mut client = 0u32;
+    unsafe { extended.ActivateEx(&mut client, 0) }.expect("the thread activates");
+
+    // TSF only installs a key sink for a thread whose input the shell manages,
+    // so a standalone process is told the client id is not valid. The service
+    // passes that answer on instead of pretending it was activated.
+    // SAFETY: the manager outlives the call.
+    let activated = unsafe { processor.Activate(&thread, client) };
+    assert!(
+        activated.is_err(),
+        "a text service cannot join a thread that no host owns"
+    );
+}

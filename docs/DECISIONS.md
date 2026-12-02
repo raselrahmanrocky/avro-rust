@@ -1,16 +1,4 @@
- `windows`, `objc2`, `glib`, `tokio` or an I/O crate.
-
-**What would change it.** Nothing.
-
----
-
-## R-D8: Deviations from the plan's literal signatures
-
-**Decision.** Two small deviations, both recorded here rather than silently:
-
-1. `State::last_char` is `Option<char>` rather than the plan's `char`, so
-   "no character yet" is explicit instead of a `'\0'` sentinel.
-2. `LayoutId` and `TypingStyle` live in `avro-layout` and are re-exported by
+d `TypingStyle` live in `avro-layout` and are re-exported by
    `avro-core`, because §3.2 makes `avro-core` depend on `avro-layout` and the
    reverse edge would be a cycle.
 
@@ -1076,11 +1064,17 @@ decision:
   synchronous edit sessions on the apartment thread that advised the sinks.
 * Registration prefers `HKEY_LOCAL_MACHINE` and falls back to
   `HKEY_CURRENT_USER` when the process is not elevated. Both paths write the
-  class key, the `Category\Category` and `Category\Item` trees, and the
-  language-profile key; both then call `ITfCategoryMgr::RegisterCategory`,
+  class key with `ThreadingModel=Apartment` and the
+  `Category\Category` / `Category\Item` trees in the braced form the
+  framework itself writes, then call `ITfCategoryMgr::RegisterCategory`,
   `ITfInputProcessorProfileMgr::RegisterProfile` and
   `ITfInputProcessorProfiles::EnableLanguageProfile` so a running text
-  framework sees the profile without a sign-in.
+  framework sees the profile without a sign-in. The language-profile key is
+  left to `RegisterProfile`: a hand-written copy would be a second source of
+  truth for the same cache. Removal deletes the `TIP` and class trees first
+  and only then unregisters the profile and the class, because
+  `ITfInputProcessorProfiles::Unregister` rewrites the `TIP` tree it still
+  believes in.
 
 **Why.** TSF is a COM contract with strict threading and lifetime rules, and
 the failure that matters is a service that swallows a key it cannot handle or
@@ -1102,6 +1096,14 @@ categories it honours, but not `GUID_TFCAT_TIPCAP_SECUREMODE`, because it does
 nothing on a secure desktop. The manual checklist in
 `crates/avro-tsf/README.md` is still the gate for WP-07: the workspace tests
 reach the planners and the platform helpers, not a live text framework.
+  Activation belongs to the host: `ITfKeystrokeMgr::AdviseKeyEventSink`
+  answers `E_INVALIDARG` for a service the framework did not create, and
+  `ITfInputProcessorProfileMgr::ActivateProfile` refuses a console process
+  with `E_INVALIDARG` for any profile, including a third-party IME known to
+  work in the same session, so `cargo run -p avro-tsf --example activate`
+  reports what is registered instead of claiming to switch input. Choosing
+  the profile is the user's `Win+Space` or input indicator, and the manual
+  checklist, not the example, decides whether the shell works.
 
 **What would change it.** A host that delivers keys on a different thread would
 replace `Apartment` with a marshalled queue; a service that needs a candidate
@@ -1113,6 +1115,8 @@ elevation.
 **Evidence.** `crates/avro-tsf/src/windows/{mod,service,registration}.rs`, the
 platform tests in `crates/avro-tsf/src/windows/tests.rs`, and
 `crates/avro-tsf/README.md`.
+
+
 
 
 

@@ -35,7 +35,16 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
 ## Use
 
 * `Win+Space`, or the input indicator on the taskbar, switches to
-  *Avro Bengali*. The profile types Bengali while it is active.
+  *Avro Bengali*. The profile types Bengali while it is active. Only the
+  shell switches input methods; a console program cannot do it for you, so
+  the check below reports what is registered instead:
+
+  ```powershell
+  cargo run -p avro-tsf --example activate
+  ```
+
+  It prints the profile description, whether this user has it enabled and
+  the input method that is active now.
 * `Ctrl+Alt+B` turns Bengali input on and off inside the profile, for the
   ASCII a password field or a path needs.
 * `Escape` ends the word in progress without committing anything else.
@@ -84,3 +93,4 @@ browser:
 | `src/windows/service.rs` | `ITfTextInputProcessorEx`, the key sink and the edit session |
 | `src/windows/registration.rs` | COM class, categories and language profile, machine or per-user |
 | `scripts/install.ps1` | Build, copy, register, add to the keyboard list |
+

@@ -30,8 +30,8 @@ use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
-    REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_NOTELLSHELL, LoadKeyboardLayoutW};
 use windows::Win32::UI::TextServices::{
@@ -145,14 +145,6 @@ impl Hive {
     fn tip_path(&self) -> String {
         format!("{}\\TIP\\{CLSID_STRING}", self.ctf)
     }
-
-    /// The profile key the input indicator reads.
-    fn profile_path(&self) -> String {
-        format!(
-            "{}\\LanguageProfile\\0x{LANGID:08X}\\{PROFILE:?}",
-            self.tip_path()
-        )
-    }
 }
 
 /// Whether this process may write machine-wide registration.
@@ -249,24 +241,6 @@ fn write_string(hive: HKEY, key_path: &str, name: Option<&str>, value: &str) -> 
     }
     Ok(())
 }
-
-/// Writes one `REG_DWORD` value, creating the key on the way.
-fn write_dword(hive: HKEY, key_path: &str, name: Option<&str>, value: u32) -> Result<()> {
-    let key = create_key(hive, key_path)?;
-    let data = value.to_le_bytes();
-    let name = value_name(name);
-    // SAFETY: key is open for writing and the data is exactly one DWORD.
-    let status = unsafe { RegSetValueExW(key, value_pointer(&name), None, REG_DWORD, Some(&data)) };
-    // SAFETY: key came from RegCreateKeyExW and is closed exactly once.
-    unsafe {
-        let _ = RegCloseKey(key);
-    };
-    if status != ERROR_SUCCESS {
-        return Err(error_from_win32(status));
-    }
-    Ok(())
-}
-
 fn delete_tree(hive: HKEY, key_path: &str) -> Result<()> {
     let key_path = wide(key_path);
     // SAFETY: the path is NUL terminated and names a key below the hive.
@@ -337,7 +311,8 @@ fn category_manager() -> Result<ITfCategoryMgr> {
     }
 }
 
-/// Writes the class registration, the categories and the profile key.
+/// Writes the class and the category keys, the half of the registration the
+/// framework cannot write for us.
 fn write_keys(hive: Hive, dll: &str) -> Result<()> {
     let class = hive.class_path();
     write_string(hive.root, &class, None, CLASS_DESCRIPTION)?;
@@ -351,7 +326,7 @@ fn write_keys(hive: Hive, dll: &str) -> Result<()> {
     // the two.
     let tip = hive.tip_path();
     for category in CATEGORIES {
-        let name = format!("{category:?}");
+        let name = category_string(&category);
         let entry = format!("{tip}\\Category\\Category\\{name}\\{CLSID_STRING}");
         create_key(hive.root, &entry).map(|key| {
             // SAFETY: key came from RegCreateKeyExW and is closed exactly once.
@@ -368,28 +343,33 @@ fn write_keys(hive: Hive, dll: &str) -> Result<()> {
         })?;
     }
 
-    let profile = hive.profile_path();
-    write_string(hive.root, &profile, None, PROFILE_DESCRIPTION)?;
-    write_string(
-        hive.root,
-        &profile,
-        Some("Description"),
-        PROFILE_DESCRIPTION,
-    )?;
-    // The layout the profile replaces while it is active, in the
-    // `0xKKKKLLLL` form the input indicator writes.
-    write_string(hive.root, &profile, Some("SubstituteLayout"), "0x04090409")?;
-    write_dword(hive.root, &profile, Some("Enable"), 1)?;
-    write_dword(hive.root, &profile, Some("HiddenInSettingUI"), 0)?;
-    write_dword(hive.root, &profile, Some("SubItemInSettingUI"), 0)?;
     Ok(())
+}
+
+/// The key name of a category, in the canonical brace form the framework
+/// writes and reads.
+fn category_string(category: &GUID) -> String {
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        category.data1,
+        category.data2,
+        category.data3,
+        category.data4[0],
+        category.data4[1],
+        category.data4[2],
+        category.data4[3],
+        category.data4[4],
+        category.data4[5],
+        category.data4[6],
+        category.data4[7],
+    )
 }
 
 /// Writes everything and tells the running text framework about it.
 pub(super) fn register() -> Result<()> {
     let dll = module_path()?;
     let hive = registration_hive();
-    write_keys(hive, &dll)?;
+    let wrote_keys = write_keys(hive, &dll).is_ok();
 
     let Ok(_com) = Com::init() else {
         // The keys above are enough for the next session.
@@ -411,10 +391,11 @@ pub(super) fn register() -> Result<()> {
     // reference to it.
     let substitute = unsafe { LoadKeyboardLayoutW(US_LAYOUT, KLF_NOTELLSHELL) }.ok();
     if let (Ok(manager), Some(substitute)) = (profile_manager(), substitute) {
-        // SAFETY: the pointers name constants in this module and the slices
-        // stay alive for the call. `-1` selects the default icon of the DLL.
-        unsafe {
-            let _ = manager.RegisterProfile(
+        // The profile is what the input indicator lists. Registering it also
+        // writes the `LanguageProfile` keys, so the keys are only written by
+        // hand when the manager is unavailable.
+        let registered = unsafe {
+            manager.RegisterProfile(
                 &CLSID,
                 LANGID,
                 &PROFILE,
@@ -425,8 +406,15 @@ pub(super) fn register() -> Result<()> {
                 0,
                 true,
                 0,
-            );
+            )
+        };
+        if let Err(error) = registered {
+            if !wrote_keys {
+                return Err(error);
+            }
         }
+    } else if !wrote_keys {
+        return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
     }
 
     if let Ok(profiles) = profiles() {
@@ -440,6 +428,13 @@ pub(super) fn register() -> Result<()> {
 
 /// Removes the profile, the categories, the class and its keys.
 pub(super) fn unregister() -> Result<()> {
+    // Both hives are cleaned: an elevated install leaves machine keys behind
+    // for an unprivileged removal, and the per-user fallback may hold a class
+    // entry of its own.
+    for hive in [Hive::machine(), Hive::user()] {
+        let _ = delete_tree(hive.root, &hive.tip_path());
+        let _ = delete_tree(hive.root, &hive.class_path());
+    }
     if let Ok(_com) = Com::init() {
         if let Ok(manager) = profile_manager() {
             // SAFETY: the pointers name constants in this module.
@@ -463,12 +458,34 @@ pub(super) fn unregister() -> Result<()> {
             }
         }
     }
-    // Both hives are cleaned: an elevated install leaves machine keys behind
-    // for an unprivileged removal, and the per-user fallback may hold a class
-    // entry of its own.
-    for hive in [Hive::machine(), Hive::user()] {
-        let _ = delete_tree(hive.root, &hive.tip_path());
-        let _ = delete_tree(hive.root, &hive.class_path());
-    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_names_use_the_canonical_braced_form() {
+        assert_eq!(
+            category_string(&CATEGORIES[0]),
+            "{34745C63-B2F0-4784-8B67-5E12C8701A31}"
+        );
+        assert_eq!(
+            category_string(&CATEGORIES[1]),
+            "{364215D9-75BC-11D7-A6EF-00065B84435C}"
+        );
+    }
+
+    #[test]
+    fn the_class_key_sits_in_the_hive_that_was_written() {
+        assert_eq!(
+            Hive::machine().class_path(),
+            "SOFTWARE\\Classes\\CLSID\\{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}"
+        );
+        assert_eq!(
+            Hive::user().class_path(),
+            "Software\\Classes\\CLSID\\{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}"
+        );
+    }
 }
