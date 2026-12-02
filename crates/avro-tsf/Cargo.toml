@@ -1,12 +1,13 @@
 [package]
 name = "avro-tsf"
-description = "Windows TSF text service shell (Phase 2 stub)"
+description = "Windows TSF text service shell: key and range planning"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+avro-core.workspace = true
 avro-ffi.workspace = true
 
 [lints]

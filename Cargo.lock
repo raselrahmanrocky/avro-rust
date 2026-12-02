@@ -81,6 +81,7 @@ dependencies = [
 name = "avro-tsf"
 version = "0.0.0"
 dependencies = [
+ "avro-core",
  "avro-ffi",
 ]
 

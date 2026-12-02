@@ -1,11 +1,15 @@
 //! Windows TSF text service shell (plan §6) — Phase 2.
 //!
-//! Nothing is implemented yet. The crate exists from Phase 0 so that the
-//! workspace, the dependency rules and the five-target build matrix are
-//! exercised before the first shell lands. The TSF interfaces
-//! (`ITfTextInputProcessorEx`, `ITfKeyEventSink`, `ITfCompositionSink`, …) and
-//! the four DLL exports arrive with work packages 2.x, and this is where the
-//! project's `unsafe` blocks will live — each with a `// SAFETY:` note.
+//! Two pure layers exist: [`key`] normalises a Win32 key observation into an
+//! [`avro_core::KeyEvent`], and [`plan`] turns an [`avro_core::Edit`] into the
+//! range operations TSF must perform. Both are free of COM and `unsafe`, so
+//! they are tested on every target. The interfaces (`ITfTextInputProcessorEx`,
+//! `ITfKeyEventSink`, `ITfCompositionSink`, …), the DLL exports and the
+//! `unsafe` blocks arrive with the next step of WP-07, each with a
+//! `// SAFETY:` note.
+
+pub mod key;
+pub mod plan;
 
 /// The C ABI version this shell speaks; it refuses to activate on a mismatch.
 pub use avro_ffi::ABI_VERSION;

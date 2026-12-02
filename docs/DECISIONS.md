@@ -36,6 +36,7 @@ cannot see.
 | R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
 | R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
 | R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
+| R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
 
 ---
 
@@ -1151,4 +1152,53 @@ the round-trip test in the same file; `docs/DECISIONS.md` R-D11 and R-D18.
 `quick-xml` optional and move the fixtures (R-D18); or a user-editable layout
 format, which would want a smaller required set and probably a separate
 `id`-only document for aliases.
+
+## R-D30: The TSF shell plans keys and ranges before it touches COM
+
+**Decision.** The two translations a TSF service must get right are pure
+functions in `avro-tsf`, on every target:
+
+* `key::event` takes the Win32 virtual key, the character `ToUnicodeEx`
+  produced, a `KeyboardState` and the phase, and returns a `KeyEvent`. A
+  control character is dropped (`ch = None`) so Enter and Backspace reach the
+  engine through their virtual key; a dead key arrives as `None`, because the
+  accent belongs to the host keyboard.
+* `plan::plan` takes an `Edit` and the number of UTF-16 units in the open
+  composition, and returns the erase count, the insert, one of
+  `CompositionAction::{None, Start, Update, End}`, and whether the key still
+  goes to the host. The erase count is copied, never recomputed.
+  Erasing past the composition is `PlanError::EraseOutsideComposition`, not a
+  silent clamp. A composition starts only when there is text to show; an edit
+  that neither composes nor commits ends an open composition while the key
+  passes to the host.
+
+**Why.** WP-07's COM layer cannot run without a desktop and a manual checklist,
+but the decisions above are the ones that delete a user's text when they are
+wrong. Keeping them in functions that the workspace tests reach on every target
+means those rules are checked before the first `unsafe` block exists. TSF
+ranges are measured in UTF-16 units, exactly like `Edit::erase`, so a shell that
+recomputed the count would be introducing a second unit system. Erroring beats
+clamping: an erase beyond the composition means the range would leave the
+composition and take committed text with it.
+
+**What it binds.** The key event the COM callback builds is the one
+`key::event` returns; the callback does not add a character or a modifier of
+its own. The COM layer applies exactly the range operations `plan::plan`
+returns and does not infer a composition state from the flags again. The tests
+cover a surrogate pair (an emoji is two units), a commit that still passes the
+key, a swallowed key with no text, and a no-op that ends a composition while
+letting the host handle the key. The modules use no `windows` crate yet, so
+they compile on all five targets and the existing gate exercises them.
+
+**What would change it.** A TSF host that refuses an empty composition would
+turn the `Start`-only-with-text rule into "never start without text, and tell
+the caller"; an engine that legitimately erases committed text would replace
+the error with an explicit `committed` count in `plan::plan`, not a clamp. The
+manual checklist (typing in Notepad, Word and a browser, focus loss, 32- and
+64-bit hosts) is still required before the shell can claim WP-07.
+
+**Evidence.** `crates/avro-tsf/src/key.rs` and `crates/avro-tsf/src/plan.rs`
+with their tests; `docs/DECISIONS.md` R-D24 (the C ABI) for the engine-side
+contract.
+
 

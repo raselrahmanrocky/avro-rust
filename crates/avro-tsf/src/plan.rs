@@ -1,0 +1,212 @@
+//! The pure half of applying an [`Edit`] to a TSF range (plan WP-07 step 5).
+//!
+//! TSF changes text through ranges, not through character events. To apply an
+//! edit the shell collapses a range over the units being replaced, calls
+//! `SetText` with the new text, and starts, updates or ends the composition
+//! according to what the engine asked for. [`plan`] decides all of that from
+//! the edit and the composition length; the shell keeps the COM pointers.
+//!
+//! The one rule that must not be re-derived here is the erase count:
+//! [`Edit::erase`] is already in **UTF-16 code units**, which is exactly TSF's
+//! unit, so the plan copies it and never recomputes it from the insert.
+//!
+//! A plan that would erase outside the composition is an error rather than a
+//! silent clamp. The contract says the engine's erases are within the
+//! composition; letting the range reach past it would delete text the user
+//! already committed, which is worse than a visible failure.
+
+use std::fmt;
+
+use avro_core::Edit;
+
+/// What the shell should do with the composition around this edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositionAction {
+    /// Leave the composition as it is (there is none, or nothing changes).
+    None,
+    /// Start a composition over the inserted text.
+    Start,
+    /// The edit updates the composition already open.
+    Update,
+    /// The composition ends after the edit; the text stays on screen.
+    End,
+}
+
+/// Everything a TSF shell needs for one [`Edit`], with no COM types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangePlan {
+    /// UTF-16 units to replace before the caret, copied from the edit.
+    pub erase: u32,
+    /// The text to set after the erase, in logical order.
+    pub insert: String,
+    /// What to do with the composition.
+    pub composition: CompositionAction,
+    /// Whether the host must also process the key (`!edit.swallow`).
+    pub pass_to_host: bool,
+}
+
+/// Why an edit cannot be expressed as a range plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanError {
+    /// The edit erases more units than the composition holds.
+    EraseOutsideComposition {
+        /// Units the edit asked to erase.
+        erase: u32,
+        /// Units the composition actually holds.
+        composition: u32,
+    },
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EraseOutsideComposition { erase, composition } => write!(
+                f,
+                "edit erases {erase} UTF-16 units but the composition holds {composition}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// Turns one edit and the current composition length into a range plan.
+///
+/// `composition` is the number of UTF-16 units the open composition holds, or
+/// `0` when there is none. The returned [`RangePlan::erase`] is never larger
+/// than it.
+///
+/// The composition action follows the edit's two flags:
+///
+/// * `commit` ends the composition, whether or not this edit also inserts text
+///   (space and punctuation commit the word they append).
+/// * `composing` keeps one open. It starts one only when there is text to show;
+///   a swallowed key with no text and no composition is eaten without opening
+///   an empty composition.
+/// * neither flag means the engine is done with the composition, so an open one
+///   ends while the key itself goes on to the host ([`RangePlan::pass_to_host`]).
+pub fn plan(edit: &Edit, composition: u32) -> Result<RangePlan, PlanError> {
+    if edit.erase > composition {
+        return Err(PlanError::EraseOutsideComposition {
+            erase: edit.erase,
+            composition,
+        });
+    }
+
+    let composition = if edit.commit {
+        CompositionAction::End
+    } else if !edit.composing {
+        if composition > 0 {
+            CompositionAction::End
+        } else {
+            CompositionAction::None
+        }
+    } else if composition > 0 {
+        CompositionAction::Update
+    } else if edit.insert.is_empty() {
+        // `Edit::swallow()`: the key is consumed, but there is nothing to put
+        // in a composition, so do not start an empty one.
+        CompositionAction::None
+    } else {
+        CompositionAction::Start
+    };
+
+    Ok(RangePlan {
+        erase: edit.erase,
+        insert: edit.insert.clone(),
+        composition,
+        pass_to_host: !edit.swallow,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_text_starts_a_composition() {
+        let edit = Edit::append("ক");
+        let plan = plan(&edit, 0).expect("the plan is valid");
+        assert_eq!(plan.erase, 0);
+        assert_eq!(plan.insert, "ক");
+        assert_eq!(plan.composition, CompositionAction::Start);
+        assert!(!plan.pass_to_host);
+    }
+
+    #[test]
+    fn more_text_updates_the_composition() {
+        let edit = Edit::append("ো");
+        let plan = plan(&edit, 1).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::Update);
+    }
+
+    #[test]
+    fn a_commit_ends_the_composition() {
+        let edit = Edit::append(" ").committing();
+        let plan = plan(&edit, 2).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::End);
+        assert!(!plan.pass_to_host);
+    }
+
+    #[test]
+    fn a_noop_ends_an_open_composition_but_lets_the_key_through() {
+        let plan = plan(&Edit::noop(), 3).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::End);
+        assert!(plan.pass_to_host);
+    }
+
+    #[test]
+    fn a_noop_without_a_composition_does_nothing() {
+        let plan = plan(&Edit::noop(), 0).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::None);
+        assert!(plan.pass_to_host);
+    }
+
+    #[test]
+    fn a_swallowed_key_without_text_does_not_open_a_composition() {
+        let plan = plan(&Edit::swallow(), 0).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::None);
+        assert!(!plan.pass_to_host);
+    }
+
+    #[test]
+    fn erase_is_utf16_units_not_characters() {
+        // `😀` is two UTF-16 units. A plan that counted characters would say 1.
+        let edit = Edit::replace(2, "ক");
+        let result = plan(&edit, 2).expect("the plan is valid");
+        assert_eq!(result.erase, 2);
+
+        let beyond = plan(&edit, 1).expect_err("the emoji needs two units");
+        assert_eq!(
+            beyond,
+            PlanError::EraseOutsideComposition {
+                erase: 2,
+                composition: 1
+            },
+        );
+    }
+
+    #[test]
+    fn a_passing_commit_ends_the_composition_and_still_passes_the_key() {
+        let edit = Edit::append("").committing().passing();
+        let plan = plan(&edit, 1).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::End);
+        assert!(plan.pass_to_host);
+    }
+
+    #[test]
+    fn a_swallow_inside_a_composition_only_updates_it() {
+        let plan = plan(&Edit::swallow(), 2).expect("the plan is valid");
+        assert_eq!(plan.composition, CompositionAction::Update);
+        assert!(!plan.pass_to_host);
+    }
+
+    #[test]
+    fn the_error_explains_the_two_counts() {
+        let error = plan(&Edit::replace(3, ""), 1).expect_err("the plan is invalid");
+        assert_eq!(
+            error.to_string(),
+            "edit erases 3 UTF-16 units but the composition holds 1"
+        );
+    }
+}

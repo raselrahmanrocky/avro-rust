@@ -23,7 +23,8 @@ published.
 | `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O; `Session` is the facade a shell holds |
 | `crates/avro-ffi` | The C ABI surface (plan Appendix A): `c/avro.h`, the `cdylib`/`staticlib`, and a C smoke test |
 | `crates/avro-cli` | Corpus validator/runner and oracle-capture importer |
-| `crates/avro-tsf`, `avro-ui` | Phase 2/3 stubs |
+| `crates/avro-tsf` | Win32 key and TSF range planning; the COM service is still to come |
+| `avro-ui` | Phase 3 stub |
 | `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Phase 4 stubs |
 | `tests/corpus/` | Golden key-script corpus for the fixed-layout engines (see `tests/corpus/SCHEMA.md`) |
 | `tests/corpus-phonetic/` | Key scripts for the phonetic engine: runnable, hand-derived, not parity evidence |
