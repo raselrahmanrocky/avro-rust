@@ -30,8 +30,8 @@ impl EngineHandle {
     ///
     /// # Errors
     ///
-    /// [`avro_status::LAYOUT`] for an invalid XML document, or one this build
-    /// cannot open (the phonetic layout has no engine yet).
+    /// [`avro_status::LAYOUT`] for an invalid XML document, or one `Session`
+    /// cannot open in the style asked for.
     pub fn new(layout_xml: &str, style: avro_style, app_id: &str) -> Result<Self, avro_status> {
         let parsed = avro_core::layout::avrolayout::parse(layout_xml)
             .map_err(|_| avro_status::LAYOUT)?

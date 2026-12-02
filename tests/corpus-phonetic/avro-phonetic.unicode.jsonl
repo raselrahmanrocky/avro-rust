@@ -1,0 +1,12 @@
+# source=hand — expectations read from clsE2BCharBased/ParseAndSendNow and the
+# grammar in crates/avro-phonetic, not from the Delphi oracle: the oracle drives
+# the fixed layouts only, so there are no phonetic captures to compare against
+# (tests/corpus/SCHEMA.md, docs/PARITY.md).
+{"id":"c000001","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["k","o","t","h","a"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":""},{"erase":0,"text":"ত"},{"erase":1,"text":"থ"},{"erase":0,"text":"া"}],"final":"কথা"},"source":"hand"}
+{"id":"c000002","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["r","r","k"],"expected":{"edits":[{"erase":0,"text":"র"},{"erase":0,"text":"র"},{"erase":1,"text":"্ক"}],"final":"র্ক"},"source":"hand"}
+{"id":"c000003","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["r","r","k","backspace"],"expected":{"edits":[{"erase":0,"text":"র"},{"erase":0,"text":"র"},{"erase":1,"text":"্ক"},{"erase":3,"text":"ক"}],"final":"ক"},"source":"hand"}
+{"id":"c000004","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["k","i"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ি"}],"final":"কি"},"source":"hand"}
+{"id":"c000005","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["s","h"],"expected":{"edits":[{"erase":0,"text":"স"},{"erase":1,"text":"শ"}],"final":"শ"},"source":"hand"}
+{"id":"c000006","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["shift+t"],"expected":{"edits":[{"erase":0,"text":"ট"}],"final":"ট"},"source":"hand"}
+{"id":"c000007","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["1"],"expected":{"edits":[{"erase":0,"text":"১"}],"final":"১"},"source":"hand"}
+{"id":"c000008","layout":"avrophonetic*","style":"modern","mode":"unicode","keys":["period"],"expected":{"edits":[{"erase":0,"text":"।"}],"final":"।"},"source":"hand"}

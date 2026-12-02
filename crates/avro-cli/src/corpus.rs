@@ -8,7 +8,7 @@ use avro_core::layout::keymap::{self, Suffix};
 use avro_core::layout::{Layout, avrolayout};
 use avro_core::{
     AnsiMapping, Edit, Engine, KeyEvent, LayoutId, ModernEngine, Modifiers, OldEngine, OutputMode,
-    Phase, TypingStyle, dispatch,
+    Phase, PhoneticEngine, TypingStyle, dispatch,
 };
 use serde::Deserialize;
 
@@ -301,13 +301,13 @@ fn run_case(case: &Case, fixtures: &Path, mapping: Option<&AnsiMapping>) -> Opti
     // The corpus style is the setting the Delphi dispatcher reads, so route
     // through the same rule rather than picking an engine by hand.
     let layout_id = LayoutId::new(case.layout.as_str());
-    match dispatch::route(&layout_id, style == TypingStyle::Old) {
-        dispatch::EngineRoute::Phonetic => {
-            return Some(format!(
-                "layout `{}` routes to the phonetic engine, which is not ported",
-                case.layout,
-            ));
-        }
+    let mut engine: Box<dyn Engine> = match dispatch::route(&layout_id, style == TypingStyle::Old) {
+        // The grammar has no table to load: a phonetic case names no fixture and
+        // declares no style (`docs/PARITY.md`, R-D16).
+        dispatch::EngineRoute::Phonetic => Box::new(PhoneticEngine::new(Layout::new(
+            layout_id.clone(),
+            case.layout.as_str(),
+        ))),
         dispatch::EngineRoute::Fixed { style: routed } if routed != style => {
             return Some(format!(
                 "style `{}` does not match the routed style `{}`",
@@ -315,24 +315,23 @@ fn run_case(case: &Case, fixtures: &Path, mapping: Option<&AnsiMapping>) -> Opti
                 routed.as_str(),
             ));
         }
-        dispatch::EngineRoute::Fixed { .. } => {}
-    }
-
-    let layout = match load_fixture(fixtures, &case.layout) {
-        Ok(layout) => layout,
-        Err(error) => return Some(error),
-    };
-    if !layout.styles.contains(&style) {
-        return Some(format!(
-            "layout `{}` does not declare the `{}` style",
-            case.layout,
-            style.as_str(),
-        ));
-    }
-
-    let mut engine: Box<dyn Engine> = match style {
-        TypingStyle::Modern => Box::new(ModernEngine::new(layout)),
-        TypingStyle::Old => Box::new(OldEngine::new(layout)),
+        dispatch::EngineRoute::Fixed { .. } => {
+            let layout = match load_fixture(fixtures, &case.layout) {
+                Ok(layout) => layout,
+                Err(error) => return Some(error),
+            };
+            if !layout.styles.contains(&style) {
+                return Some(format!(
+                    "layout `{}` does not declare the `{}` style",
+                    case.layout,
+                    style.as_str(),
+                ));
+            }
+            match style {
+                TypingStyle::Modern => Box::new(ModernEngine::new(layout)),
+                TypingStyle::Old => Box::new(OldEngine::new(layout)),
+            }
+        }
     };
     engine.set_mode(mode);
     if let Some(mapping) = mapping {
@@ -594,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phonetic_layout_is_refused_instead_of_run_on_a_fixed_engine() {
+    fn a_phonetic_layout_runs_on_the_grammar_with_no_fixture() {
         let case = case(
             "t-phonetic",
             "avrophonetic*",
@@ -603,8 +602,9 @@ mod tests {
             vec![edit(0, "ক")],
             "ক",
         );
-        let error = run_case(&case, &fixtures(), None).expect("the phonetic route must be refused");
-        assert!(error.contains("phonetic engine"), "{error}");
+        // `fixtures` is a directory with no phonetic layout in it, and the case
+        // names no style: the router is the only thing that selects the engine.
+        assert_eq!(run_case(&case, &fixtures(), None), None);
     }
 
     #[test]

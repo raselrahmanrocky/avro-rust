@@ -1,9 +1,0 @@
-# source=hand — expectations derived from RUST_MIGRATION_PLAN.md §5.2, not
-# from the Delphi oracle. Regenerate with the harness before treating any of
-# this as parity evidence (tests/corpus/SCHEMA.md).
-{"id":"c000001","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["k","sh"],"expected":{"edits":[{"erase":0,"text":"ক্ষ"}],"final":"ক্ষ"},"source":"hand"}
-{"id":"c000002","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["r","k"],"expected":{"edits":[{"erase":0,"text":"র্ক"}],"final":"র্ক"},"source":"hand"}
-{"id":"c000003","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["k","i"],"expected":{"edits":[{"erase":0,"text":"ক"},{"erase":0,"text":"ি"}],"final":"কি"},"source":"hand"}
-{"id":"c000004","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["k","o"],"expected":{"edits":[{"erase":0,"text":"কো"}],"final":"কো"},"source":"hand"}
-{"id":"c000005","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["^"],"expected":{"edits":[{"erase":0,"text":"\u200c"}],"final":"\u200c"},"source":"hand"}
-{"id":"c000006","layout":"avro-phonetic","style":"modern","mode":"unicode","keys":["c","~"],"expected":{"edits":[{"erase":0,"text":"ঁ"}],"final":"ঁ"},"source":"hand"}

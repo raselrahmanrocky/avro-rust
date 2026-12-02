@@ -1,16 +1,26 @@
-# Phonetic corpus — outside the runnable gate
+# Phonetic corpus
 
-These are the Phase 0 hand-written cases for the phonetic engine
-(`avrophonetic*`). They are kept here, unchanged, because their expectations are
-still the plan's description of the phonetic grammar.
+Key scripts for `avrophonetic*`, the layout id that routes to `PhoneticEngine`
+(`crates/avro-core/src/phonetic_engine.rs`, `docs/DECISIONS.md` R-D25).
 
-They are **not** in `tests/corpus`: `corpus run` now drives the real fixed-layout
-engines (`ModernEngine` / `OldEngine`) and there is no phonetic engine to run
-them against yet (`crates/avro-phonetic` is still a stub). Running this directory
-is expected to fail with "no `.avrolayout` fixture", which is the honest answer:
-a fixed layout is not a substitute for the phonetic grammar.
+These run in the gate — `corpus run tests/corpus-phonetic` — but not through
+`--compare delphi`, because there are no Delphi captures to compare with. The
+oracle harness loads a `.avrolayout` and drives `TGenericLayoutModern` /
+`TGenericLayoutOld`; the phonetic engine is `TE2BCharBased`, reached through the
+main form and its preview window, and `AvroOracle.dpr` has no mode for it.
 
-`corpus validate tests/corpus-phonetic` still accepts the files structurally.
-When the phonetic engine lands, its cases come back into the gate with the same
-`source` rules as every other case — `hand` until the Delphi harness produces
-`delphi` evidence.
+Every case therefore carries `"source": "hand"`, and under R-D5 a hand case
+cannot close a row in `docs/PARITY.md`. What they buy is a pin: the grammar
+table comes from `rupantor`, so a dependency bump, a stray state fixup in the
+engine, or a change to the diff rule fails here instead of reaching a user.
+
+Expectations were read from `clsE2BCharBased.pas` (`ProcessSpace`,
+`ProcessEnter`, `DoBackspace`, `ParseAndSendNow`) and from the grammar; where
+the two disagree, the case records what this build does and the mismatch is a
+parity question, not a test bug.
+
+A phonetic case names no `.avrolayout` fixture and needs none: the grammar
+reads keys, not a key map, so its `style` field is recorded and ignored.
+
+When `AvroOracle.exe` grows a phonetic mode, its captures can be imported into
+`tests/corpus` as `"source": "delphi"` cases and these can retire.

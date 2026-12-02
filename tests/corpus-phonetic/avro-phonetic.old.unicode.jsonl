@@ -1,4 +1,0 @@
-# source=hand — old-style buffering and the backspace toggle, derived from the
-# plan §5.2 list. Not oracle output (tests/corpus/SCHEMA.md).
-{"id":"c000007","layout":"avro-phonetic","style":"old","mode":"unicode","keys":["k","i"],"expected":{"edits":[{"erase":0,"text":"ি"},{"erase":1,"text":"কি"}],"final":"কি"},"source":"hand"}
-{"id":"c000008","layout":"avro-phonetic","style":"old","mode":"unicode","keys":["k","o","backspace"],"expected":{"edits":[{"erase":0,"text":"কো"},{"erase":2,"text":"ক"}],"final":"ক"},"source":"hand"}

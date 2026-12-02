@@ -3,8 +3,9 @@
 //! `session.rs`'s own tests use a two-key layout built by hand. These read the
 //! real `.avrolayout` fixtures, so the facade is exercised on the data a shell
 //! will hand it: every shipped layout opens a session in both styles, the
-//! phonetic route still refuses one, and a layout switch mid-word drops the
-//! word the way `ResetBuffer` does.
+//! phonetic route opens its own engine, a style a layout does not declare is
+//! refused, and a layout switch mid-word drops the word the way `ResetBuffer`
+//! does.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,13 +83,22 @@ fn every_shipped_fixed_layout_opens_in_both_styles() {
 }
 
 #[test]
-fn the_phonetic_layout_has_no_session_yet() {
-    // `avrophonetic*` routes to an engine that is not ported; the facade says
-    // so instead of opening a session that types nothing.
+fn the_phonetic_layout_opens_its_own_session() {
+    // `avrophonetic*` routes to the grammar, which reads keys and not a layout
+    // table, so the fixture underneath it does not matter -- and the session
+    // must not need a phonetic `.avrolayout` that does not exist.
     let mut layout = layout("national-jatiya");
     layout.id = LayoutId::from(PHONETIC);
-    let error = Session::new(layout).expect_err("not ported");
-    assert!(error.to_string().contains(PHONETIC), "{error}");
+    let mut session = Session::new(layout).expect("the phonetic route has an engine");
+    session.set_keyboard_mode(KeyboardMode::Bangla);
+    // The same three presses as the modern case c000001: `k` types `ক`, `o`
+    // is the kar half of `ো` and holds, and `t` appends `ত`.
+    assert_eq!(session.key(down(0x4B)).insert, "ক");
+    assert_eq!(session.key(down(0x4F)), Edit::swallow());
+    // 0x54 and not `VK_T`: the facet is `t`, and `VK_T` in this file is the
+    // virtual key the Jatiya fixture puts `্` on, which the grammar reads as
+    // the letter `k`.
+    assert_eq!(session.key(down(0x54)).insert, "ত");
 }
 
 #[test]
@@ -137,9 +147,11 @@ fn a_layout_switch_mid_word_starts_a_new_word() {
 #[test]
 fn a_refused_switch_leaves_the_session_where_it_was() {
     let mut session = bangla(layout("national-jatiya"), TypingStyle::Old);
-    let mut phonetic = layout("probhat");
-    phonetic.id = LayoutId::from(PHONETIC);
-    assert!(session.set_layout(phonetic).is_err());
+    // A layout that declares no old style is refused rather than run on the
+    // modern engine; the session keeps the layout and the word it had.
+    let mut modern_only = layout("probhat");
+    modern_only.styles = vec![TypingStyle::Modern];
+    assert!(session.set_layout(modern_only).is_err());
     assert_eq!(session.layout().as_str(), JATIYA);
     assert_eq!(session.style(), TypingStyle::Old);
     assert!(!session.key(down(VK_J)).insert.is_empty());

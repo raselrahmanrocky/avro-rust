@@ -92,15 +92,20 @@ fn a_layout_from_a_document_opens_in_the_style_it_was_asked_for() {
 }
 
 #[test]
-fn the_phonetic_layout_has_no_engine() {
-    // Rename a fixed layout to the phonetic id: the route claims it, and no
-    // engine answers.
+fn the_phonetic_layout_opens_a_handle_of_its_own() {
+    // Rename a fixed layout to the phonetic id: the route claims it, and the
+    // grammar reads keys rather than the document, so the handle types a word
+    // the document knows nothing about.
     let phonetic = JATIYA.replace("National (Jatiya)", avro_core::dispatch::PHONETIC_LAYOUT_ID);
-    assert!(phonetic.contains(avro_core::dispatch::PHONETIC_LAYOUT_ID));
-    assert_eq!(
-        EngineHandle::new(&phonetic, avro_style::MODERN, "").map(|_| ()),
-        Err(avro_status::LAYOUT)
-    );
+    let mut engine = EngineHandle::new(&phonetic, avro_style::MODERN, "").expect("an engine");
+    assert_eq!(engine.layout_id(), avro_core::dispatch::PHONETIC_LAYOUT_ID);
+    engine.set_keyboard_mode(avro_keyboard_mode::BANGLA);
+    assert_eq!(insert_of(&engine.key(key(0x4B)).expect("ka")), "\u{0995}");
+    // `o` is the kar half of `ো`, so it holds the word and inserts nothing.
+    let held = engine.key(key(0x4F)).expect("a held kar");
+    assert_eq!(held.erase, 0);
+    assert_eq!(held.insert_len, 0);
+    assert_eq!(insert_of(&engine.key(key(0x54)).expect("ta")), "\u{09A4}");
 }
 
 #[test]

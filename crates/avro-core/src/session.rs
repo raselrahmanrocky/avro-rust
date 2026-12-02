@@ -1,8 +1,8 @@
 //! The session a shell drives: one active engine, selected the way `clsLayout`
 //! selects it.
 //!
-//! The two fixed-layout engines are separate types ([`ModernEngine`],
-//! [`OldEngine`]) and a shell cannot hold `Box<dyn Engine>` and still reach
+//! The engines are separate types ([`ModernEngine`], [`OldEngine`],
+//! [`PhoneticEngine`]) and a shell cannot hold `Box<dyn Engine>` and still reach
 //! `set_settings`: the trait has no such method on purpose, because a settings
 //! change is not a key event. [`Session`] closes that gap without widening the
 //! trait — it owns whichever engine `dispatch::route` picks, remembers the
@@ -18,7 +18,7 @@ use avro_layout::{Layout, LayoutError, LayoutId, TypingStyle};
 
 use crate::dispatch::{self, EngineRoute, KeyboardMode};
 use crate::typing::{AnsiMapping, TypingSettings};
-use crate::{Edit, Engine, KeyEvent, ModernEngine, OldEngine, OutputMode, Phase};
+use crate::{Edit, Engine, KeyEvent, ModernEngine, OldEngine, OutputMode, Phase, PhoneticEngine};
 
 /// One shell's typing session: the active engine and the state a shell sets
 /// live here.
@@ -62,30 +62,34 @@ impl SessionState {
         dispatch::route(&self.layout.id, self.style == TypingStyle::Old)
     }
 
-    /// Whether this state names the same engine as `other`.
+    /// Whether this state runs the same engine as `other`, holding the same
+    /// layout.
     ///
-    /// The mapping is not part of it: a mapping switch replaces the table in
-    /// the running engine ([`Engine::set_ansi_mapping`]) and clears the word,
-    /// which is cheaper than rebuilding it.
+    /// A different layout is a rebuild even when the route agrees, because an
+    /// engine holds the layout it was built on. The phonetic engine is one
+    /// engine whatever the style says; the fixed ones have two.
     fn selects_the_same_engine_as(&self, other: &Self) -> bool {
-        self.layout.id == other.layout.id && self.style == other.style
+        self.layout.id == other.layout.id
+            && (self.route() == EngineRoute::Phonetic || self.route() == other.route())
     }
 }
 
-/// The engine `route` selected. The phonetic variant lands with that engine
-/// (`docs/PARITY.md`); a session cannot be built on a phonetic layout until
-/// then, rather than answering keys with nothing.
+/// The engine `route` selected.
 #[derive(Debug, Clone)]
 enum ActiveEngine {
     Modern(ModernEngine),
     Old(OldEngine),
+    Phonetic(PhoneticEngine),
 }
 
 impl ActiveEngine {
     fn build(state: &SessionState) -> Self {
-        match state.style {
-            TypingStyle::Modern => Self::Modern(ModernEngine::new(state.layout.clone())),
-            TypingStyle::Old => Self::Old(OldEngine::new(state.layout.clone())),
+        match state.route() {
+            EngineRoute::Phonetic => Self::Phonetic(PhoneticEngine::new(state.layout.clone())),
+            EngineRoute::Fixed { style } => match style {
+                TypingStyle::Modern => Self::Modern(ModernEngine::new(state.layout.clone())),
+                TypingStyle::Old => Self::Old(OldEngine::new(state.layout.clone())),
+            },
         }
     }
 
@@ -102,6 +106,11 @@ impl ActiveEngine {
                 engine.set_mode(state.mode);
                 engine.set_ansi_mapping(state.mapping.clone());
             }
+            Self::Phonetic(engine) => {
+                engine.set_settings(state.settings);
+                engine.set_mode(state.mode);
+                engine.set_ansi_mapping(state.mapping.clone());
+            }
         }
     }
 
@@ -109,6 +118,7 @@ impl ActiveEngine {
         match self {
             Self::Modern(engine) => engine.key(event),
             Self::Old(engine) => engine.key(event),
+            Self::Phonetic(engine) => engine.key(event),
         }
     }
 
@@ -116,13 +126,7 @@ impl ActiveEngine {
         match self {
             Self::Modern(engine) => engine.reset(),
             Self::Old(engine) => engine.reset(),
-        }
-    }
-
-    fn set_layout(&mut self, layout: LayoutId) -> Result<(), LayoutError> {
-        match self {
-            Self::Modern(engine) => engine.set_layout(layout),
-            Self::Old(engine) => engine.set_layout(layout),
+            Self::Phonetic(engine) => engine.reset(),
         }
     }
 }
@@ -133,9 +137,9 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`LayoutError::UnknownLayout`] when `layout` is the phonetic layout:
-    /// that engine is not ported yet, and a session without an engine would
-    /// silently type nothing.
+    /// [`LayoutError::UnknownLayout`] when `layout` is a fixed layout that does
+    /// not declare the modern style. The phonetic layout always opens: its
+    /// engine has no styles to declare.
     pub fn new(layout: Layout) -> Result<Self, LayoutError> {
         Self::in_style(layout, TypingStyle::Modern)
     }
@@ -144,19 +148,15 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// The same as [`new`](Self::new), and [`LayoutError::UnknownLayout`] when
-    /// `layout` does not declare `style`.
+    /// The same as [`new`](Self::new): [`LayoutError::UnknownLayout`] when a
+    /// fixed layout does not declare `style`. A phonetic layout ignores the
+    /// style -- one grammar, one mode -- and opens either way.
     pub fn in_style(layout: Layout, style: TypingStyle) -> Result<Self, LayoutError> {
         Self::build(SessionState::of(layout, style))
     }
 
     fn build(state: SessionState) -> Result<Self, LayoutError> {
-        if state.route() == EngineRoute::Phonetic {
-            return Err(LayoutError::UnknownLayout(
-                state.layout.id.as_str().to_owned(),
-            ));
-        }
-        if !state.layout.styles.contains(&state.style) {
+        if !declares_style(&state) {
             return Err(LayoutError::UnknownLayout(format!(
                 "{} (no `{}` style)",
                 state.layout.id,
@@ -228,9 +228,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`LayoutError::UnknownLayout`] when the layout routes to the phonetic
-    /// engine, or when it does not declare the session's style. A refused
-    /// switch leaves the session exactly as it was.
+    /// [`LayoutError::UnknownLayout`] when a fixed layout does not declare the
+    /// session's style. A refused switch leaves the session exactly as it was.
     pub fn set_layout(&mut self, layout: Layout) -> Result<(), LayoutError> {
         let mut next = self.state.clone();
         next.layout = layout;
@@ -242,8 +241,9 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`LayoutError::UnknownLayout`] when the layout does not declare
-    /// `style`.
+    /// [`LayoutError::UnknownLayout`] when a fixed layout does not declare
+    /// `style`. A phonetic layout accepts any style and types the same either
+    /// way.
     pub fn set_style(&mut self, style: TypingStyle) -> Result<(), LayoutError> {
         let mut next = self.state.clone();
         next.style = style;
@@ -295,25 +295,27 @@ impl Session {
 
     /// Replaces the state, rebuilding the engine only when the route changed.
     fn switch(&mut self, next: SessionState) -> Result<(), LayoutError> {
-        if next.route() == EngineRoute::Phonetic || !next.layout.styles.contains(&next.style) {
+        if !declares_style(&next) {
             // Ask `build` for the refusal, so the caller sees the same error a
             // fresh session would get; nothing on `self` has changed yet.
             return Self::build(next).map(|_| ());
         }
-        let rebuild = !next.selects_the_same_engine_as(&self.state);
-        if rebuild {
+        if !next.selects_the_same_engine_as(&self.state) {
             let mut engine = ActiveEngine::build(&next);
             engine.configure(&next);
             self.engine = engine;
-        } else {
-            if self.state.layout.id != next.layout.id {
-                self.engine.set_layout(next.layout.id.clone())?;
-                self.engine.reset();
-            }
         }
         self.state = next;
         Ok(())
     }
+}
+
+/// Whether the state's layout can type in its style.
+///
+/// The phonetic route has one engine and no styles, so its layouts declare
+/// none and the check does not apply.
+fn declares_style(state: &SessionState) -> bool {
+    state.route() == EngineRoute::Phonetic || state.layout.styles.contains(&state.style)
 }
 
 #[cfg(test)]
@@ -374,11 +376,42 @@ mod tests {
         assert_eq!(session.settings(), settings);
     }
 
+    fn phonetic() -> Layout {
+        Layout::new(LayoutId::from(dispatch::PHONETIC_LAYOUT_ID), "Phonetic")
+    }
+
     #[test]
-    fn the_phonetic_layout_has_no_session_yet() {
-        let phonetic = Layout::new(LayoutId::from(dispatch::PHONETIC_LAYOUT_ID), "Phonetic");
-        let error = Session::new(phonetic).expect_err("not ported");
-        assert!(error.to_string().contains("avrophonetic*"), "{error}");
+    fn the_phonetic_layout_types_through_its_own_engine() {
+        // The layout has no keys at all: the grammar does not read one.
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        assert_eq!(session.key(down(0x4B)).insert, "ক");
+        assert_eq!(session.key(down(0x4F)), Edit::swallow());
+        assert_eq!(session.key(down(0x54)).insert, "ত");
+    }
+
+    #[test]
+    fn a_phonetic_layout_has_one_engine_whatever_the_style() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.key(down(0x4B));
+        session.set_style(TypingStyle::Old).expect("any style");
+        assert_eq!(session.style(), TypingStyle::Old);
+        // The word is still there -- `k` joins the one already typed -- which
+        // is what a phonetic engine does and a fixed one cannot.
+        assert_eq!(session.key(down(0x4B)).insert, "\u{09CD}ক");
+    }
+
+    #[test]
+    fn a_switch_from_a_fixed_layout_to_the_phonetic_one_starts_a_new_word() {
+        let mut session = Session::new(layout()).expect("fixed layout");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.key(down(VK_J));
+        session
+            .set_layout(phonetic())
+            .expect("the phonetic layout opens");
+        assert_eq!(session.layout().as_str(), dispatch::PHONETIC_LAYOUT_ID);
+        assert_eq!(session.key(down(0x4B)).insert, "ক");
     }
 
     #[test]

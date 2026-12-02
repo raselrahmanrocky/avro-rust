@@ -220,8 +220,8 @@ impl avro_edit {
 ///
 /// # Errors
 ///
-/// [`avro_status::LAYOUT`] when `Session` refuses the document: the phonetic
-/// route (not ported) or a style the document does not declare.
+/// [`avro_status::LAYOUT`] when `Session` refuses the document: a style the
+/// document does not declare.
 pub fn session_layout(layout: Layout, app_id: &str) -> Result<Layout, avro_status> {
     let layout = if app_id.is_empty() {
         layout

@@ -51,7 +51,7 @@ pub enum avro_status {
     /// An enum was out of range, or a struct's version fields mismatched.
     BAD_ARGUMENT = 3,
     /// The layout document was invalid, or names a layout this build cannot
-    /// open (the phonetic layout has no engine yet).
+    /// open in the style the shell asked for.
     LAYOUT = 4,
     /// The text was not a mapping file.
     MAPPING = 5,
