@@ -56,9 +56,9 @@ layout with no fixture is an error, not a skip.
 The `avrophonetic*` id is the exception and loads nothing: it routes to
 `PhoneticEngine`, which reads keys rather than a table, so a phonetic case names
 no fixture and its `style` is recorded and ignored. Those cases live in
-`tests/corpus-phonetic/`, run in the gate without `--compare delphi`, and are
-all `"source": "hand"` because the oracle has no phonetic mode; see the README
-there.
+`tests/corpus-phonetic/`, are replayed by a unit test rather than by the parity
+job, and are all `"source": "hand"` because the oracle has no phonetic mode;
+see the README there.
 
 ## Provenance, and why it is a field
 

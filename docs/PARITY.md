@@ -270,9 +270,10 @@ not mean parity, because there is no capture to compare against. The oracle
 harness drives a `.avrolayout` through `TGenericLayoutModern` /
 `TGenericLayoutOld`; the phonetic engine is a different class reached through
 the main form and its preview window, and `AvroOracle.dpr` has no mode for it.
-So `tests/corpus-phonetic/` runs in the gate without `--compare delphi`, every
-case in it is `"source": "hand"`, and R-D5 keeps all of it out of the parity
-ledger above.
+So `tests/corpus-phonetic/` sits outside the parity job: every case in it is
+`"source": "hand"`, a unit test in `avro-cli` replays it so it cannot rot, and
+R-D5 keeps all of it out of the ledger above. The CI job will take the
+directory in with `--compare delphi` the day the harness learns this engine.
 
 Deviations worth naming while the oracle has no phonetic mode:
 

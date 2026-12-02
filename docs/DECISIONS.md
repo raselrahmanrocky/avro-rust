@@ -949,10 +949,11 @@ backspace one word back erases the wrong amount.
 phonetic engine is `TE2BCharBased`, reached through the main form and the
 preview window, and the harness has no mode for it. So every case in
 `tests/corpus-phonetic/` is `"source": "hand"` and runs without
-`--compare delphi`: under R-D5 a hand case cannot close a parity row, and
-`docs/PARITY.md` says so at the row it is listed against. What the corpus does
-buy is a pin: a grammar table bump in `rupantor`, or a stray state fixup, fails
-the gate instead of being noticed by a user.
+`--compare delphi` (there is nothing to compare), and a unit test in
+`avro-cli` replays the directory so it is still executed. Under R-D5 a hand case
+cannot close a parity row, and `docs/PARITY.md` says so at the row it is listed
+against. What the corpus does buy is a pin: a grammar table bump in `rupantor`,
+or a stray state fixup, fails a test instead of being noticed by a user.
 
 **ANSI output is the Bijoy table.** With `OutputIsBijoy = 'YES'` the Pascal
 converts the whole word with `TUnicodeToBijoy2000` and diffs the converted

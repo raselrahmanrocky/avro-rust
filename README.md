@@ -31,8 +31,10 @@ is still `upodesh` behind `avro-dict`, and nothing here is published.
 The parity gate is green: 729 corpus cases, 718 captured from the Delphi
 harness, including 360 ANSI cases across the seven layouts, both fixed-layout
 styles, held modifiers, the reph/phala tails and the kar's own glyphs and
-splice. Eight more cases pin the phonetic engine, which has no oracle mode, so
-they are hand-derived and prove regression rather than parity (`docs/PARITY.md`).
+splice. Eight more cases cover the phonetic engine, which has no oracle mode:
+they are hand-derived, replayed by `cargo test -p avro-cli`, and kept out of
+the parity job because they prove regression rather than parity
+(`docs/PARITY.md`).
 
 A shell drives one type, `Session`: it routes a layout to the engine
 `dispatch::route` picks, replays the settings, the output mode and the
@@ -105,7 +107,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p avro-cli -- corpus validate tests/corpus tests/corpus-phonetic
 cargo run -p avro-cli -- corpus run tests/corpus --compare delphi
-cargo run -p avro-cli -- corpus run tests/corpus-phonetic
 ```
 
 Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual

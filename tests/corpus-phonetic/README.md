@@ -3,8 +3,10 @@
 Key scripts for `avrophonetic*`, the layout id that routes to `PhoneticEngine`
 (`crates/avro-core/src/phonetic_engine.rs`, `docs/DECISIONS.md` R-D25).
 
-These run in the gate — `corpus run tests/corpus-phonetic` — but not through
-`--compare delphi`, because there are no Delphi captures to compare with. The
+These do not run in the parity job: there are no Delphi captures to compare
+with. A unit test in `avro-cli` replays every one of them, so the directory is
+executed by `cargo test` and cannot rot; `corpus run tests/corpus-phonetic`
+still works by hand. The
 oracle harness loads a `.avrolayout` and drives `TGenericLayoutModern` /
 `TGenericLayoutOld`; the phonetic engine is `TE2BCharBased`, reached through the
 main form and its preview window, and `AvroOracle.dpr` has no mode for it.

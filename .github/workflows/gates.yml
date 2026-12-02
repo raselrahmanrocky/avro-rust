@@ -66,11 +66,11 @@ jobs:
       # private mapping versions are a separate, local run (R-D21).
       - name: corpus differential
         run: cargo run -q -p avro-cli -- corpus run tests/corpus --compare delphi
-      # The phonetic engine has no oracle: `AvroOracle.exe` drives the fixed
-      # layouts only, so these cases are hand-derived and prove regression, not
-      # parity (docs/PARITY.md). They run without `--compare delphi`.
-      - name: phonetic corpus
-        run: cargo run -q -p avro-cli -- corpus run tests/corpus-phonetic
+      # `tests/corpus-phonetic` is left out on purpose: the oracle drives the
+      # fixed layouts only, so its cases are hand-derived and cannot enter the
+      # parity job (R-D5, docs/PARITY.md). They are replayed by a unit test in
+      # `avro-cli` so they cannot rot, and this job will add them with
+      # `--compare delphi` the day the harness learns the phonetic engine.
 
   supply-chain:
     name: deny + audit

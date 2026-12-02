@@ -608,6 +608,28 @@ mod tests {
     }
 
     #[test]
+    fn the_hand_phonetic_corpus_replays_through_the_grammar() {
+        // Hand cases are not parity evidence (R-D5), so they stay out of the
+        // parity job; this keeps them executed so the grammar cannot drift
+        // under them without somebody noticing.
+        let from_cwd = Path::new("tests/corpus-phonetic");
+        let dir = if from_cwd.is_dir() {
+            from_cwd.to_path_buf()
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus-phonetic")
+        };
+        let corpus = load_many(&[dir.to_string_lossy().into_owned()]).expect("the corpus loads");
+        assert_eq!(corpus.counts().cases, 8);
+        assert_eq!(
+            corpus.counts().delphi,
+            0,
+            "no capture backs a phonetic case"
+        );
+        let report = run(&corpus);
+        assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
+        assert_eq!(report.matched, report.total);
+    }
+    #[test]
     fn logical_names_are_the_inverse_of_the_legacy_names() {
         for (name, vk) in [("j", 0x4A), ("oem3", 0xC0), ("num0", 0x60), ("1", 0x31)] {
             assert_eq!(vk_for_logical_name(name), Some(vk), "{name}");
