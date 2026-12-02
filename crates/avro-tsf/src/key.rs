@@ -79,6 +79,34 @@ pub fn event(vk: u32, produced: Option<char>, state: KeyboardState, phase: Phase
     }
 }
 
+/// Whether OnTestKeyDown should claim a key for the engine.
+///
+/// The test callback must not call `ToUnicodeEx`: that call is stateful (a dead
+/// key changes what the next call returns), so the shell cannot safely translate
+/// a key just to ask. It asks this coarse question instead, and only OnKeyDown
+/// translates for real. Claiming too much is harmless: OnKeyDown lets the host
+/// have the key when the engine returns a no-op.
+///
+/// AltGr arrives as Ctrl+Alt and is claimed for fixed layouts; plain shortcuts
+/// (Ctrl and the Windows key) and menu accelerators (Alt) are not.
+#[must_use]
+pub fn wants_key(vk: u32, state: KeyboardState) -> bool {
+    if state.win || (state.ctrl && !state.alt) || (state.alt && !state.ctrl) {
+        return false;
+    }
+    matches!(
+        vk,
+        0x08 // Backspace
+            | 0x0D // Enter
+            | 0x20 // Space
+            | 0x30..=0x39 // Digits
+            | 0x41..=0x5A // Letters
+            | 0x60..=0x6F // Numpad
+            | 0xBA..=0xC0 // OEM punctuation and tilde
+            | 0xDB..=0xDE // Brackets, backslash and quotes
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +163,27 @@ mod tests {
         let event = event(0x42, Some('b'), KeyboardState::default(), Phase::Test);
         assert_eq!(event.phase, Phase::Test);
         assert_eq!(event.ch, Some('b'));
+    }
+
+    #[test]
+    fn letters_are_claimed_but_shortcuts_and_navigation_are_not() {
+        let state = KeyboardState::default();
+        assert!(wants_key(0x41, state));
+        assert!(wants_key(0x08, state));
+        assert!(!wants_key(0x09, state));
+        assert!(!wants_key(0x25, state));
+        assert!(!wants_key(0x70, state));
+        let ctrl = KeyboardState {
+            ctrl: true,
+            ..KeyboardState::default()
+        };
+        assert!(!wants_key(0x41, ctrl));
+        let alt_gr = KeyboardState {
+            ctrl: true,
+            alt: true,
+            ..KeyboardState::default()
+        };
+        assert!(wants_key(0x45, alt_gr));
     }
 
     #[test]

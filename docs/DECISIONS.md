@@ -1,48 +1,4 @@
-# Standing decisions — avro-rust
-
-What is decided, why, and what would change it. Entries marked **provisional**
-have not been answered by the maintainer yet; they are recorded so that a later
-session inherits a decision it can argue with instead of an assumption it
-cannot see.
-
-| # | Decision | Status |
-| --- | --- | --- |
-| R-D1 | A separate repository (`avro-rust`), MPL-2.0 | in force |
-| R-D2 | Windows TSF first; macOS and Linux after parity | provisional |
-| R-D3 | Unicode-first; ANSI/Bijoy in v1.1 | provisional |
-| R-D4 | Slint Top Bar, Tauri Settings/Converter — Phase 3 | provisional |
-| R-D5 | The Delphi oracle corpus is the parity gate, built by the maintainer | provisional (binding) |
-| R-D6 | `resolver = "2"` although edition 2024 defaults to resolver 3 | in force |
-| R-D7 | The engine's dependencies are declared before they are used | in force |
-| R-D8 | Deviations from the plan's literal signatures | in force |
-| R-D9 | WP 1.1 ports `BanglaChars` only; `uBufferTransform` is the DRM unit | in force |
-| R-D10 | The key-name port keeps the Delphi prefix quirk and the legacy names | in force |
-| R-D11 | `quick-xml` reads the `.avrolayout` files | in force |
-| R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
-| R-D13 | The modern engine ports the Unicode half first | superseded |
-| R-D14 | `DeadKey` is not ported into the modern engine | in force |
-| R-D15 | `Edit` says whether the key is consumed (`swallow`) | in force |
-| R-D16 | Modern and old style both stay first-class | in force |
-| R-D17 | OpenBangla's own Rust crates are the dependency, not a second port | in force |
-| R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
-| R-D19 | ANSI/Bijoy output is captured and now ported | in force |
-| R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
-| R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
-| R-D22 | CI runs the gate, and the corpus job is the parity gate | in force |
-| R-D23 | A shell holds a `Session`; the `Engine` trait stays a key interface | in force |
-| R-D24 | The C ABI carries text and values, never ownership | in force |
-| R-D25 | The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence | in force |
-| R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
-| R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
-| R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
-| R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
-| R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
-
----
-
-## R-D1: A separate repository, MPL-2.0
-
-**Decision.** The rewrite lives in its own repository, `avro-rust`, licensed
+in its own repository, `avro-rust`, licensed
 MPL-2.0. The Delphi project and its private `Avro-Dev` repository are not
 modified, not read for code, and not published from here.
 
@@ -1201,4 +1157,67 @@ manual checklist (typing in Notepad, Word and a browser, focus loss, 32- and
 with their tests; `docs/DECISIONS.md` R-D24 (the C ABI) for the engine-side
 contract.
 
+## R-D31: The TSF shell is a thin, per-apartment COM adapter around the engine
+
+**Decision.** `avro-tsf` ships a real Windows TSF text service next to the pure
+planners of R-D30. The shell keeps no text of its own and makes no input
+decision:
+
+* `TextService` implements `ITfTextInputProcessorEx`; activation advises one
+  key sink, one thread manager sink and one focus sink, preserves Ctrl+Alt+B,
+  and publishes the `KEYBOARD_OPENCLOSE` / `KEYBOARD_DISABLED` compartments so
+  the language bar and the shell agree that an IME is running. `ActivateEx`
+  receives `TF_TMF_IMMERSIVEMODE` as "read only" and marks the profile
+  disabled there instead of touching a secure desktop.
+* `EventSink::OnKeyDown` builds one `KeyEvent` (`GetKeyboardState`, then
+  `ToUnicodeEx` with `GetKeyboardLayout(0)`), asks the `Session` for one
+  `Edit`, and hands it to `plan::plan`. The synchronous `ITfEditSession` applies
+  exactly that plan: shift the range, `SetText`, start/end the composition,
+  move the caret. No callback writes text the planner did not return.
+* Shortcuts never reach `ToUnicodeEx`. The one exception is Ctrl+Backspace,
+  which removes the word in progress while a composition is open and otherwise
+  goes back to the host. A dead key is translated, its pending accent is
+  discarded and pressed again, so the host's own dead-key state is unchanged.
+* Every interface held across callbacks is wrapped in `Apartment<T>`, which is
+  `Send + Sync` because TSF delivers activation, key and focus callbacks and
+  synchronous edit sessions on the apartment thread that advised the sinks.
+* Registration prefers `HKEY_LOCAL_MACHINE` and falls back to
+  `HKEY_CURRENT_USER` when the process is not elevated. Both paths write the
+  class key, the `Category\Category` and `Category\Item` trees, and the
+  language-profile key; both then call `ITfCategoryMgr::RegisterCategory`,
+  `ITfInputProcessorProfileMgr::RegisterProfile` and
+  `ITfInputProcessorProfiles::EnableLanguageProfile` so a running text
+  framework sees the profile without a sign-in.
+
+**Why.** TSF is a COM contract with strict threading and lifetime rules, and
+the failure that matters is a service that swallows a key it cannot handle or
+writes a range it did not plan. Keeping every decision in the tested planners
+and every COM call in one adapter means a bug is either in a pure function or
+in a single callback. The machine hive is where Windows looks when the user
+adds a keyboard, so a per-user registration alone cannot be listed in
+Settings; the script therefore elevates once while the code stays identical
+for both hives. Calling the category and profile managers as well as writing
+keys covers a running system and a fresh sign-in.
+
+**What it binds.** `crates/avro-tsf/scripts/install.ps1` is the supported
+installation: it builds both architectures, copies the DLLs into `System32` and
+`SysWOW64`, registers them, and adds the profile to the Bengali (Bangladesh)
+keyboard list. `DllCanUnloadNow` always returns `S_FALSE`, because unloading a
+TSF DLL that a document still references is the failure that answer exists to
+prevent. The service claims `GUID_TFCAT_TIP_KEYBOARD` and the capability
+categories it honours, but not `GUID_TFCAT_TIPCAP_SECUREMODE`, because it does
+nothing on a secure desktop. The manual checklist in
+`crates/avro-tsf/README.md` is still the gate for WP-07: the workspace tests
+reach the planners and the platform helpers, not a live text framework.
+
+**What would change it.** A host that delivers keys on a different thread would
+replace `Apartment` with a marshalled queue; a service that needs a candidate
+window or a display attribute provider would add those interfaces to
+`TextService` and their categories to `CATEGORIES`. A Windows build that
+accepts a per-user TIP in the input list would let the fallback skip the
+elevation.
+
+**Evidence.** `crates/avro-tsf/src/windows/{mod,service,registration}.rs`, the
+platform tests in `crates/avro-tsf/src/windows/tests.rs`, and
+`crates/avro-tsf/README.md`.
 

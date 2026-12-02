@@ -1,0 +1,86 @@
+# avro-tsf
+
+The Windows text service for Avro Bengali. It is a TSF (Text Services
+Framework) IME: Windows loads `avro_tsf.dll` into any application that accepts
+input, the DLL turns keys into one `Edit` through `avro-core`, and the shell
+applies that edit to the document as a composition. No text is decided here;
+`crates/avro-core` owns every rule (`docs/DECISIONS.md` R-D23, R-D30, R-D31).
+
+## Install
+
+Windows only lists a text service that is registered machine-wide, so the
+installer needs one elevation prompt:
+
+```powershell
+pwsh -File crates/avro-tsf/scripts/install.ps1
+```
+
+It builds the 64-bit and 32-bit DLLs, copies them into `System32` and
+`SysWOW64`, registers both, and adds the profile to the Bengali (Bangladesh)
+keyboard list. Skip the build with `-SkipBuild` when the DLLs are current.
+Remove everything with:
+
+```powershell
+pwsh -File crates/avro-tsf/scripts/install.ps1 -Uninstall
+```
+
+Registering by hand, after the DLLs are in the system directories, is the
+usual pair:
+
+```powershell
+regsvr32 /s C:\Windows\System32\avro_tsf.dll
+regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
+```
+
+## Use
+
+* `Win+Space`, or the input indicator on the taskbar, switches to
+  *Avro Bengali*. The profile types Bengali while it is active.
+* `Ctrl+Alt+B` turns Bengali input on and off inside the profile, for the
+  ASCII a password field or a path needs.
+* `Escape` ends the word in progress without committing anything else.
+  `Ctrl+Backspace` removes the word in progress as a whole.
+* Every other shortcut, the Windows key and the function keys go to the
+  application untouched. Dead keys stay with the keyboard: pressing one while
+  Bengali is active leaves the accent pending for the next key instead of
+  swallowing it.
+
+## Manual checklist
+
+The workspace tests cover the planners and the platform helpers, not a live
+text framework. Before calling the shell done, in Notepad, Word and a Chromium
+browser:
+
+1. Switch to *Avro Bengali* and type `ami` — the composition shows
+   `আমি` and Space/Enter commits it.
+2. Type a word, then click into another window mid-word: the composition ends
+   and nothing is lost or duplicated.
+3. `Ctrl+Alt+B` off, type `test` — literal ASCII; on again, type `test` —
+   Bengali. The language bar agrees with the state.
+4. `Ctrl+Z` after a commit undoes the whole word once, not one letter.
+5. `Escape` with a word in progress leaves the document unchanged.
+6. Alt+Tab and Win+Space still work; no shortcut is swallowed.
+7. Caps Lock, Shift+letter, the numpad and `Ctrl+A`/`Ctrl+V` behave as in any
+   other IME.
+8. A 32-bit host (for example `C:\Windows\SysWOW64\notepad.exe`) types the
+   same text as a 64-bit one.
+
+## Known limits
+
+* One profile (Avro Phonetic); the fixed-layout engines are reachable through
+  the engine but have no profiles of their own yet.
+* No settings UI, no language-bar button and no icon: the profile uses the
+  DLL's default icon.
+* The candidate list exists in `Session::suggestion`, but no candidate window
+  draws it yet; Enter commits the transliteration.
+* Nothing is offered on a secure desktop.
+
+## Layout
+
+| File | What |
+| --- | --- |
+| `src/key.rs` | `KeyEvent` from a Win32 virtual key, character and modifier state |
+| `src/plan.rs` | `Edit` and the open composition → the exact TSF range operations |
+| `src/windows/service.rs` | `ITfTextInputProcessorEx`, the key sink and the edit session |
+| `src/windows/registration.rs` | COM class, categories and language profile, machine or per-user |
+| `scripts/install.ps1` | Build, copy, register, add to the keyboard list |

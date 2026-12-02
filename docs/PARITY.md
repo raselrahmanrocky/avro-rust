@@ -299,6 +299,22 @@ Deviations worth naming while the oracle has no phonetic mode:
   past 500 characters is ever read back, so the difference is bounded memory,
   not a different edit.
 
+## The Windows shell (WP-07)
+
+`crates/avro-tsf` is the text service that puts the engine inside Windows
+applications. It adds no behaviour of its own to this ledger: every key it
+sees becomes one `KeyEvent`, every answer becomes one `Edit`, and the shell
+applies the edit as a TSF composition (R-D30, R-D31). A row above that is
+*ported* is ported in the shell too, as far as the engine is concerned.
+
+What the shell does own is the hand-off, and that is checked by hand rather
+than by a capture: switching the profile on and off, ending a composition on
+focus loss, `Escape` and `Ctrl+Backspace` inside a word, shortcuts and the
+Windows key passing through, dead keys staying with the keyboard, and the
+32-bit and 64-bit DLLs typing the same text. The checklist is in
+`crates/avro-tsf/README.md`; it is the gate for WP-07 and no corpus job can
+replace it, because the oracle harness never loads a TSF service.
+
 ## Sample-corpus caveat
 
 Most cases in `tests/corpus/` today are derived from this plan, not from a
@@ -327,3 +343,4 @@ on the punctuation keys that define no glyph. What the checklist still does
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
 - The fixtures define no numpad keys, so `NumPadBangla` stays covered by unit
   tests rather than by a capture.
+
