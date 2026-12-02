@@ -18,7 +18,7 @@ and nothing here is published.
 | `crates/avro-ansi` | Unicode → ANSI/Bijoy: the Delphi converter port and its tables |
 | `crates/avro-phonetic` | Phonetic transliteration — `rupantor`'s Avro Phonetic grammar |
 | `crates/avro-dict` | Dictionary and suggestion — `upodesh`'s FST word list |
-| `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O |
+| `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O; `Session` is the facade a shell holds |
 | `crates/avro-ffi` | The C ABI surface (plan Appendix A) |
 | `crates/avro-cli` | Corpus validator/runner and oracle-capture importer |
 | `crates/avro-tsf`, `avro-ui` | Phase 2/3 stubs |
@@ -33,9 +33,17 @@ harness, including 360 ANSI cases across the seven layouts, both fixed-layout
 styles, held modifiers, the reph/phala tails and the kar's own glyphs and
 splice.
 
+A shell drives one type, `Session`: it routes a layout to the engine
+`dispatch::route` picks, replays the settings, the output mode and the
+`AnsiMapping` onto it, and answers `Edit::noop` for every key while
+`KeyboardMode::SysDefault` is active (`docs/DECISIONS.md` R-D23). The
+`Engine` trait stays a key interface; the two concrete engines are still public
+for the corpus runner and the tests.
+
 The ANSI mapping is a file, as it is in the shipped app: `AnsiMapping` (default =
-the built-in table) is set per engine with `Engine::set_ansi_mapping`. Type with
-a version instead of the built-in table:
+the built-in table) is set per engine with `Engine::set_ansi_mapping`, or per
+session with `Session::set_ansi_mapping`. Type with a version instead of the
+built-in table:
 
 ```
 avro-cli corpus run tests/corpus-versions/v3 \

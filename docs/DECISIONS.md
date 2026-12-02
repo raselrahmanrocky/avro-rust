@@ -29,6 +29,7 @@ cannot see.
 | R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
 | R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
 | R-D22 | CI runs the gate, and the corpus job is the parity gate | in force |
+| R-D23 | A shell holds a `Session`; the `Engine` trait stays a key interface | in force |
 
 ---
 
@@ -831,3 +832,43 @@ are not in the repository; `oracle/README.md` keeps that loop local.
 `workflow_dispatch` is on so a branch can be re-run by hand. What would change
 it: a CI budget that cannot afford the macOS runners, in which case the
 Windows job keeps the platform coverage and macOS moves to nightly.
+---
+
+## R-D23: A shell holds a `Session`; the `Engine` trait stays a key interface
+
+**Decision.** `avro_core::Session` owns the active engine and the state a
+shell sets — layout, style, output mode, `TypingSettings`, `AnsiMapping` and
+`dispatch::KeyboardMode` — and routes every setter onto whichever engine
+`dispatch::route` selected. Its one key call is `Session::key(KeyEvent)`.
+
+**Why not widen the trait.** `Engine` is what the corpus runner, the tests
+and the future C ABI are written against, and a settings setter is not a key
+event: `ModernEngine::set_settings` and `OldEngine::set_settings` are inherent
+methods because a settings change never touches the word. Adding them to the
+trait would make every engine implement storage that two of three already
+have, so the state lives in the facade and is *replayed* onto an engine when
+the route changes.
+
+**Rebuild, do not mutate.** `TypingStyle` selects the engine type (R-D16), so
+a style switch builds a fresh `OldEngine` or `ModernEngine` and replays the
+settings, mode and mapping onto it. A change of any of these, and of the
+mapping, starts a new word — the rule `ResetBuffer` already enforces for a
+layout switch. `set_settings` is the exception: the engines keep the word, so
+the facade does too.
+
+**`SysDefault` answers `noop`.** `KeyboardMode::SysDefault` passes every key
+to the host, which is what the Delphi dispatcher does when Bengali input is
+off; `Phase::Test` and `Phase::Up` are answered the same way whatever the
+mode. A refused switch (the phonetic layout, a style the document does not
+declare) leaves the session untouched.
+
+**What it binds.** `Session::new` takes the parsed `Layout`, not a path:
+`avro-core` does no I/O, so the shell reads the document. The phonetic route
+still has no engine (R-D19 note; WP-04), and `Session::new` returns
+`LayoutError::UnknownLayout` for it rather than opening a session that types
+nothing — the variant is reused deliberately, because the id is one this
+build cannot route to an engine, which is what "unknown" means to a shell.
+
+**What would change it.** WP-04 adds `ActiveEngine::Phonetic` and the refusal
+goes away; a maintainer decision to put settings on the trait would fold the
+replay into each engine instead.

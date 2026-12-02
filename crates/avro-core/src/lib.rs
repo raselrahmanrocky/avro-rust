@@ -21,8 +21,12 @@
 //! [`OldEngine`] (work package 1.4) holds pre-base kars in memory until their
 //! consonant arrives and pops them one press at a time. Both report one [`Edit`]
 //! per key and share the window, the settings and the diff rule in `typing`.
-//! `docs/PARITY.md` lists the ten behaviours that remain, each with the corpus
-//! cases that will prove it.
+//!
+//! A shell holds [`Session`], not an engine: it routes a layout to the engine
+//! `dispatch` picks, replays the settings and the mode onto it, and answers
+//! nothing at all while [`KeyboardMode::SysDefault`](dispatch::KeyboardMode) is
+//! active. `docs/PARITY.md` lists the behaviours the corpus proves, and the few
+//! that are still open.
 //!
 //! [`chars`] holds the ported Bengali character table (work package 1.1). It is
 //! data and four predicates, and the first thing the engine will consult.
@@ -38,6 +42,7 @@ mod engine;
 mod key;
 mod modern;
 mod old;
+mod session;
 mod state;
 mod typing;
 
@@ -54,6 +59,7 @@ pub use engine::{Engine, StubEngine};
 pub use key::{KeyEvent, Modifiers, Phase};
 pub use modern::ModernEngine;
 pub use old::OldEngine;
+pub use session::Session;
 pub use state::{DeadKey, KarState, State};
 pub use typing::{AnsiMapping, TRACK_LEN, TypingSettings};
 
