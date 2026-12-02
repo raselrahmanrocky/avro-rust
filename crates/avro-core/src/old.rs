@@ -84,6 +84,14 @@ struct Core {
     /// The glyph each press put on screen (`KarPressAns`), one per entry in
     /// `presses`: a backspace pops exactly one of them.
     press_glyphs: Vec<String>,
+    /// Glyphs on screen that the Unicode buffer does not spell yet
+    /// (`KarInkRun`): the frozen presses plus the press still waiting.
+    ink: String,
+    /// The buffer text the ink was typed behind (`KarAnchor`).
+    ink_anchor: String,
+    /// Its conversion — the seam `AnsiSplice` puts the ink back at
+    /// (`KarAnchorConv`).
+    ink_anchor_conv: String,
     /// The pre-base kar waiting for a consonant (`EKarActive` and friends).
     armed: Option<char>,
     /// Whether this run may still take a consonant (`KarCanBind`).
@@ -100,13 +108,42 @@ impl Core {
         self.armed.is_some() && !self.presses.is_empty()
     }
 
-    /// Forgets the run, and with it every glyph it still owed the screen
-    /// (`ClearKarRun`).
+    /// Forgets the Unicode side of the run (`ClearKarRun`): the kars are taken
+    /// out of the buffer's plan, while the ink they already put on screen
+    /// stays until `clear_ink`.
     fn clear_run(&mut self) {
         self.presses.clear();
-        self.press_glyphs.clear();
         self.armed = None;
         self.can_bind = false;
+    }
+
+    /// `ClearKarRun`: the ink is spelled by the buffer (or the word is over).
+    fn clear_ink(&mut self) {
+        self.press_glyphs.clear();
+        self.ink.clear();
+        self.ink_anchor.clear();
+        self.ink_anchor_conv.clear();
+    }
+
+    /// `AnsiSplice`: put the ink back at the position it was typed in.
+    ///
+    /// The buffer's conversion is split at the anchor's conversion — the text
+    /// the ink was typed behind — and the ink goes in between, so a consonant
+    /// that binds the last press appends after the frozen glyphs instead of
+    /// erasing them (`j,ে,ি,j` → `R‡wR`, capture c006905). If the anchor no
+    /// longer lines up, the ink goes at the end.
+    fn ansi_splice(&self, conv: &str) -> String {
+        if self.ink.is_empty() {
+            return conv.to_owned();
+        }
+        let seam = self.ink_anchor_conv.chars().count();
+        let head: String = conv.chars().take(seam).collect();
+        if seam == 0 || head == self.ink_anchor_conv {
+            let rest: String = conv.chars().skip(seam).collect();
+            format!("{head}{}{rest}", self.ink)
+        } else {
+            format!("{conv}{}", self.ink)
+        }
     }
 
     /// The whole run in typed order (`KarUniRun`); `without_last` drops the press
@@ -120,6 +157,7 @@ impl Core {
     fn forget(&mut self) {
         self.word.reset();
         self.previous.clear();
+        self.clear_ink();
     }
 
     /// `PressPreBaseKar`: a pre-base kar key.
@@ -130,6 +168,14 @@ impl Core {
     /// is lost).
     fn press_pre_base_kar(&mut self, kar: char) -> Emit {
         if kar == B_IIKAR {
+            if self.mode == OutputMode::Ansi {
+                // `FreezeKarRun`: the ink stays on screen and stays poppable,
+                // and the ী is typed after it (capture c006706: `0|‚`).
+                self.presses.clear();
+                self.armed = None;
+                self.can_bind = false;
+                return Emit::Type(String::from(B_IIKAR));
+            }
             let mut out = if self.kar_active() {
                 self.kar_run(false)
             } else {
@@ -306,28 +352,29 @@ impl Core {
             self.word.shown.push_str(text);
         }
         let edit = match ansi {
-            Some((run, binds)) if self.mode == OutputMode::Ansi => {
-                let after = avro_ansi::delphi::convert_engine(&self.word.shown);
-                if after.starts_with(&old_mirror) {
-                    let suffix = after[old_mirror.len()..].to_owned();
-                    self.ansi_mirror = after;
-                    Edit::append(suffix)
-                } else if binds {
-                    // The conjunct re-shapes the glyphs already on screen, so
-                    // the normal tail diff is the right edit.
-                    let edit = diff(&old_mirror, &after);
-                    self.ansi_mirror = after;
-                    edit
-                } else {
-                    // The run was only in memory; the screen already shows it.
-                    // Keep that order and append just the new key's glyph.
-                    let key_text = text.strip_prefix(run).unwrap_or(text);
-                    let appended = avro_ansi::delphi::convert_engine(key_text);
-                    self.ansi_mirror.push_str(&appended);
-                    Edit::append(appended)
+            Some((_run, binds)) if self.mode == OutputMode::Ansi => {
+                if binds {
+                    // The consonant took the last press: that glyph is spelled
+                    // by the buffer now, the earlier presses stay frozen ink.
+                    if let Some(glyph) = self.press_glyphs.last() {
+                        self.ink
+                            .truncate(self.ink.len().saturating_sub(glyph.len()));
+                        self.press_glyphs.pop();
+                    }
                 }
+                let after = self.ansi_splice(&avro_ansi::delphi::convert_engine(&self.word.shown));
+                let edit = diff(&old_mirror, &after);
+                self.ansi_mirror = after;
+                edit
             }
-            _ => self.finish(),
+            _ => {
+                // The run became real text (or the word ended): the buffer
+                // spells it from here on.
+                if self.mode == OutputMode::Ansi {
+                    self.clear_ink();
+                }
+                self.finish()
+            }
         };
         if forget {
             self.forget();
@@ -342,7 +389,8 @@ impl Core {
     fn backspace(&mut self) -> Edit {
         // A kar that exists only in memory: one press cancels it and nothing
         // else. The host must not see this backspace.
-        if self.armed.is_some() && !self.word.shown.ends_with(B_HASANTA) {
+        let ink_live = self.mode == OutputMode::Ansi && !self.ink.is_empty();
+        if (self.armed.is_some() || ink_live) && !self.word.shown.ends_with(B_HASANTA) {
             if self.mode == OutputMode::Ansi {
                 // `KarPressAns`: the glyph of the LAST press is what the user
                 // sees going away, one press at a time, even when an earlier
@@ -352,8 +400,13 @@ impl Core {
                         let erase = glyph.encode_utf16().count() as u32;
                         self.ansi_mirror
                             .truncate(self.ansi_mirror.len() - glyph.len());
+                        self.ink.truncate(self.ink.len() - glyph.len());
                         self.presses.pop();
                         self.press_glyphs.pop();
+                        if self.ink.is_empty() {
+                            self.ink_anchor.clear();
+                            self.ink_anchor_conv.clear();
+                        }
                         match self.presses.last().copied() {
                             Some(kar) => self.armed = Some(kar),
                             None => self.clear_run(),
@@ -448,7 +501,7 @@ impl Core {
             }
 
             let erase: u32 = if self.mode == OutputMode::Ansi {
-                avro_ansi::delphi::convert_engine(&self.word.shown)
+                self.ansi_splice(&avro_ansi::delphi::convert_engine(&self.word.shown))
                     .encode_utf16()
                     .count() as u32
             } else {
@@ -511,9 +564,9 @@ impl Core {
                 }
                 let cand: String = chars[..chars.len() - cut].iter().collect();
                 let ansi = if cand.is_empty() {
-                    String::new()
+                    self.ink.clone()
                 } else {
-                    avro_ansi::delphi::convert_engine(&cand)
+                    self.ansi_splice(&avro_ansi::delphi::convert_engine(&cand))
                 };
                 let edit = diff(&mirror, &ansi);
                 let cost = edit.erase + edit.insert.chars().count() as u32;
@@ -783,6 +836,10 @@ impl Core {
                 let run = self.kar_run(false);
                 self.clear_run();
                 let reph = self.insert_reph();
+                // ANSI: the run is ink, so only the reph is typed.
+                if self.mode == OutputMode::Ansi {
+                    return (Emit::Type(reph), false);
+                }
                 return (Emit::Type(format!("{run}{reph}")), false);
             }
 
@@ -791,12 +848,21 @@ impl Core {
                 // host types its own character.
                 let run = self.kar_run(false);
                 self.clear_run();
+                if self.mode == OutputMode::Ansi {
+                    return (Emit::TypePass(String::new()), true);
+                }
                 return (Emit::TypePass(run), true);
             }
 
             // Any other key ends the run without erasing it.
             let run = self.kar_run(false);
             self.clear_run();
+            if self.mode == OutputMode::Ansi {
+                // The run is already on screen as ink; the buffer takes only
+                // the new text and `AnsiSplice` keeps the ink in place
+                // (capture c006706: `0|‚`).
+                return (Emit::Type(text.to_owned()), false);
+            }
             return (Emit::Type(format!("{run}{text}")), false);
         }
 
@@ -927,7 +993,12 @@ impl Core {
                 if glyph.is_empty() {
                     return Edit::swallow();
                 }
+                if self.ink.is_empty() {
+                    self.ink_anchor = self.word.shown.clone();
+                    self.ink_anchor_conv = avro_ansi::delphi::convert_engine(&self.ink_anchor);
+                }
                 self.press_glyphs.push(glyph.clone());
+                self.ink.push_str(&glyph);
                 self.ansi_mirror.push_str(&glyph);
                 self.previous = self.word.shown.clone();
                 Edit::append(glyph)

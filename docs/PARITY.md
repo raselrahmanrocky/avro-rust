@@ -183,8 +183,8 @@ capture cannot depend on how the machine was left.
   after each of those backspaces (`c0059xx` modern, `c0060xx` old): it is what
   shows the engine's screen baseline survives the edit, rather than diffing the
   next key against the glyph that just left.
-- **Held modifiers on every layout, and modifiers inside the tails (blocks 21 to
-  23):** block 21 holds Shift, AltGr and Shift+AltGr on the six layouts block 18
+- **Held modifiers on every layout, modifiers inside the tails, and the splice
+  (blocks 21 to 24):** block 21 holds Shift, AltGr and Shift+AltGr on the six layouts block 18
   did not reach — a shifted conjunct, an AltGr vowel, the shifted punctuation
   literals, Shift+AltGr punctuation (the host's key) and a backspace behind a
   modified press (`c0061xx` modern, `c0062xx` old). Block 22 puts the modifier
@@ -195,7 +195,11 @@ capture cannot depend on how the machine was left.
   (`c0066xx`/`c0067xx`). They caught two old-engine bugs: a streamed kar took
   the word-initial glyph after a letter (`Rˆ` where Delphi streams `R‰` —
   `StreamGlyph` probes with two consonants), and a second press of the same kar
-  put nothing on screen instead of a second glyph.
+  put nothing on screen instead of a second glyph. Block 24 then covers the
+  splice: a second, *different* pre-base kar while ink is live, its backspaces,
+  and the consonant that binds only the last press (`c0068xx`/`c0069xx`) —
+  `j,ে,ি,j` is `R‡wR`, which needs `AnsiSplice`'s anchor to keep the frozen
+  glyph in the position it was typed at.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and
@@ -221,16 +225,13 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (717
-cases, 348 of them ANSI). What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (729
+cases, 360 of them ANSI). What the checklist still does **not** cover:
 
-- The old engine's ANSI splice: when a second, *different* pre-base kar is
-  pressed while ink is already on screen and a consonant then binds the last
-  press, Delphi re-inserts the frozen glyphs at their anchor (`AnsiSplice`) and
-  the port appends without one. Block 24 captures it (`j,ে,ি,j` → `R‡wR`,
-  `oracle/capture/*.24.tsv`); it stays out of the corpus until the splice is
-  ported, so no green run claims it. Block 13 remains a Unicode reference for
-  reading the two modes side by side, not a gate.
+- Depth of the held-modifier pass: blocks 18 and 21 use one or two modifier
+  keys per layout, not every shifted and AltGr key the fixtures define.
+  Block 13 remains a Unicode reference for reading the two modes side by side,
+  not a gate.
 - The phonetic engine: it is a different work package, and it is where `DeadKey`
   lives (`clsAvroPhonetic` → `clsE2BCharBased`), not in a typed layout.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.

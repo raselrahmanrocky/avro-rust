@@ -645,7 +645,7 @@ popped (which is what Delphi's own branch does, harmlessly there, because
 `ParseAndSendNow` recomputes from the buffer when no ink run is live) made the
 next key erase two characters and retype the word (`c006001` wanted `0|K`).
 
-**Modifiers everywhere, and the kar's own glyph (blocks 21 to 23).** Block 21
+**Modifiers everywhere, and the kar's own glyph (blocks 21 to 24).** Block 21
 repeats the modifier pass on the six layouts block 18 did not reach, block 22
 puts a modifier inside a reph or phala tail on Jatiya, and block 23 presses a
 pre-base kar on its own (word start, after a letter, twice, before a space).
@@ -657,12 +657,21 @@ is `R‰`, not the word-initial `Rˆ`. And every press of a kar is its own ink �
 records a glyph per press (`KarPressAns`) and the backspace erases exactly the
 last one.
 
-**Known gap: the splice anchor.** When a *different* pre-base kar is pressed
-while ink is live and a consonant then binds the last press, Delphi re-inserts
-the frozen glyphs at their anchor (`AnsiSplice`, `KarAnchor`). The port appends
-without that anchor, so block 24 (`j,ে,ি,j` → `R‡wR`) fails; the capture is
-kept in `oracle/capture/*.24.tsv` and deliberately left out of the corpus until
-the splice is ported (R-D5: a green run must not speak for it).
+**The splice anchor (block 24).** `j,ে,ি,j` is `R‡wR`: the second, *different*
+kar (`ি`) is not appended to the screen at all, it waits as ink, and when the
+consonant binds it the glyph goes into the buffer (`জকি` → `RwR`) while the
+first kar's `‡` stays where the user put it. That is `AnsiSplice`: the buffer's
+conversion is split after the anchor's conversion (`KarAnchor`/`KarAnchorConv`,
+the text the ink was typed behind) and the ink (`KarInkRun`) goes in between.
+The port now keeps that screen-side state (`ink`, `ink_anchor`,
+`ink_anchor_conv`) next to the Unicode buffer, trims only the *bound* press from
+the ink, and runs the splice in the emit path, in the backspace ladder's
+candidate conversions and in the word wipe — the ladder needs it too, because a
+candidate is scored as the spliced text, not the bare conversion (`c006706`:
+the frozen `‰` has to survive the backspace of the key typed after it). Keys
+that end a run without binding it no longer copy the run into the buffer: the
+run is already ink, so only the new text is typed and the splice keeps the ink
+in place.
 
 **The converter was part of the port.** `poriborton` follows the same chart but
 not the same choice on every row: measured against the captured Delphi

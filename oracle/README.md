@@ -107,10 +107,10 @@ Blocks 21 to 24 are single-topic additions: block 21 is the held-modifier pass
 on the six layouts block 18 did not reach (`c0061xx`/`c0062xx`), block 22 puts a
 modifier inside a reph or phala tail on Jatiya (`c0063xx`/`c0064xx`), block 23
 presses a pre-base kar on its own (`c0066xx`/`c0067xx`), and block 24 the
-*different* kar while ink is live (`c0068xx`/`c0069xx`). Block 24 is **not
-imported**: it needs the `AnsiSplice` anchor, which the port does not model yet
-(`docs/PARITY.md`, "Still open"). The first three come from block 14's layouts
-and the same Jatiya fixture, captured with `ansi` like the rest.
+*different* kar while ink is live (`c0068xx`/`c0069xx`), which is what the
+`AnsiSplice` anchor had to be ported for. Block 21 comes from block 14's six
+layouts, block 22 from the Jatiya fixture, and blocks 23 and 24 from Avro Easy,
+captured with `ansi` like the rest.
 
 The importer replays each edit stream to compute `final`, maps virtual keys to
 the corpus's logical key names, and labels every line `"source": "delphi"`.
