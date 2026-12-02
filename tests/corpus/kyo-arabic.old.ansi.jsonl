@@ -2,3 +2,11 @@
 {"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ك"}],"final":"جك"},"id":"c005232","keys":["j","k"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
 {"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ا"},{"erase":0,"text":"ك"}],"final":"جاك"},"id":"c005233","keys":["j","a","k"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
 {"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ك"},{"erase":0,"text":"ج"}],"final":"جكج"},"id":"c005234","keys":["j","k","j"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ش"}],"final":"جش"},"id":"c006231","keys":["j","shift+s"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ق"}],"final":"جق"},"id":"c006232","keys":["j","shift+k"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ء"}],"final":"جء"},"id":"c006233","keys":["j","shift+a"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ش"},{"erase":1,"text":""}],"final":"ج"},"id":"c006234","keys":["j","shift+s","backspace"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"<"}],"final":"ج<"},"id":"c006235","keys":["j","shift+comma"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":""}],"final":"ج"},"id":"c006236","keys":["j","shift+altgr+comma"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"_"}],"final":"ج_"},"id":"c006237","keys":["j","shift+minus"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}
+{"expected":{"edits":[{"erase":0,"text":"ج"},{"erase":0,"text":"ق"},{"erase":1,"text":""}],"final":"ج"},"id":"c006238","keys":["j","shift+k","backspace"],"layout":"kyo-arabic","mode":"ansi","source":"delphi","style":"old"}

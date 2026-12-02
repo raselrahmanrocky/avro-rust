@@ -60,9 +60,6 @@ enum Emit {
     /// ANSI only: append a pre-base kar to the visual stream. The Unicode
     /// buffer is unchanged because the kar is still only armed.
     Stream(String),
-    /// ANSI only: put text in the Unicode buffer without an edit, because its
-    /// glyph is already on screen (a committed pre-base kar).
-    Silent(String),
     /// Change nothing, consume the key.
     Consume,
     /// Change nothing, let the host type the key.
@@ -84,6 +81,9 @@ struct Core {
     ansi_mirror: String,
     /// The kar presses of the live run, oldest first (`KarPressUni`).
     presses: Vec<char>,
+    /// The glyph each press put on screen (`KarPressAns`), one per entry in
+    /// `presses`: a backspace pops exactly one of them.
+    press_glyphs: Vec<String>,
     /// The pre-base kar waiting for a consonant (`EKarActive` and friends).
     armed: Option<char>,
     /// Whether this run may still take a consonant (`KarCanBind`).
@@ -104,6 +104,7 @@ impl Core {
     /// (`ClearKarRun`).
     fn clear_run(&mut self) {
         self.presses.clear();
+        self.press_glyphs.clear();
         self.armed = None;
         self.can_bind = false;
     }
@@ -140,12 +141,15 @@ impl Core {
         }
 
         if self.armed == Some(kar) {
-            self.clear_run();
             if self.mode == OutputMode::Ansi {
-                // The glyph is already ink; committing the kar must not put a
-                // second copy on screen.
-                return Emit::Silent(String::from(kar));
+                // Every press is ink: a second press types a second copy of
+                // the glyph, and one backspace still pops one press
+                // (capture c006704, `জ` + `ৈ` + `ৈ` = `R‰‰`).
+                self.presses.push(kar);
+                self.can_bind = true;
+                return Emit::Stream(String::from(kar));
             }
+            self.clear_run();
             return Emit::Type(String::from(kar));
         }
 
@@ -157,6 +161,28 @@ impl Core {
             return Emit::Stream(String::from(kar));
         }
         Emit::Consume
+    }
+
+    /// `StreamGlyph`: the glyph a kar gets when it goes to the screen on its
+    /// own, before any consonant owns it.
+    ///
+    /// At a word start the kar key's conversion is the word-initial form; after
+    /// a letter it is the attached (jhulanta) form, which Delphi probes with two
+    /// consonants — `Convert("কর" + kar)` keeps the first letter, then the kar's
+    /// glyph, then the last letter. `জ` + `ৈ` is therefore `R‰`, not `Rˆ`
+    /// (captures `c006201`).
+    fn stream_glyph(&self, kar: &str) -> String {
+        if self.word.shown.is_empty() {
+            return avro_ansi::delphi::convert_engine(kar);
+        }
+        let first = avro_ansi::delphi::convert_engine("ক");
+        let last = avro_ansi::delphi::convert_engine("র");
+        let mid = avro_ansi::delphi::convert_engine(&format!("কর{kar}"));
+        if mid.len() > first.len() + last.len() && mid.starts_with(&first) && mid.ends_with(&last) {
+            mid[first.len()..mid.len() - last.len()].to_owned()
+        } else {
+            avro_ansi::delphi::convert_engine(kar)
+        }
     }
 
     /// `ResolveHasantaVowelPrefix`: a kar key arrived while a hasanta is pending.
@@ -317,16 +343,34 @@ impl Core {
         // A kar that exists only in memory: one press cancels it and nothing
         // else. The host must not see this backspace.
         if self.armed.is_some() && !self.word.shown.ends_with(B_HASANTA) {
-            self.clear_run();
             if self.mode == OutputMode::Ansi {
-                // The kar is already ink; erase exactly the glyph(s) it put
-                // on screen while the consonant behind it stays.
+                // `KarPressAns`: the glyph of the LAST press is what the user
+                // sees going away, one press at a time, even when an earlier
+                // press of the run is still ink (captures c006902, c006906).
+                if let Some(glyph) = self.press_glyphs.last().cloned() {
+                    if !glyph.is_empty() && self.ansi_mirror.ends_with(&glyph) {
+                        let erase = glyph.encode_utf16().count() as u32;
+                        self.ansi_mirror
+                            .truncate(self.ansi_mirror.len() - glyph.len());
+                        self.presses.pop();
+                        self.press_glyphs.pop();
+                        match self.presses.last().copied() {
+                            Some(kar) => self.armed = Some(kar),
+                            None => self.clear_run(),
+                        }
+                        self.previous = self.word.shown.clone();
+                        return Edit::replace(erase, "");
+                    }
+                }
+                // No ink of our own behind the caret: the buffer decides.
                 let after = avro_ansi::delphi::convert_engine(&self.word.shown);
                 let edit = diff(&self.ansi_mirror, &after);
+                self.clear_run();
                 self.ansi_mirror = after;
                 self.previous = self.word.shown.clone();
                 return edit;
             }
+            self.clear_run();
             return Edit::swallow();
         }
 
@@ -879,21 +923,14 @@ impl Core {
                 self.emit(&text, true, forget, None)
             }
             Emit::Stream(text) => {
-                let glyph = avro_ansi::delphi::convert_engine(&text);
+                let glyph = self.stream_glyph(&text);
                 if glyph.is_empty() {
                     return Edit::swallow();
                 }
+                self.press_glyphs.push(glyph.clone());
                 self.ansi_mirror.push_str(&glyph);
                 self.previous = self.word.shown.clone();
                 Edit::append(glyph)
-            }
-            Emit::Silent(text) => {
-                if !text.is_empty() {
-                    self.word.push(&text);
-                    self.word.shown.push_str(&text);
-                }
-                self.previous = self.word.shown.clone();
-                Edit::swallow()
             }
             Emit::Consume => Edit::swallow(),
             Emit::Pass => {

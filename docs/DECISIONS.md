@@ -645,6 +645,25 @@ popped (which is what Delphi's own branch does, harmlessly there, because
 `ParseAndSendNow` recomputes from the buffer when no ink run is live) made the
 next key erase two characters and retype the word (`c006001` wanted `0|K`).
 
+**Modifiers everywhere, and the kar's own glyph (blocks 21 to 23).** Block 21
+repeats the modifier pass on the six layouts block 18 did not reach, block 22
+puts a modifier inside a reph or phala tail on Jatiya, and block 23 presses a
+pre-base kar on its own (word start, after a letter, twice, before a space).
+Two old-engine corrections came out of them. A streamed kar must render the
+*attached* form once a letter is on screen: Delphi's `StreamGlyph` probes with
+two consonants (`Convert("কর" + kar)` keeps first + glyph + last), so `জ` + `ৈ`
+is `R‰`, not the word-initial `Rˆ`. And every press of a kar is its own ink —
+`জ` + `ৈ` + `ৈ` is `R‰‰`, and one backspace pops one of them — so the run now
+records a glyph per press (`KarPressAns`) and the backspace erases exactly the
+last one.
+
+**Known gap: the splice anchor.** When a *different* pre-base kar is pressed
+while ink is live and a consonant then binds the last press, Delphi re-inserts
+the frozen glyphs at their anchor (`AnsiSplice`, `KarAnchor`). The port appends
+without that anchor, so block 24 (`j,ে,ি,j` → `R‡wR`) fails; the capture is
+kept in `oracle/capture/*.24.tsv` and deliberately left out of the corpus until
+the splice is ported (R-D5: a green run must not speak for it).
+
 **The converter was part of the port.** `poriborton` follows the same chart but
 not the same choice on every row: measured against the captured Delphi
 converter (`AvroOracle.exe convert ansi`, block 15) it differs on 16 of 238 rows
