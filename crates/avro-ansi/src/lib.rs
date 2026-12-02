@@ -16,8 +16,10 @@
 //!
 //! The named variants [`AnsiVariant::V1`]–[`AnsiVariant::V7`] are **user
 //! mapping files** in the shipped app (the registry stores `AnsiVersion`, the
-//! unit keeps it, and the picker lists files), not built-in tables, so they
-//! report [`AnsiError::MappingFileNeeded`] until that loader exists.
+//! unit keeps it, and the picker lists files), not built-in tables.
+//! [`mapping::Mapping::from_json`] reads one, and [`delphi::convert_with`] runs
+//! the converter from it; [`to_ansi`], which takes only a variant name, still
+//! reports [`AnsiError::MappingFileNeeded`] because a name is not a file.
 //!
 //! [`to_unicode`] has nothing to delegate to yet: the Delphi unit converts one
 //! way, and `clsBijoy2000ToUnicode` is a separate unit that is not ported.
@@ -28,6 +30,7 @@ use std::fmt;
 
 mod bijoy2000_table;
 pub mod delphi;
+pub mod mapping;
 
 /// The ANSI mapping variants Avro ships (work package 1.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

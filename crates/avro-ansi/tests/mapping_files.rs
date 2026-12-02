@@ -1,0 +1,132 @@
+//! An `Ansi V1` … `Ansi V7` mapping file, loaded the way the app loads one.
+//!
+//! `delphi_converter.rs` holds the built-in table to the captured bytes. This
+//! file covers the other half of the setting: the converter runs from whatever
+//! mapping file the user picked, so its glyph table and its replacement lists
+//! have to come from that file (R-D21).
+//!
+//! The second test reads the seven files Avro ships. They live in the app's
+//! checkout beside this repo, not in it, so the test stands down when the
+//! checkout is not there (the same assumption `oracle/build.sh` makes) and
+//! checks a property instead of a golden: with any of the seven files the
+//! converter must return ANSI text — no `#$`/`#{` notation left over and no
+//! Bengali code point.
+
+use avro_ansi::delphi::convert_with;
+use avro_ansi::mapping::Mapping;
+
+/// Minimal mapping file: two hex spellings, one constant reference, a
+/// placeholder row, and both replacement lists.
+const FIXTURE: &str = r##"{
+    "Metadata": { "Encoding": "ANSI test" },
+    "Constants": {
+        "Consonants": {
+            "A_Reph": { "UnicodeKey": "", "Value": "" },
+            "A_K": { "UnicodeKey": "#$0995", "Value": "#$0058" },
+            "A_Quote": { "UnicodeKey": "#$201C", "Value": "#$0171" }
+        },
+        "Symbols": {
+            "A_Taka": { "UnicodeKey": "#$09F3", "Value": "#$24" }
+        },
+        "VowelsAndKars": {
+            "A_UKar1": { "UnicodeKey": "#$09C1", "Value": "#$79" },
+            "A_AA": { "UnicodeKey": "#$0986", "Value": "#$41#$76" }
+        }
+    },
+    "PreReplacements": [
+        { "Key": "#$201C", "Value": "#{A_Quote}", "Comment": "quotes first" }
+    ],
+    "FullFormReplacements": [
+        { "Key": "#$09A8#$09CD#$09A4", "Value": "#$5A#$A5", "Comment": "nta" }
+    ],
+    "PostReplacements": [
+        { "Key": "#$0058#$0079", "Value": "#$0078", "Comment": "final" }
+    ]
+}"##;
+
+#[test]
+fn a_mapping_file_replaces_the_glyph_table() {
+    let mapping = Mapping::from_json(FIXTURE).expect("the fixture parses");
+    assert_eq!(mapping.encoding, "ANSI test");
+
+    // `#$0058` is the file's glyph for ক — the built-in table has `K`.
+    assert_eq!(convert_with(&mapping, "ক"), "X");
+    // `#$41#$76` is a two-character value.
+    assert_eq!(convert_with(&mapping, "আ"), "Av");
+    // A placeholder row is not a glyph: nothing is substituted for it.
+    assert_eq!(mapping.glyph("A_Reph"), "");
+    assert_eq!(mapping.glyph("A_UKar1"), "y");
+
+    // The replacement lists belong to the file: ৳ comes from `Constants` via
+    // the derived full forms, and both custom passes run.
+    assert_eq!(convert_with(&mapping, "৳"), "$");
+    // Pre: the quote becomes the file's `A_Quote` glyph (U+0171).
+    assert_eq!(convert_with(&mapping, "“"), "\u{171}");
+    assert_eq!(convert_with(&mapping, "ন্\u{9a4}"), "Z\u{a5}");
+    // Post: `Xy` collapses to `x`.
+    assert_eq!(convert_with(&mapping, "ু"), "y");
+    assert_eq!(convert_with(&mapping, "কু"), "x");
+}
+
+#[test]
+fn a_mapping_file_that_is_not_one_is_an_error() {
+    assert!(Mapping::from_json("not json").is_err());
+    assert!(Mapping::from_json(r#"{"Metadata": {}}"#).is_err());
+}
+
+/// The seven files Avro ships under `assets`, checked for the property that
+/// matters when someone types with them selected: the converter always returns
+/// ANSI text.
+#[test]
+fn every_shipped_mapping_file_converts_to_ansi() {
+    let assets = std::path::Path::new(r"C:\Users\rasel\Desktop\Avro-Dev\assets");
+    if !assets.is_dir() {
+        eprintln!("no Avro checkout at {}: standing down", assets.display());
+        return;
+    }
+    let Ok(corpus) = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../oracle/capture/texts.15.tsv"
+    )) else {
+        eprintln!("no block-15 texts: standing down");
+        return;
+    };
+    let texts: Vec<&str> = corpus
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(_, text)| text))
+        .collect();
+
+    let mut checked = 0;
+    for entry in std::fs::read_dir(assets).expect("the assets directory reads") {
+        let path = entry.expect("an entry").path();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !name.starts_with('V') || !name.ends_with(".json") {
+            continue;
+        }
+        let json = std::fs::read_to_string(&path).expect("the mapping file reads");
+        let mapping = Mapping::from_json(&json).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(
+            mapping.constants().len() > 100,
+            "{name}: a mapping file registers its glyphs"
+        );
+
+        for text in &texts {
+            let ansi = convert_with(&mapping, text);
+            assert!(
+                !ansi.contains("#$") && !ansi.contains("#{"),
+                "{name}: {text:?} left the file's notation behind: {ansi:?}"
+            );
+            assert!(
+                !ansi.chars().any(|c| ('\u{980}'..='\u{9ff}').contains(&c)),
+                "{name}: {text:?} kept a Bengali code point: {ansi:?}"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 7, "every shipped ANSI version was checked");
+}

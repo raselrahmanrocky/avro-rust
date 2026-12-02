@@ -200,6 +200,17 @@ capture cannot depend on how the machine was left.
   and the consonant that binds only the last press (`c0068xx`/`c0069xx`) —
   `j,ে,ি,j` is `R‡wR`, which needs `AnsiSplice`'s anchor to keep the frozen
   glyph in the position it was typed at.
+- **The seven ANSI mapping files are read, not compiled in (block 15, per
+  version):** `AvroOracle convert ansi … <mapping.json>` captures what
+  `clsUnicodeToBijoy2000` returns with `Ansi V1` … `Ansi V7` loaded
+  (`converted.15.v1.tsv` … `v7`, same 239 strings as the built-in capture), and
+  `avro-ansi::mapping` reads the same files: `Constants` plus
+  `PreReplacements`, `FullFormReplacements` and `PostReplacements`.
+  `convert_with` matches 235/239 (V1), 235 (V2), 237 (V3), 237 (V4), 237 (V5),
+  235 (V6) and 228 (V7). What remains is the files' rule sections —
+  `VowelRules` with `ConsonantGroups`, `RaPhalaGroups` with `RfolaRules`, and
+  `KarCorrections` — and the engine wiring that would let a typing session pick
+  a file at all; neither is done, and R-D21 records the boundary.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and

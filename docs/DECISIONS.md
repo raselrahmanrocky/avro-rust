@@ -27,6 +27,7 @@ cannot see.
 | R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
 | R-D19 | ANSI/Bijoy output is captured and now ported | in force |
 | R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
+| R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
 
 ---
 
@@ -524,6 +525,42 @@ the engines agree on them.
 fails the test instead of quietly typing wrong glyphs. Fourteen presses per
 layout still leaves the number row, the numpad, AltGr and most shifted keys
 unreplayed.
+
+## R-D21: An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in
+
+**Decision.** `avro-ansi::mapping` parses one of the seven mapping files the app
+ships in `assets` and the converter runs from it: `Mapping::from_json` reads
+`Constants` (every `A_…` name, its category and its ANSI text, in the file's own
+`#$XXXX` / `#{A_Name}` notation) and the three replacement lists
+(`PreReplacements`, `FullFormReplacements`, `PostReplacements`), and
+`delphi::convert_with` / `convert_engine_with` take that `Mapping` instead of the
+built-in table. `to_ansi(…, Bijoy2000)` and `convert` still mean the built-in
+table, so every earlier capture keeps its meaning.
+
+**Why.** The shipped app has no compiled-in version: `uAnsiEngineManager` parses
+a file and the converter's whole table becomes that file's, so a version is a
+file and nothing else. A rewrite that only knows the built-in table types the
+wrong glyphs as soon as the user picks another version.
+
+**Where this stands, measured.** `AvroOracle convert ansi <texts> <out>
+<mapping.json>` now loads a file too, so each version has its own captured truth
+(`oracle/capture/converted.15.v1.tsv` … `v7`, same 239 strings as
+`converted.15.tsv`). Against those, with the table and the replacement lists
+read from the file, the converter matches 235 (V1), 235 (V2), 237 (V3), 237 (V4),
+237 (V5), 235 (V6) and 228 (V7) of 239 rows. The rows that still differ are the
+ones the file's *rule* sections decide — `VowelRules` (a u/u-u/rri kar's form
+picked from `BaseLineLeft`/`BaseLineRight`/`Conjunction`/`RuClusters`/
+`Customkar1`/`RaPhalas`), `RaPhalaGroups` with `RfolaRules` (which r-phala glyph
+a conjunct takes, V7's six variants) and `KarCorrections`. Those sections are
+parsed by neither side of this port, and a rule half-applied would be worse than
+an absent one (R-D5): the port applies the file's *data* and says so, rather than
+matching some of its rules silently.
+
+**Not yet wired.** `avro-core` still converts through the built-in table: an
+`OutputMode::Ansi` engine has no mapping to select, so nothing in the shipped
+engines reads a version file yet. The next step is the settings field and the
+`OldEngine`/`ModernEngine` path that pass a loaded `Mapping` down to
+`convert_engine_with`.
 
 ## R-D20: The Delphi converter is ported, and it is the conversion the engine uses
 

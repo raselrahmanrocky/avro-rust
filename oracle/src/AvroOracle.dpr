@@ -10,7 +10,7 @@
 
   Usage:
       AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi]
-      AvroOracle.exe convert <unicode|ansi> <texts.tsv> <converted.tsv>
+      AvroOracle.exe convert <unicode|ansi> <texts.tsv> <converted.tsv> [mapping.json]
 
   The second form runs `TUnicodeToBijoy2000` itself, with no layout and no
   engine: `texts.tsv` is `id<TAB>unicode text` and `converted.tsv` is
@@ -52,6 +52,7 @@ program AvroOracle;
 uses
   System.SysUtils,
   System.Classes,
+  System.IOUtils,
   System.Generics.Collections,
   Winapi.Windows,
   Vcl.Forms,
@@ -274,7 +275,7 @@ begin
 end;
 
 var
-  LayoutPath, Style, KeysFile, OutFile, Mode: string;
+  LayoutPath, Style, KeysFile, OutFile, Mode, MappingFile: string;
   Converter: TUnicodeToBijoy2000;
   TextFile, ConvertedFile, TextId, Source: string;
   TextInput, TextOutput: TStringList;
@@ -298,6 +299,11 @@ begin
     ConvertedFile := ParamStr(4);
     ApplyDefaultSettings;
     ResetAnsiToDefaults;
+    { An ANSI mapping file (`Ansi V1` … `Ansi V7` in the shipped assets) is
+      the whole engine for the converter: loading one replaces the compiled-in
+      default table, exactly as the version picker does. }
+    if ParamCount >= 5 then
+      LoadAnsiMappingFromJSON(TFile.ReadAllText(ParamStr(5), TEncoding.UTF8));
     TextInput := TStringList.Create;
     TextOutput := TStringList.Create;
     Converter := TUnicodeToBijoy2000.Create;
@@ -340,6 +346,9 @@ begin
   Mode := 'unicode';
   if ParamCount >= 5 then
     Mode := ParamStr(5);
+  MappingFile := '';
+  if ParamCount >= 6 then
+    MappingFile := ParamStr(6);
   if (not SameText(Mode, 'unicode')) and (not SameText(Mode, 'ansi')) then
   begin
     Writeln('oracle: unknown output mode ', Mode, ' (expected unicode or ansi)');
@@ -351,6 +360,8 @@ begin
     first-run install writes it. }
   if SameText(Mode, 'ansi') then
     OutputIsBijoy := 'YES';
+  if MappingFile <> '' then
+    LoadAnsiMappingFromJSON(TFile.ReadAllText(MappingFile, TEncoding.UTF8));
   InstallModifierShims;
 
   { LoadLayout uses the VCL XML document, whose MSXML backend needs COM and a

@@ -112,6 +112,18 @@ presses a pre-base kar on its own (`c0066xx`/`c0067xx`), and block 24 the
 layouts, block 22 from the Jatiya fixture, and blocks 23 and 24 from Avro Easy,
 captured with `ansi` like the rest.
 
+Both forms take an optional final argument naming an ANSI mapping file, which
+is loaded with `LoadAnsiMappingFromJSON` before anything runs:
+
+```
+./oracle/bin/AvroOracle.exe convert ansi texts.tsv out.tsv "<assets>/V3 (STM & Soumili).json"
+```
+
+The seven files the app ships (`assets/V1 … V7*.json`) are captured that way in
+`converted.15.v1.tsv` … `converted.15.v7.tsv`, over the same 239 strings as the
+built-in capture `converted.15.tsv`, so a version's truth is that version's
+engine and not the built-in table's.
+
 The importer replays each edit stream to compute `final`, maps virtual keys to
 the corpus's logical key names, and labels every line `"source": "delphi"`.
 Virtual key 1 has no layout name, so it is spelled `"unmapped"` rather than
