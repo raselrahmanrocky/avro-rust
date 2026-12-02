@@ -636,6 +636,15 @@ three-character tail for the erase width and types the saved consonant, so
 `j,v,g,k,backspace` is `2|Z`, not the whole-word diff the port emitted (which
 erased one glyph). Phala tails and their backspaces already matched.
 
+Block 20 types one more key after each tail backspace (`c0059xx` modern,
+`c0060xx` old), and that is where a second half of the rule showed: the edit
+leaves the screen equal to the buffer's conversion, so the old engine's
+`ansi_mirror` — its baseline for the next key's diff — has to be reset to
+`convert(buffer)` in the same press. Leaving it at the stream that was just
+popped (which is what Delphi's own branch does, harmlessly there, because
+`ParseAndSendNow` recomputes from the buffer when no ink run is live) made the
+next key erase two characters and retype the word (`c006001` wanted `0|K`).
+
 **The converter was part of the port.** `poriborton` follows the same chart but
 not the same choice on every row: measured against the captured Delphi
 converter (`AvroOracle.exe convert ansi`, block 15) it differs on 16 of 238 rows

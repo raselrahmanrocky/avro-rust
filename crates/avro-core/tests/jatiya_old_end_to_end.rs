@@ -278,6 +278,14 @@ fn ansi_backspace_of_a_reph_tail_types_the_consonant_again() {
         "\u{995}\u{9a4}",
         "only the reph left the buffer"
     );
+    assert_eq!(screen.text, "KZ", "the screen is the conversion again");
+
+    // The next key diffs against the screen it left behind, not the popped
+    // glyph: captured as `0|K` (c006001), not an erase-and-retype.
+    screen.press(&mut engine, "J", false);
+    assert_eq!(screen.edits[5].erase, 0);
+    assert_eq!(screen.edits[5].insert, "K");
+    assert_eq!(screen.text, "KZK");
 }
 
 fn press<E: Engine>(engine: &mut E, vk: u32) -> Edit {

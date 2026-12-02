@@ -179,7 +179,10 @@ capture cannot depend on how the machine was left.
   its backspace (`c0055xx` modern, `c0056xx` old). The reph-tail backspace is
   what they caught: Delphi erases the converted width of the three-character
   tail and types the consonant again (`2|Z`) instead of diffing the surviving
-  word, and the old engine now does the same.
+  word, and the old engine now does the same. Block 20 presses one more key
+  after each of those backspaces (`c0059xx` modern, `c0060xx` old): it is what
+  shows the engine's screen baseline survives the edit, rather than diffing the
+  next key against the glyph that just left.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and
@@ -205,8 +208,8 @@ behaviour; the rule is R-D5.
 ### Still open
 
 No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (577
-cases, 208 of them ANSI). What the checklist still does **not** cover:
+behind it, in both styles, and all seven shipped layouts are replayed (593
+cases, 224 of them ANSI). What the checklist still does **not** cover:
 
 - ANSI combinations: blocks 18 and 19 hold a held modifier and a reph/phala
   tail, but always one at a time on Jatiya — no capture presses a kar inside a

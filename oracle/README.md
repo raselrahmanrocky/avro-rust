@@ -92,13 +92,16 @@ fixture:
 
 ```
 for style in modern old; do
-  for block in 18 19; do
+  for block in 18 19 20; do
     ./oracle/bin/AvroOracle.exe "$LAYOUT" $style \
       oracle/capture/keys.$style.$block.tsv \
       oracle/capture/edits.$style.$block.tsv ansi
   done
 done
 ```
+
+Block 20 types one more key after each reph and phala backspace, so the engine's
+screen baseline after those edits is captured too, not just the edit itself.
 
 The importer replays each edit stream to compute `final`, maps virtual keys to
 the corpus's logical key names, and labels every line `"source": "delphi"`.
