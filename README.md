@@ -33,6 +33,12 @@ harness, including 360 ANSI cases across the seven layouts, both fixed-layout
 styles, held modifiers, the reph/phala tails and the kar's own glyphs and
 splice.
 
+The ANSI mapping is a file, as it is in the shipped app: `AnsiMapping` (default =
+the built-in table) is set per engine with `Engine::set_ansi_mapping`, and
+`avro_ansi::mapping::Mapping::from_file` reads any of the shipped `Ansi V1` …
+`Ansi V7` files. Every one of the seven converts its captured 239 strings
+exactly (`tests/mapping_files.rs`).
+
 ## What is NOT in this repo
 
 - **Hand-written phonetic and dictionary logic.** `ModernEngine` / `OldEngine`

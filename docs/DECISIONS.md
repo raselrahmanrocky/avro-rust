@@ -542,25 +542,41 @@ a file and the converter's whole table becomes that file's, so a version is a
 file and nothing else. A rewrite that only knows the built-in table types the
 wrong glyphs as soon as the user picks another version.
 
-**Where this stands, measured.** `AvroOracle convert ansi <texts> <out>
-<mapping.json>` now loads a file too, so each version has its own captured truth
-(`oracle/capture/converted.15.v1.tsv` … `v7`, same 239 strings as
-`converted.15.tsv`). Against those, with the table and the replacement lists
-read from the file, the converter matches 235 (V1), 235 (V2), 237 (V3), 237 (V4),
-237 (V5), 235 (V6) and 228 (V7) of 239 rows. The rows that still differ are the
-ones the file's *rule* sections decide — `VowelRules` (a u/u-u/rri kar's form
-picked from `BaseLineLeft`/`BaseLineRight`/`Conjunction`/`RuClusters`/
-`Customkar1`/`RaPhalas`), `RaPhalaGroups` with `RfolaRules` (which r-phala glyph
-a conjunct takes, V7's six variants) and `KarCorrections`. Those sections are
-parsed by neither side of this port, and a rule half-applied would be worse than
-an absent one (R-D5): the port applies the file's *data* and says so, rather than
-matching some of its rules silently.
+**A file overrides, it does not replace.** `uAnsiEngineManager` keeps the
+compiled registry and the file supplies overrides (`AnsiOverrides`), so an empty
+`Value` means "keep the built-in glyph" — V3's `A_Taka` is empty and ৳ still
+becomes `$` — and a row may give only one side (V7's `A_Dari` has a `Value` and
+no `UnicodeKey`). The loader starts from the built-in table and applies only
+non-empty values; reading a file as a complete table loses those rows.
 
-**Not yet wired.** `avro-core` still converts through the built-in table: an
-`OutputMode::Ansi` engine has no mapping to select, so nothing in the shipped
-engines reads a version file yet. The next step is the settings field and the
-`OldEngine`/`ModernEngine` path that pass a loaded `Mapping` down to
-`convert_engine_with`.
+**The rule sections are applied, not approximated.** All three run the way
+`Convert` runs them: `VowelRules` as three passes over the u/u-u/rri kars — the
+`pre` pass on raw Unicode before `DeNormalize`, the main pass after
+`ReArrangeReph`, and the `post` pass after `Consonants`, each occurrence
+resolved by `FindBestClusterMatch`/`MatchGroupLength` against `ConsonantGroups`
+and `RaPhalaGroups` with the `matchMode`/`process` fields honoured; `RfolaRules`
+as `MatchRfola`'s tail match (context group first, then `replaceLen`, then the
+hardcoded fallback); and `KarCorrections` before the sanitising pass.
+
+**Where this stands, measured.** `AvroOracle convert ansi <texts> <out>
+<mapping.json>` loads a file too, so each version has its own captured truth
+(`oracle/capture/converted.15.v1.tsv` … `v7`, same 239 strings as
+`converted.15.tsv`). Against those the converter matches **239 of 239 on all
+seven versions**, and `tests/mapping_files.rs` holds it there (the test stands
+down when the app checkout is absent, because the mapping files live there and
+the captures live here).
+
+**A session picks one.** `avro-core` carries an `AnsiMapping` (built-in by
+default, `Arc`-backed because a mapping is large and copied per engine), settable
+through `Engine::set_ansi_mapping` and the inherent setter on both engines; every
+conversion an engine makes goes through `convert_engine_with`, so the word diff,
+the kar run and the backspace ladder all follow the selected file.
+`Mapping::from_file` reads a shipped `Ansi V1` … `Ansi V7` file, and
+`tests/ansi_mapping.rs` types with a file whose ক is `X` to show the edits
+follow it. It is *not* part of `TypingSettings`: that struct is `Copy` and is
+written by the settings dialog, while the mapping is the version picker's
+choice — one value per engine, switched the way `uAnsiEngineManager` switches
+them.
 
 ## R-D20: The Delphi converter is ported, and it is the conversion the engine uses
 

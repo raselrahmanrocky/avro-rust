@@ -55,7 +55,7 @@ pub use key::{KeyEvent, Modifiers, Phase};
 pub use modern::ModernEngine;
 pub use old::OldEngine;
 pub use state::{DeadKey, KarState, State};
-pub use typing::{TRACK_LEN, TypingSettings};
+pub use typing::{AnsiMapping, TRACK_LEN, TypingSettings};
 
 /// How committed text is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

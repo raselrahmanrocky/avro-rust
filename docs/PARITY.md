@@ -204,13 +204,21 @@ capture cannot depend on how the machine was left.
   version):** `AvroOracle convert ansi … <mapping.json>` captures what
   `clsUnicodeToBijoy2000` returns with `Ansi V1` … `Ansi V7` loaded
   (`converted.15.v1.tsv` … `v7`, same 239 strings as the built-in capture), and
-  `avro-ansi::mapping` reads the same files: `Constants` plus
-  `PreReplacements`, `FullFormReplacements` and `PostReplacements`.
-  `convert_with` matches 235/239 (V1), 235 (V2), 237 (V3), 237 (V4), 237 (V5),
-  235 (V6) and 228 (V7). What remains is the files' rule sections —
-  `VowelRules` with `ConsonantGroups`, `RaPhalaGroups` with `RfolaRules`, and
-  `KarCorrections` — and the engine wiring that would let a typing session pick
-  a file at all; neither is done, and R-D21 records the boundary.
+  `avro-ansi::mapping` reads the same files and runs them as the engine does: a
+  file is an override layer over the compiled table (`Constants`), plus
+  `PreReplacements`/`FullFormReplacements`/`PostReplacements`, `VowelRules`
+  with `ConsonantGroups` (the `pre`, main and `post` cluster passes),
+  `RaPhalaGroups` with `RfolaRules` (the `MatchRfola` tail match and its
+  fallback) and `KarCorrections`. `convert_with` matches **239/239 on every one
+  of the seven versions**, and `tests/mapping_files.rs` holds it there against
+  the captures.
+
+  The engines type with the mapping they are given too: `AnsiMapping` (in
+  `avro-core`, default = the built-in table) is set through
+  `Engine::set_ansi_mapping` or the inherent setter on both engines, and every
+  conversion the engine makes — the word diff, the kar run, the backspace
+  ladder — goes through `convert_engine_with`. `tests/ansi_mapping.rs` types
+  with a file whose ক is `X` and shows the edit follows it.
 - **The converter that half needs is ported (block 15):** `AvroOracle.exe
   convert ansi` captured `TUnicodeToBijoy2000.Convert` itself for 238 strings —
   every glyph the seven layouts can type plus these sequences — and

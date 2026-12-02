@@ -14,10 +14,70 @@ use crate::chars::{
     B_OIKAR, B_OKAR, B_OU, B_OUKAR, B_RRI, B_RRIKAR, B_U, B_UKAR, B_UU, B_UUKAR, is_kar,
     is_pure_consonant,
 };
+use std::sync::Arc;
+
+use avro_ansi::mapping::Mapping;
+
 use crate::{Edit, KeyEvent};
 
 /// The size of the look-back window (`TrackL` in the Pascal).
 pub const TRACK_LEN: usize = 100;
+
+/// The ANSI mapping a session types with (R-D21).
+///
+/// The default is the compiled-in table, which is what the app uses until the
+/// user picks a version file; loading one of the shipped `Ansi V1` … `Ansi V7`
+/// files replaces the whole glyph table and the rules that shape it. It is held
+/// behind an [`Arc`] so copying it (a settings change, a second engine) is
+/// cheap.
+#[derive(Debug, Clone)]
+pub struct AnsiMapping(Arc<Mapping>);
+
+impl Default for AnsiMapping {
+    fn default() -> Self {
+        Self(Arc::new(Mapping::builtin().clone()))
+    }
+}
+
+impl AnsiMapping {
+    /// A mapping a caller already parsed.
+    #[must_use]
+    pub fn new(mapping: Mapping) -> Self {
+        Self(Arc::new(mapping))
+    }
+
+    /// The compiled-in table (`Bijoy 2000`).
+    #[must_use]
+    pub fn builtin() -> Self {
+        Self::default()
+    }
+
+    /// The mapping itself.
+    #[must_use]
+    pub fn mapping(&self) -> &Mapping {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for AnsiMapping {
+    type Target = Mapping;
+
+    fn deref(&self) -> &Mapping {
+        &self.0
+    }
+}
+
+impl From<&AnsiMapping> for AnsiMapping {
+    fn from(mapping: &AnsiMapping) -> Self {
+        mapping.clone()
+    }
+}
+
+impl std::fmt::Display for AnsiMapping {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0.encoding)
+    }
+}
 
 /// The reph key's value: `র` + hasanta.
 pub(crate) const REPH: &str = "\u{09B0}\u{09CD}";

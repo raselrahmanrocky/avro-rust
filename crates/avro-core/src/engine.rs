@@ -2,6 +2,7 @@
 
 use avro_layout::{LayoutError, LayoutId};
 
+use crate::typing::AnsiMapping;
 use crate::{Edit, KeyEvent, OutputMode, State};
 
 /// The engine: all language behaviour lives here, no OS behaviour does.
@@ -24,6 +25,11 @@ pub trait Engine {
 
     /// Switches the output encoding.
     fn set_mode(&mut self, mode: OutputMode);
+
+    /// Switches the ANSI mapping: the built-in table, or one of the shipped
+    /// `Ansi V1` … `Ansi V7` files (R-D21). A mode that is not ANSI ignores it
+    /// until it becomes the active mode.
+    fn set_ansi_mapping(&mut self, mapping: AnsiMapping);
 }
 
 /// Phase 0 implementation: tracks layout, mode and state, produces no edits.
@@ -34,6 +40,7 @@ pub trait Engine {
 #[derive(Debug, Default)]
 pub struct StubEngine {
     state: State,
+    mapping: AnsiMapping,
 }
 
 impl StubEngine {
@@ -66,6 +73,10 @@ impl Engine for StubEngine {
 
     fn set_mode(&mut self, mode: OutputMode) {
         self.state.mode = mode;
+    }
+
+    fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
+        self.mapping = mapping;
     }
 }
 

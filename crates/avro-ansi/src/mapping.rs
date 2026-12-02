@@ -25,6 +25,8 @@ use crate::bijoy2000_table::REGISTRY;
 pub enum MappingError {
     /// The file is not JSON.
     Json(String),
+    /// The file could not be read.
+    Io(String),
     /// The file parses but has no `Constants` object.
     NoConstants,
     /// A constant's `Value` or `UnicodeKey` is not a string.
@@ -35,6 +37,7 @@ impl std::fmt::Display for MappingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Json(message) => write!(formatter, "not a mapping file: {message}"),
+            Self::Io(message) => write!(formatter, "cannot read the mapping file: {message}"),
             Self::NoConstants => write!(formatter, "no Constants section"),
             Self::BadConstant(name) => write!(formatter, "constant {name} is not a string"),
         }
@@ -59,6 +62,64 @@ pub struct Constant {
 /// One replacement row: `(from, to)` in the mapping's own notation, decoded.
 pub type Replacement = (String, String);
 
+/// One `VowelRules[kar].mappings` entry: which cluster a kar reacts to and
+/// which form it takes.
+#[derive(Debug, Clone, Default)]
+pub struct VowelMapping {
+    /// A consonant, or the name of a `ConsonantGroups`/`RaPhalaGroups` group.
+    pub consonants: String,
+    /// The glyph text the kar becomes.
+    pub value: String,
+    /// The alternate form a backspace-toggle selects.
+    pub alt: String,
+    /// `toggle: "backspace"` — the alternate form is reachable by backspacing.
+    pub toggle_backspace: bool,
+    /// `0` = match the whole cluster, `1` = match only its last character.
+    pub match_mode: u8,
+    /// `pre` or `post`; empty means the main pass.
+    pub process: String,
+}
+
+/// `VowelRules[<kar>]`: the forms a u/u-u/rri kar takes.
+#[derive(Debug, Clone, Default)]
+pub struct VowelRule {
+    /// The kar the rule is about, decoded (`ু`, `ূ`, `ৃ`).
+    pub kar: String,
+    /// The form with no matching consonant in front of it.
+    pub default: String,
+    /// The forms the cluster picks.
+    pub mappings: Vec<VowelMapping>,
+}
+
+/// One `RfolaRules` entry: which conjunct gets which r-phala glyph.
+#[derive(Debug, Clone, Default)]
+pub struct RfolaRule {
+    /// The `ConsonantGroups` group whose tail must match.
+    pub consonants: String,
+    /// The r-phala glyph text.
+    pub value: String,
+    /// The glyph when the consonant is a half form.
+    pub half_value: String,
+    /// How much of the output the rule replaces; `> 2` also takes the
+    /// consonant before the r-phala.
+    pub replace_len: usize,
+    /// A group the third character back must belong to, for the variant.
+    pub context_group: String,
+    /// The glyph the context variant picks.
+    pub context_value: String,
+}
+
+/// One `KarCorrections` entry: a glyph and the kar after it that it changes.
+#[derive(Debug, Clone, Default)]
+pub struct KarCorrection {
+    /// The glyph in front of the kar.
+    pub char_str: String,
+    /// The kar the correction replaces.
+    pub from: String,
+    /// The kar it becomes.
+    pub to: String,
+}
+
 /// A parsed mapping file.
 #[derive(Debug, Clone, Default)]
 pub struct Mapping {
@@ -72,6 +133,16 @@ pub struct Mapping {
     pub full_form_replacements: Vec<Replacement>,
     /// `PostReplacements`: applied after the stages.
     pub post_replacements: Vec<Replacement>,
+    /// `VowelRules`: the per-kar cluster rules.
+    pub vowel_rules: Vec<VowelRule>,
+    /// `RfolaRules`: the r-phala choices, in the file's order.
+    pub rfola_rules: Vec<RfolaRule>,
+    /// `KarCorrections`: the post-pass kar fixes.
+    pub kar_corrections: Vec<KarCorrection>,
+    /// `RaPhalaGroups`: group name → ANSI glyph texts.
+    pub ansi_groups: HashMap<String, Vec<String>>,
+    /// `ConsonantGroups`: group name → Unicode cluster texts.
+    pub consonant_groups: HashMap<String, Vec<String>>,
 }
 
 impl Mapping {
@@ -149,6 +220,40 @@ impl Mapping {
         rows
     }
 
+    /// The rule for one kar, if the file has one.
+    #[must_use]
+    pub fn vowel_rule(&self, kar: char) -> Option<&VowelRule> {
+        self.vowel_rules
+            .iter()
+            .find(|rule| rule.kar.starts_with(kar))
+    }
+
+    /// The longest entry of `group` that ends at `end` in `text` (`MatchGroupLength`
+    /// over both group maps), with `0` for no match.
+    #[must_use]
+    pub fn group_match_len(&self, text: &[char], end: usize, group: &str) -> usize {
+        let mut best = 0;
+        for entries in [
+            self.ansi_groups.get(group),
+            self.consonant_groups.get(group),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for entry in entries {
+                let entry: Vec<char> = entry.chars().collect();
+                if entry.is_empty() || entry.len() > end + 1 {
+                    continue;
+                }
+                let start = end + 1 - entry.len();
+                if text[start..=end] == entry[..] && !has_hasanta_before(text, start) {
+                    best = best.max(entry.len());
+                }
+            }
+        }
+        best
+    }
+
     /// The ANSI text a registered name stands for; `""` when the file has no
     /// such row (a mapping may drop glyphs the built-in table has).
     #[must_use]
@@ -162,6 +267,18 @@ impl Mapping {
     #[must_use]
     pub fn constants(&self) -> &[Constant] {
         &self.constants
+    }
+
+    /// Reads and parses one of the shipped `Ansi V1` … `Ansi V7` files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MappingError`] when the file cannot be read or is not a
+    /// mapping file.
+    pub fn from_file(path: &std::path::Path) -> Result<Self, MappingError> {
+        let text =
+            std::fs::read_to_string(path).map_err(|error| MappingError::Io(error.to_string()))?;
+        Self::from_json(&text)
     }
 
     /// Parses a mapping file's JSON.
@@ -186,47 +303,68 @@ impl Mapping {
             .and_then(Value::as_object)
             .ok_or(MappingError::NoConstants)?;
 
-        let mut constant_rows: Vec<Constant> = Vec::new();
+        // A file is an **override layer**: `uAnsiEngineManager` keeps the
+        // compiled registry and the file only replaces the values it names
+        // (`AnsiOverrides`). An empty `Value` means "keep the built-in glyph"
+        // — V3's `A_Taka` is empty and still converts ৳ to `$` — and a row may
+        // name only one side (V7's `A_Dari` has a `Value` and no `UnicodeKey`).
+        let mut constant_rows: Vec<Constant> = Self::builtin().constants.clone();
+        let mut by_name: HashMap<String, usize> = constant_rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.name.clone(), index))
+            .collect();
         for (category, group) in sections {
             let Some(group) = group.as_object() else {
                 continue;
             };
             for (name, entry) in group {
-                // A group may carry a placeholder row with no glyph at all
-                // (`A_Reph` in `FirstHalfForms`); the defined row elsewhere is
-                // the one a stage asks for.
                 let text = |field: &str| entry.get(field).and_then(Value::as_str).unwrap_or("");
                 let unicode_key = text("UnicodeKey");
                 let ansi = text("Value");
                 if unicode_key.is_empty() && ansi.is_empty() {
                     continue;
                 }
-                if constant_rows.iter().any(|row| row.name == *name) {
-                    continue;
+                match by_name.get(name) {
+                    Some(index) => {
+                        let new_ansi = decode(ansi, &constant_rows);
+                        let new_bengali = decode(unicode_key, &constant_rows);
+                        let row = &mut constant_rows[*index];
+                        if !ansi.is_empty() {
+                            row.ansi = new_ansi;
+                        }
+                        if !unicode_key.is_empty() {
+                            row.bengali = new_bengali;
+                        }
+                    }
+                    None => {
+                        let bengali = decode(unicode_key, &constant_rows);
+                        constant_rows.push(Constant {
+                            name: name.clone(),
+                            category: category.clone(),
+                            bengali,
+                            ansi: decode(ansi, &constant_rows),
+                        });
+                        by_name.insert(name.clone(), constant_rows.len() - 1);
+                    }
                 }
-                let bengali = decode(unicode_key, &constant_rows);
-                constant_rows.push(Constant {
-                    name: name.clone(),
-                    category: category.clone(),
-                    bengali,
-                    ansi: decode(ansi, &constant_rows),
-                });
             }
         }
 
         let mut mapping = Self {
             encoding,
-            by_name: constant_rows
-                .iter()
-                .enumerate()
-                .map(|(index, row)| (row.name.clone(), index))
-                .collect(),
+            by_name,
             constants: constant_rows,
             ..Self::default()
         };
         mapping.pre_replacements = replacements(&doc, "PreReplacements", &mapping);
         mapping.full_form_replacements = replacements(&doc, "FullFormReplacements", &mapping);
         mapping.post_replacements = replacements(&doc, "PostReplacements", &mapping);
+        mapping.vowel_rules = vowel_rules(&doc, &mapping);
+        mapping.rfola_rules = rfola_rules(&doc, &mapping);
+        mapping.kar_corrections = kar_corrections(&doc, &mapping);
+        mapping.ansi_groups = groups(&doc, "RaPhalaGroups", &mapping);
+        mapping.consonant_groups = groups(&doc, "ConsonantGroups", &mapping);
         Ok(mapping)
     }
 }
@@ -284,6 +422,136 @@ fn replacements(doc: &Value, section: &str, mapping: &Mapping) -> Vec<Replacemen
                 decode(key, &mapping.constants),
                 decode(value, &mapping.constants),
             ))
+        })
+        .collect()
+}
+
+/// `HasHasantaBefore`: whether the character in front of `start` is a hasanta,
+/// looking past zero-width joiners.
+pub(crate) fn has_hasanta_before(text: &[char], start: usize) -> bool {
+    let mut index = start;
+    let mut steps = 0;
+    while index > 0 && matches!(text[index - 1], '\u{200c}' | '\u{200d}') && steps < 64 {
+        index -= 1;
+        steps += 1;
+    }
+    index > 0 && text[index - 1] == '\u{9cd}'
+}
+
+/// `VowelRules`: `{ "<kar>": { "default": …, "mappings": [ … ] } }`.
+fn vowel_rules(doc: &Value, mapping: &Mapping) -> Vec<VowelRule> {
+    let Some(rules) = doc.get("VowelRules").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let text = |value: &Value, field: &str| {
+        value
+            .get(field)
+            .and_then(Value::as_str)
+            .map(|raw| decode(raw, &mapping.constants))
+            .unwrap_or_default()
+    };
+    rules
+        .iter()
+        .map(|(kar, rule)| VowelRule {
+            kar: decode(kar, &mapping.constants),
+            default: text(rule, "default"),
+            mappings: rule
+                .get("mappings")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| VowelMapping {
+                            consonants: text(row, "consonants"),
+                            value: text(row, "value"),
+                            alt: text(row, "alt"),
+                            toggle_backspace: row
+                                .get("toggle")
+                                .and_then(Value::as_str)
+                                .is_some_and(|toggle| toggle == "backspace"),
+                            match_mode: match row.get("matchMode") {
+                                Some(Value::Number(number)) => number
+                                    .as_u64()
+                                    .map_or(0, |mode| u8::try_from(mode).unwrap_or(0)),
+                                Some(Value::String(mode)) => mode.parse().unwrap_or(0),
+                                _ => 0,
+                            },
+                            process: text(row, "process").to_lowercase(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// `RfolaRules`: an array of tail-match rules, in the file's order.
+fn rfola_rules(doc: &Value, mapping: &Mapping) -> Vec<RfolaRule> {
+    let Some(rows) = doc.get("RfolaRules").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .map(|row| {
+            let text = |field: &str| {
+                row.get(field)
+                    .and_then(Value::as_str)
+                    .map(|raw| decode(raw, &mapping.constants))
+                    .unwrap_or_default()
+            };
+            RfolaRule {
+                consonants: text("consonants"),
+                value: text("value"),
+                half_value: text("halfValue"),
+                replace_len: row
+                    .get("replaceLen")
+                    .and_then(Value::as_u64)
+                    .map_or(2, |len| len as usize),
+                context_group: text("contextGroup"),
+                context_value: text("contextValue"),
+            }
+        })
+        .collect()
+}
+
+/// `KarCorrections`: `{ "char": …, "from": …, "to": … }` rows.
+fn kar_corrections(doc: &Value, mapping: &Mapping) -> Vec<KarCorrection> {
+    let Some(rows) = doc.get("KarCorrections").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .map(|row| {
+            let text = |field: &str| {
+                row.get(field)
+                    .and_then(Value::as_str)
+                    .map(|raw| decode(raw, &mapping.constants))
+                    .unwrap_or_default()
+            };
+            KarCorrection {
+                char_str: text("char"),
+                from: text("from"),
+                to: text("to"),
+            }
+        })
+        .collect()
+}
+
+/// `RaPhalaGroups` / `ConsonantGroups`: `{ "<group>": [ "<entry>", … ] }`.
+fn groups(doc: &Value, section: &str, mapping: &Mapping) -> HashMap<String, Vec<String>> {
+    let Some(groups) = doc.get(section).and_then(Value::as_object) else {
+        return HashMap::new();
+    };
+    groups
+        .iter()
+        .map(|(name, entries)| {
+            let entries = entries
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .map(|raw| decode(raw, &mapping.constants))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (name.clone(), entries)
         })
         .collect()
 }

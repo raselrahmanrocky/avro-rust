@@ -42,8 +42,8 @@ use crate::chars::{
     ZWNJ, is_kar, is_pure_consonant,
 };
 use crate::typing::{
-    REPH, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, Word, Z_PHALA, diff, hasanta_vowel,
-    independent_vowel, is_caret_moving_key, is_ignorable_modifier_key, single_char,
+    AnsiMapping, REPH, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, Word, Z_PHALA, diff,
+    hasanta_vowel, independent_vowel, is_caret_moving_key, is_ignorable_modifier_key, single_char,
 };
 use crate::{Edit, Engine, KeyEvent, OutputMode, Phase};
 
@@ -60,6 +60,8 @@ pub use crate::typing::TRACK_LEN;
 struct Core {
     settings: TypingSettings,
     mode: OutputMode,
+    /// The ANSI mapping the session types with (R-D21).
+    mapping: AnsiMapping,
     word: Word,
     /// What was on screen before the current keystroke (`PrevBanglaT`).
     previous: String,
@@ -72,6 +74,11 @@ struct Core {
 }
 
 impl Core {
+    /// The conversion this session uses for ANSI output (`convert_engine_with`).
+    fn ansi(&self, text: &str) -> String {
+        avro_ansi::delphi::convert_engine_with(&self.mapping, text)
+    }
+
     /// `InsertKar`: places a kar, fixing the chandrabindu order first.
     ///
     /// With `AutomaticallyFixChandra` on, a chandrabindu already in the buffer
@@ -176,8 +183,8 @@ impl Core {
             // The Pascal keeps the previous buffer in logical order and
             // converts both sides for every keystroke, so a kar reorder shows
             // up as an erase-and-retype (``j, d`` is ``1|wK``, not ``0|wK``).
-            let before = avro_ansi::delphi::convert_engine(&self.previous);
-            let after = avro_ansi::delphi::convert_engine(&new);
+            let before = self.ansi(&self.previous);
+            let after = self.ansi(&new);
             diff(&before, &after)
         } else {
             diff(&self.previous, &new)
@@ -257,8 +264,8 @@ impl Core {
                 } else {
                     chars[..count - 1].iter().collect()
                 };
-                let before = avro_ansi::delphi::convert_engine(&self.committed);
-                let after = avro_ansi::delphi::convert_engine(&new_committed);
+                let before = self.ansi(&self.committed);
+                let after = self.ansi(&new_committed);
                 self.committed = new_committed;
                 self.reset_word();
                 self.previous.clear();
@@ -284,7 +291,7 @@ impl Core {
                 .count();
             if pending == len && !self.word.is_empty() && self.pending_host_chars == 0 {
                 if self.mode == OutputMode::Ansi {
-                    let before = avro_ansi::delphi::convert_engine(&self.previous);
+                    let before = self.ansi(&self.previous);
                     let after = String::new();
                     let edit = diff(&before, &after);
                     self.reset_word();
@@ -313,10 +320,8 @@ impl Core {
                 // the erase width and the converted consonant as the insert;
                 // the surviving text is not re-diffed.
                 let tail: String = chars[len - 3..].iter().collect();
-                let erase = avro_ansi::delphi::convert_engine(&tail)
-                    .encode_utf16()
-                    .count() as u32;
-                let insert = avro_ansi::delphi::convert_engine(&String::from(saved));
+                let erase = self.ansi(&tail).encode_utf16().count() as u32;
+                let insert = self.ansi(&String::from(saved));
                 self.word.backspace(3);
                 self.word.shown.push(saved);
                 self.word.push(&String::from(saved));
@@ -536,6 +541,19 @@ impl ModernEngine {
         self.core.settings
     }
 
+    /// The ANSI mapping this engine types with (R-D21).
+    #[must_use]
+    pub fn ansi_mapping(&self) -> &AnsiMapping {
+        &self.core.mapping
+    }
+
+    /// Switches the ANSI mapping: the built-in table, or one of the shipped
+    /// `Ansi V1` … `Ansi V7` files. The buffer is kept; the next key converts
+    /// with the new table.
+    pub fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
+        self.core.mapping = mapping;
+    }
+
     /// Replaces the settings; the buffer is kept, because a settings change is
     /// not a typing event.
     pub fn set_settings(&mut self, settings: TypingSettings) {
@@ -582,6 +600,10 @@ impl Engine for ModernEngine {
 
     fn set_mode(&mut self, mode: OutputMode) {
         self.core.mode = mode;
+    }
+
+    fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
+        self.core.mapping = mapping;
     }
 }
 

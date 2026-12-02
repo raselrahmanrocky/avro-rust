@@ -44,8 +44,8 @@ use crate::chars::{
     B_OKAR, B_OU, B_OUKAR, B_R, B_Z, ZWJ, ZWNJ, is_kar, is_pure_consonant,
 };
 use crate::typing::{
-    REPH, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, Word, Z_PHALA, diff, hasanta_vowel,
-    insert_kar, is_caret_moving_key, is_ignorable_modifier_key, single_char,
+    AnsiMapping, REPH, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, Word, Z_PHALA, diff,
+    hasanta_vowel, insert_kar, is_caret_moving_key, is_ignorable_modifier_key, single_char,
 };
 use crate::{Edit, Engine, KeyEvent, OutputMode, Phase};
 
@@ -72,6 +72,8 @@ enum Emit {
 struct Core {
     settings: TypingSettings,
     mode: OutputMode,
+    /// The ANSI mapping the session types with (R-D21).
+    mapping: AnsiMapping,
     word: Word,
     /// What was on screen before the current keystroke (`PrevBanglaT`).
     previous: String,
@@ -103,6 +105,11 @@ struct Core {
 }
 
 impl Core {
+    /// The conversion this session uses for ANSI output (`convert_engine_with`).
+    fn ansi(&self, text: &str) -> String {
+        avro_ansi::delphi::convert_engine_with(&self.mapping, text)
+    }
+
     /// A kar press is live: it is armed and the run is not empty.
     fn kar_active(&self) -> bool {
         self.armed.is_some() && !self.presses.is_empty()
@@ -219,15 +226,15 @@ impl Core {
     /// (captures `c006201`).
     fn stream_glyph(&self, kar: &str) -> String {
         if self.word.shown.is_empty() {
-            return avro_ansi::delphi::convert_engine(kar);
+            return self.ansi(kar);
         }
-        let first = avro_ansi::delphi::convert_engine("ক");
-        let last = avro_ansi::delphi::convert_engine("র");
-        let mid = avro_ansi::delphi::convert_engine(&format!("কর{kar}"));
+        let first = self.ansi("ক");
+        let last = self.ansi("র");
+        let mid = self.ansi(&format!("কর{kar}"));
         if mid.len() > first.len() + last.len() && mid.starts_with(&first) && mid.ends_with(&last) {
             mid[first.len()..mid.len() - last.len()].to_owned()
         } else {
-            avro_ansi::delphi::convert_engine(kar)
+            self.ansi(kar)
         }
     }
 
@@ -330,7 +337,7 @@ impl Core {
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
         let edit = if self.mode == OutputMode::Ansi {
-            let after = avro_ansi::delphi::convert_engine(&new);
+            let after = self.ansi(&new);
             let edit = diff(&self.ansi_mirror, &after);
             self.ansi_mirror = after;
             edit
@@ -362,7 +369,7 @@ impl Core {
                         self.press_glyphs.pop();
                     }
                 }
-                let after = self.ansi_splice(&avro_ansi::delphi::convert_engine(&self.word.shown));
+                let after = self.ansi_splice(&self.ansi(&self.word.shown));
                 let edit = diff(&old_mirror, &after);
                 self.ansi_mirror = after;
                 edit
@@ -416,7 +423,7 @@ impl Core {
                     }
                 }
                 // No ink of our own behind the caret: the buffer decides.
-                let after = avro_ansi::delphi::convert_engine(&self.word.shown);
+                let after = self.ansi(&self.word.shown);
                 let edit = diff(&self.ansi_mirror, &after);
                 self.clear_run();
                 self.ansi_mirror = after;
@@ -492,8 +499,8 @@ impl Core {
                 } else {
                     chars[..count - 1].iter().collect()
                 };
-                let before = avro_ansi::delphi::convert_engine(&self.committed);
-                let after = avro_ansi::delphi::convert_engine(&new_committed);
+                let before = self.ansi(&self.committed);
+                let after = self.ansi(&new_committed);
                 self.committed = new_committed;
                 self.forget();
                 self.ansi_mirror.clear();
@@ -501,7 +508,7 @@ impl Core {
             }
 
             let erase: u32 = if self.mode == OutputMode::Ansi {
-                self.ansi_splice(&avro_ansi::delphi::convert_engine(&self.word.shown))
+                self.ansi_splice(&self.ansi(&self.word.shown))
                     .encode_utf16()
                     .count() as u32
             } else {
@@ -537,12 +544,10 @@ impl Core {
                 // `2|Z`); it is not a diff of the surviving word. The screen
                 // is the buffer's conversion afterwards, so the mirror — the
                 // baseline the NEXT key diffs against — follows it (c006001).
-                let erase = avro_ansi::delphi::convert_engine(&tail)
-                    .encode_utf16()
-                    .count() as u32;
-                let insert = avro_ansi::delphi::convert_engine(&String::from(saved));
+                let erase = self.ansi(&tail).encode_utf16().count() as u32;
+                let insert = self.ansi(&String::from(saved));
                 self.previous = self.word.shown.clone();
-                self.ansi_mirror = avro_ansi::delphi::convert_engine(&self.word.shown);
+                self.ansi_mirror = self.ansi(&self.word.shown);
                 return Edit::replace(erase, insert);
             }
             return self.finish();
@@ -566,7 +571,7 @@ impl Core {
                 let ansi = if cand.is_empty() {
                     self.ink.clone()
                 } else {
-                    self.ansi_splice(&avro_ansi::delphi::convert_engine(&cand))
+                    self.ansi_splice(&self.ansi(&cand))
                 };
                 let edit = diff(&mirror, &ansi);
                 let cost = edit.erase + edit.insert.chars().count() as u32;
@@ -967,7 +972,7 @@ impl Core {
         };
         let had_ink = self.mode == OutputMode::Ansi
             && !run.is_empty()
-            && self.ansi_mirror != avro_ansi::delphi::convert_engine(&self.word.shown);
+            && self.ansi_mirror != self.ansi(&self.word.shown);
         let binds = single_char(key).is_some_and(is_pure_consonant);
 
         let (emit, forget) = self.dispatch(event.vk, key);
@@ -995,7 +1000,7 @@ impl Core {
                 }
                 if self.ink.is_empty() {
                     self.ink_anchor = self.word.shown.clone();
-                    self.ink_anchor_conv = avro_ansi::delphi::convert_engine(&self.ink_anchor);
+                    self.ink_anchor_conv = self.ansi(&self.ink_anchor);
                 }
                 self.press_glyphs.push(glyph.clone());
                 self.ink.push_str(&glyph);
@@ -1101,6 +1106,22 @@ impl OldEngine {
         self.core.settings
     }
 
+    /// The ANSI mapping this engine types with (R-D21).
+    #[must_use]
+    pub fn ansi_mapping(&self) -> &AnsiMapping {
+        &self.core.mapping
+    }
+
+    /// Switches the ANSI mapping: the built-in table, or one of the shipped
+    /// `Ansi V1` … `Ansi V7` files. The buffer is kept; the next key converts
+    /// with the new table.
+    pub fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
+        self.core.mapping = mapping;
+        if self.core.mode == OutputMode::Ansi {
+            self.core.ansi_mirror = self.core.ansi(&self.core.word.shown);
+        }
+    }
+
     /// Replaces the settings.
     pub fn set_settings(&mut self, settings: TypingSettings) {
         self.core.settings = settings;
@@ -1133,5 +1154,12 @@ impl Engine for OldEngine {
 
     fn set_mode(&mut self, mode: OutputMode) {
         self.core.mode = mode;
+    }
+
+    fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
+        self.core.mapping = mapping;
+        if self.core.mode == OutputMode::Ansi {
+            self.core.ansi_mirror = self.core.ansi(&self.core.word.shown);
+        }
     }
 }

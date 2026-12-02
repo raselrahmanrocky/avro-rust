@@ -16,7 +16,7 @@
 //! Every stage is a pass over the whole string, the way `ReplaceStr` works in
 //! the Pascal: global, left to right, never overlapping.
 
-use crate::mapping::Mapping;
+use crate::mapping::{Mapping, VowelMapping, VowelRule, has_hasanta_before};
 
 /// Bengali hasanta (virama).
 const HASANTA: char = '\u{9cd}';
@@ -104,6 +104,9 @@ fn baseline_right(m: &Mapping, c: char) -> bool {
 /// (the vowel rules that would pick another are empty in the default table).
 fn apply_vowel_kars(m: &Mapping, text: &str) -> String {
     let mut out = text.to_owned();
+    if !m.vowel_rules.is_empty() {
+        out = apply_vowel_pass(m, &out, "");
+    }
     for (kar, name) in [
         ('\u{9c1}', "A_UKar1"),
         ('\u{9c2}', "A_UUKar1"),
@@ -112,6 +115,104 @@ fn apply_vowel_kars(m: &Mapping, text: &str) -> String {
         out = out.replace(kar, glyph(m, name));
     }
     out
+}
+
+/// `ApplyRuleForKar` over the three post-base kars, for one phase.
+fn apply_vowel_pass(m: &Mapping, text: &str, phase: &str) -> String {
+    let mut out = text.to_owned();
+    for kar in ['\u{9c1}', '\u{9c2}', '\u{9c3}'] {
+        let Some(rule) = m.vowel_rule(kar) else {
+            continue;
+        };
+        out = apply_rule_for_kar(m, &out, rule, phase);
+    }
+    out
+}
+
+/// The form one kar takes at `kar_pos`: the mapping the cluster picks, or the
+/// rule's default when nothing matches or the mapping belongs to another phase.
+fn resolve_kar(m: &Mapping, out: &[char], kar_pos: usize, rule: &VowelRule, phase: &str) -> String {
+    let Some((_len, hit)) = find_best_cluster(m, out, kar_pos, rule) else {
+        return rule.default.clone();
+    };
+    if !phase.is_empty() && !hit.process.is_empty() && hit.process != phase {
+        return rule.default.clone();
+    }
+    // A backspace toggle needs the interactive toggle state; a single
+    // conversion has none, so the main form is the one selected.
+    hit.value.clone()
+}
+
+/// `FindBestClusterMatch`: the longest cluster a rule knows, ending at the kar.
+fn find_best_cluster<'a>(
+    m: &Mapping,
+    text: &[char],
+    kar_pos: usize,
+    rule: &'a VowelRule,
+) -> Option<(usize, &'a VowelMapping)> {
+    if kar_pos == 0 {
+        return None;
+    }
+    let mut context_end = kar_pos - 1;
+    let mut preceding = text[context_end];
+    // A z-phala in front of the kar is not the consonant the rules match.
+    if preceding == '\u{9af}' && kar_pos >= 2 && text[kar_pos - 2] == HASANTA {
+        if kar_pos < 3 {
+            return None;
+        }
+        context_end = kar_pos - 3;
+        preceding = text[context_end];
+    }
+
+    let mut best: Option<(usize, &VowelMapping)> = None;
+    for mapping in &rule.mappings {
+        let consonants: Vec<char> = mapping.consonants.chars().collect();
+        if consonants.is_empty() {
+            continue;
+        }
+        let mut len = 0;
+        if consonants.len() == 1
+            && preceding == consonants[0]
+            && !has_hasanta_before(text, context_end)
+        {
+            len = 1;
+        } else {
+            let found = m.group_match_len(text, context_end, &mapping.consonants);
+            if found > 0 {
+                len = if mapping.match_mode == 1 { 1 } else { found };
+            }
+        }
+        if len > best.map_or(0, |(len, _)| len) {
+            best = Some((len, mapping));
+        }
+    }
+    best
+}
+
+/// `ApplyRuleForKar`: one kar, left to right, each occurrence resolved against
+/// the text built so far.
+fn apply_rule_for_kar(m: &Mapping, text: &str, rule: &VowelRule, phase: &str) -> String {
+    // The post pass revisits the glyph the main pass emitted, so it searches
+    // for the rule's default form instead of the kar itself.
+    let search = if phase == "post" {
+        rule.default.chars().next()
+    } else {
+        rule.kar.chars().next()
+    };
+    let Some(search) = search else {
+        return text.to_owned();
+    };
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len() + 8);
+    for ch in chars {
+        if ch == search {
+            out.extend(resolve_kar(m, &out, out.len(), rule, phase).chars());
+        } else {
+            out.push(ch);
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// The registry rows `PrepareActiveReplacements` turns into the replacement
@@ -397,7 +498,10 @@ fn r_fola_z_fola_hasanta(m: &Mapping, text: &str) -> String {
                 '\0'
             };
             let half_form = c2 == HASANTA;
-            let (value, take) = r_fola_glyph(m, prev, c3, half_form);
+            let (value, take) = rfola_rule(m, &built, prev, c3, half_form).unwrap_or_else(|| {
+                let (value, take) = r_fola_glyph(m, prev, c3, half_form);
+                (value.to_owned(), take)
+            });
             let take = take.min(built.len());
             built.truncate(built.len() - take);
             built.extend(value.chars());
@@ -408,6 +512,62 @@ fn r_fola_z_fola_hasanta(m: &Mapping, text: &str) -> String {
         }
     }
     built.into_iter().collect()
+}
+
+/// The longest `ConsonantGroups` entry of `group` that ends the output
+/// (`MatchTailGroup`).
+fn match_tail_group(m: &Mapping, out: &[char], group: &str) -> usize {
+    let Some(entries) = m.consonant_groups.get(group) else {
+        return 0;
+    };
+    let mut best = 0;
+    for entry in entries {
+        let entry: Vec<char> = entry.chars().collect();
+        if entry.is_empty() || entry.len() > out.len() {
+            continue;
+        }
+        if out[out.len() - entry.len()..] == entry[..] {
+            best = best.max(entry.len());
+        }
+    }
+    best
+}
+
+/// `MatchRfola` over the file's `RfolaRules`: the first rule whose consonant
+/// group ends the output picks the glyph (and the context group can pick the
+/// variant). `None` leaves the fallback table in charge.
+fn rfola_rule(
+    m: &Mapping,
+    out: &[char],
+    _prev: char,
+    third: char,
+    half_form: bool,
+) -> Option<(String, usize)> {
+    for rule in &m.rfola_rules {
+        if match_tail_group(m, out, &rule.consonants) == 0 {
+            continue;
+        }
+        if !rule.context_group.is_empty() && half_form && third != '\0' {
+            let third = third.to_string();
+            let in_group = m
+                .consonant_groups
+                .get(&rule.context_group)
+                .is_some_and(|entries| entries.iter().any(|entry| entry.contains(&third)));
+            if in_group {
+                return Some((rule.context_value.clone(), 0));
+            }
+        }
+        if rule.replace_len > 2 {
+            let value = if half_form && !rule.half_value.is_empty() {
+                &rule.half_value
+            } else {
+                &rule.value
+            };
+            return Some((value.clone(), rule.replace_len - 2));
+        }
+        return Some((rule.value.clone(), 0));
+    }
+    None
 }
 
 /// Which r-phala glyph replaces a `্র`, and how far back into the output it
@@ -735,6 +895,17 @@ fn final_touch(m: &Mapping, text: &str) -> String {
         out = out.replace(&joined!(uukar1, reph), &joined!(uukar2, reph));
     }
 
+    // `KarCorrections`: the file's own fixes for a glyph followed by a kar.
+    for correction in &m.kar_corrections {
+        if correction.char_str.is_empty() || correction.from.is_empty() {
+            continue;
+        }
+        out = out.replace(
+            &joined!(correction.char_str, correction.from),
+            &joined!(correction.char_str, correction.to),
+        );
+    }
+
     // Strict sanitization: no Bengali code point, no zero-width, no BOM.
     out.chars()
         .filter(|c| {
@@ -796,6 +967,8 @@ fn convert_stages(m: &Mapping, text: &str, prepared: bool) -> String {
     } else {
         prepared_text
     };
+    // Phase A: the `pre` vowel rules run on raw Unicode, before de-normalising.
+    out = apply_vowel_pass(m, &out, "pre");
     out = de_normalize(&out);
     out = replace_numbers(m, &out);
     out = rearrange_kars(&out);
@@ -809,6 +982,8 @@ fn convert_stages(m: &Mapping, text: &str, prepared: bool) -> String {
     out = first_half_forms(m, &out);
     out = second_half_forms(m, &out);
     out = consonants(m, &out);
+    // Phase B: the `post` vowel rules revisit the glyphs the main pass emitted.
+    out = apply_vowel_pass(m, &out, "post");
     out = final_touch(m, &out);
     // `CustomPostReplacements`: the mapping's own last pass.
     apply(&out, &m.post_replacements)

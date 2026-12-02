@@ -53,9 +53,13 @@ fn a_mapping_file_replaces_the_glyph_table() {
     assert_eq!(convert_with(&mapping, "ক"), "X");
     // `#$41#$76` is a two-character value.
     assert_eq!(convert_with(&mapping, "আ"), "Av");
-    // A placeholder row is not a glyph: nothing is substituted for it.
-    assert_eq!(mapping.glyph("A_Reph"), "");
+    // A file is an override layer over the compiled table: an empty `Value`
+    // keeps the built-in glyph (that is how V3's ৳ still becomes `$`), and a
+    // row may name only one side.
+    assert_eq!(mapping.glyph("A_Reph"), Mapping::builtin().glyph("A_Reph"));
     assert_eq!(mapping.glyph("A_UKar1"), "y");
+    assert_eq!(mapping.glyph("A_Taka"), "$");
+    assert_eq!(mapping.glyph("A_Dari"), Mapping::builtin().glyph("A_Dari"));
 
     // The replacement lists belong to the file: ৳ comes from `Constants` via
     // the derived full forms, and both custom passes run.
@@ -74,11 +78,14 @@ fn a_mapping_file_that_is_not_one_is_an_error() {
     assert!(Mapping::from_json(r#"{"Metadata": {}}"#).is_err());
 }
 
-/// The seven files Avro ships under `assets`, checked for the property that
-/// matters when someone types with them selected: the converter always returns
-/// ANSI text.
+/// The seven files Avro ships under `assets`, held to the bytes the real
+/// converter returns with the same file loaded (`oracle/capture/converted.15.vN`).
+///
+/// The captures are in this repo; the mapping files are in the app checkout, so
+/// the test stands down when that checkout is not there (the same assumption
+/// `oracle/build.sh` makes).
 #[test]
-fn every_shipped_mapping_file_converts_to_ansi() {
+fn every_shipped_mapping_file_matches_its_capture() {
     let assets = std::path::Path::new(r"C:\Users\rasel\Desktop\Avro-Dev\assets");
     if !assets.is_dir() {
         eprintln!("no Avro checkout at {}: standing down", assets.display());
@@ -115,15 +122,27 @@ fn every_shipped_mapping_file_converts_to_ansi() {
             "{name}: a mapping file registers its glyphs"
         );
 
-        for text in &texts {
+        let version = name.split(' ').next().unwrap_or_default().to_lowercase();
+        let capture = std::fs::read_to_string(format!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../oracle/capture/converted.15.{}.tsv"
+            ),
+            version
+        ))
+        .unwrap_or_else(|error| panic!("{name}: no capture: {error}"));
+        let want: Vec<&str> = capture
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, ansi)| ansi))
+            .collect();
+        assert_eq!(want.len(), texts.len(), "{name}: same strings as block 15");
+
+        for (text, want) in texts.iter().zip(want.iter()) {
             let ansi = convert_with(&mapping, text);
-            assert!(
-                !ansi.contains("#$") && !ansi.contains("#{"),
-                "{name}: {text:?} left the file's notation behind: {ansi:?}"
-            );
-            assert!(
-                !ansi.chars().any(|c| ('\u{980}'..='\u{9ff}').contains(&c)),
-                "{name}: {text:?} kept a Bengali code point: {ansi:?}"
+            assert_eq!(
+                &ansi, want,
+                "{name}: {text:?} converts the way the file's engine converts it"
             );
         }
         checked += 1;
