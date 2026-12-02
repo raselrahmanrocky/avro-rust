@@ -15,3 +15,10 @@ desktop.ini
 # Delphi oracle build output
 oracle/bin/
 oracle/dcu/
+
+# ANSI mapping files ("Ansi V1" ... "Ansi V7") are private: they ship with the
+# app, never with this repository. Keep every copy out of git (R-D21), and see
+# `no_mapping_file_lives_in_this_repository` in
+# crates/avro-ansi/tests/mapping_files.rs, which fails if one is added.
+V[1-7]*.json
+assets/V*.json

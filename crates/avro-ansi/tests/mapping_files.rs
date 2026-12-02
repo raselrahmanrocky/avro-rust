@@ -11,6 +11,9 @@
 //! checks a property instead of a golden: with any of the seven files the
 //! converter must return ANSI text — no `#$`/`#{` notation left over and no
 //! Bengali code point.
+//!
+//! The files themselves are private: they are never committed here, and the
+//! last test fails if a copy ever appears in the working tree (R-D21).
 
 use avro_ansi::delphi::convert_with;
 use avro_ansi::mapping::Mapping;
@@ -84,9 +87,19 @@ fn a_mapping_file_that_is_not_one_is_an_error() {
 /// The captures are in this repo; the mapping files are in the app checkout, so
 /// the test stands down when that checkout is not there (the same assumption
 /// `oracle/build.sh` makes).
+/// The app's `assets` directory, from `AVRO_ASSETS` (set it to the checkout's
+/// `assets` folder) or the historical default.
+fn assets_directory() -> std::path::PathBuf {
+    std::env::var_os("AVRO_ASSETS").map_or_else(
+        || std::path::PathBuf::from(r"C:\Users\rasel\Desktop\Avro-Dev\assets"),
+        std::path::PathBuf::from,
+    )
+}
+
 #[test]
 fn every_shipped_mapping_file_matches_its_capture() {
-    let assets = std::path::Path::new(r"C:\Users\rasel\Desktop\Avro-Dev\assets");
+    let assets = assets_directory();
+    let assets = assets.as_path();
     if !assets.is_dir() {
         eprintln!("no Avro checkout at {}: standing down", assets.display());
         return;
@@ -148,4 +161,48 @@ fn every_shipped_mapping_file_matches_its_capture() {
         checked += 1;
     }
     assert_eq!(checked, 7, "every shipped ANSI version was checked");
+}
+
+/// The mapping files are the owner's, not the repository's (R-D21).
+///
+/// They ship with the app; anyone with a checkout of this repo must not be
+/// able to read V1 … V7's tables. `.gitignore` keeps a stray copy out of a
+/// commit; this test fails the build if one is in the tree at all, so the copy
+/// is noticed before it is ever staged.
+#[test]
+fn no_mapping_file_lives_in_this_repository() {
+    fn scan(directory: &std::path::Path, depth: usize, found: &mut Vec<String>) {
+        if depth == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "target" {
+                continue;
+            }
+            if path.is_dir() {
+                scan(&path, depth - 1, found);
+            } else if is_shipped_mapping_name(&name) {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+
+    fn is_shipped_mapping_name(name: &str) -> bool {
+        matches!(name.as_bytes().get(1), Some(b'1'..=b'7'))
+            && name.starts_with('V')
+            && name.ends_with(".json")
+    }
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    scan(&root, 6, &mut found);
+    assert!(
+        found.is_empty(),
+        "the ANSI mapping files are private and must not be in this repository: {found:?}"
+    );
 }

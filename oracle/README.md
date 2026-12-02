@@ -78,13 +78,18 @@ commits words with space and backspaces across the boundary (`c0053xx` modern,
 (block 17 is left out: it backspaces across a committed delimiter, and a version
 table's wider erase units can walk past the start of that document):
 
+The mapping files are private and stay outside this repository (R-D21); point
+`AVRO_ASSETS` at the app's `assets` directory (the Rust tests read it from
+there too) and the loop picks each file from it:
+
 ```
+AVRO_ASSETS="${AVRO_ASSETS:-/c/Users/rasel/Desktop/Avro-Dev/assets}"
 for v in 1 2 3 4 5 6 7; do
   for style in modern old; do
     ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")" \
       $style oracle/capture/keys.$style.versions.tsv \
       oracle/capture/edits.$style.versions.v$v.tsv ansi \
-      "$(cygpath -w "C:/Users/rasel/Desktop/Avro-Dev/assets/V$v …json")"
+      "$(cygpath -w "$AVRO_ASSETS/V$v "*.json)"
     avro-cli oracle import oracle/capture/keys.$style.versions.tsv \
       oracle/capture/edits.$style.versions.v$v.tsv \
       --layout avro-jatiyo --style $style --mode ansi \

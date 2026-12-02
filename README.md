@@ -46,6 +46,11 @@ All seven convert their captured 239 strings exactly (`tests/mapping_files.rs`)
 and replay their captured 44 ANSI key scripts exactly
 (`tests/corpus-versions/`).
 
+The mapping files themselves are private and never committed: `.gitignore`
+ignores `V1` … `V7` files, and `no_mapping_file_lives_in_this_repository`
+(`tests/mapping_files.rs`) fails if one is put in the tree. Tests read them from
+the app checkout, or from `AVRO_ASSETS` when it is set.
+
 ## What is NOT in this repo
 
 - **Hand-written phonetic and dictionary logic.** `ModernEngine` / `OldEngine`
@@ -55,6 +60,9 @@ and replay their captured 44 ANSI key scripts exactly
   of being written again, and `StubEngine` remains for shells not wired yet.
   What is still open is listed in `docs/PARITY.md`.
 - **Any shell.** No TSF DLL, no IMK bundle, no IBus engine.
+- **The ANSI mapping files (`Ansi V1` … `Ansi V7`)** — they ship with the app
+  and stay out of this repository (R-D21); see above for how the tests find
+  them.
 - **Anything from the private `Avro-Dev` repository** — no `keys/`, no
   `Secrets/`, no `AvroEncoEngine/`, no maintainer tooling.
 

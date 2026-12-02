@@ -597,6 +597,15 @@ written by the settings dialog, while the mapping is the version picker's
 choice — one value per engine, switched the way `uAnsiEngineManager` switches
 them.
 
+**The files are private and never committed.** `Ansi V1` … `Ansi V7` belong to
+the app, not to this repository: `.gitignore` keeps a copy out of a commit, and
+`no_mapping_file_lives_in_this_repository` in `tests/mapping_files.rs` fails if
+one appears in the tree at all. Everything this repo checks about them reads the
+files from outside (by default the Avro checkout, or `AVRO_ASSETS`), and the
+captures under `oracle/capture` are the harness's output, not the tables.
+Nothing else copies a table in: the loader takes the file's text and a shell
+reads it.
+
 **A switch is not a keystroke.** `set_ansi_mapping` resets the session rather
 than re-converting the live word: the glyphs on screen were made by the old
 table, so a mirror recomputed from the new one would claim glyphs the screen
