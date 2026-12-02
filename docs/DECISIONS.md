@@ -1086,6 +1086,28 @@ Settings; the script therefore elevates once while the code stays identical
 for both hives. Calling the category and profile managers as well as writing
 keys covers a running system and a fresh sign-in.
 
+**Per-context state (2026-12-02).** The service no longer keeps one global
+engine session or composition. Each `ITfContext` owns its own `Session`,
+composition and tracked UTF-16 length, keyed by the COM context identity. An
+edit session resolves the range from the context that requested it, so a Word
+header and body cannot erase or replace one another's text. The engine
+candidate is committed only after the synchronous edit request succeeds; a
+failed request resets only that context. `EndComposition` is re-entrant safe:
+its sink does not wait for a state lock already held by the edit session.
+
+Punctuation commits the pending phonetic word and is inserted as literal text.
+`Ctrl+Alt+B` is classified as an IME-owned shortcut even while Bengali mode is
+off, so it can switch the mode on as well as off.
+
+The shell also verifies the live TSF keyboard profile before claiming a key.
+This prevents a stale key sink from typing Bengali after Win+Space has
+selected the US keyboard. Space is committed and inserted in the shell's edit
+range because not every host synthesizes it after the key sink returns.
+Committed text remains host-owned: Backspace is claimed only while a
+composition is open, so deleting earlier words uses the host's normal range
+behaviour instead of an engine-side guess. These rules follow
+`docs/superpowers/specs/2026-12-02-tsf-per-context-composition-design.md`.
+
 **What it binds.** `crates/avro-tsf/scripts/install.ps1` is the supported
 installation: it builds both architectures, copies the DLLs into `System32` and
 `SysWOW64`, registers them, and adds the profile to the Bengali (Bangladesh)

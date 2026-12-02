@@ -45,17 +45,23 @@ function Get-RepoRoot {
 }
 
 function Add-LanguageProfile {
-    $list = Get-WinUserLanguageList
-    $bengali = $list | Where-Object { $_.LanguageTag -eq 'bn-BD' }
-    if (-not $bengali) {
-        $bengali = New-WinUserLanguageList 'bn-BD' | Select-Object -First 1
-        $list.Add($bengali)
-        $bengali = $list | Where-Object { $_.LanguageTag -eq 'bn-BD' }
-    }
-    if ($bengali.InputMethodTips -notcontains $TipId) {
-        $bengali.InputMethodTips.Add($TipId) | Out-Null
-        Set-WinUserLanguageList $list -Force
-    }
+    # Rebuild the list instead of appending to whatever an earlier IME left
+    # behind. English is the Windows fallback layout, and Bengali contains
+    # exactly one input method: Avro Phonetic. This prevents duplicate
+    # "Bangla (Bangladesh) - US keyboard" entries in Win+Space.
+    $list = New-WinUserLanguageList 'en-US'
+    $english = $list[0]
+    $englishTips = $english.PSObject.Properties['InputMethodTips'].Value
+    $englishTips.Clear()
+    $englishTips.Add('0409:00000409') | Out-Null
+
+    $bengali = (New-WinUserLanguageList 'bn-BD')[0]
+    $bengaliTips = $bengali.PSObject.Properties['InputMethodTips'].Value
+    $bengaliTips.Clear()
+    $bengaliTips.Add($TipId) | Out-Null
+    $list.Add($bengali)
+
+    Set-WinUserLanguageList $list -Force
 }
 
 function Remove-LanguageProfile {

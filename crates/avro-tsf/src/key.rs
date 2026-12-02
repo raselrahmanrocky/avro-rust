@@ -79,6 +79,26 @@ pub fn event(vk: u32, produced: Option<char>, state: KeyboardState, phase: Phase
     }
 }
 
+/// Whether a virtual key is a punctuation key handled by the IME.
+///
+/// The engine still chooses the punctuation text (Avro Phonetic maps a period
+/// to the Bengali danda); this classification only says that the key ends the
+/// current composition instead of extending it.
+#[must_use]
+pub fn is_punctuation(vk: u32) -> bool {
+    matches!(vk, 0xBA..=0xC0 | 0xDB..=0xDE)
+}
+
+/// Whether a key is the IME's Bengali-mode shortcut.
+///
+/// `Ctrl+Alt+B` is deliberately distinct from AltGr even though Windows can
+/// report both as Ctrl+Alt: the shortcut belongs to this service and must be
+/// consumed instead of reaching the application.
+#[must_use]
+pub fn is_mode_toggle(vk: u32, state: KeyboardState) -> bool {
+    state.ctrl && state.alt && !state.win && vk == u32::from(b'B')
+}
+
 /// Whether OnTestKeyDown should claim a key for the engine.
 ///
 /// The test callback must not call `ToUnicodeEx`: that call is stateful (a dead
@@ -163,6 +183,34 @@ mod tests {
         let event = event(0x42, Some('b'), KeyboardState::default(), Phase::Test);
         assert_eq!(event.phase, Phase::Test);
         assert_eq!(event.ch, Some('b'));
+    }
+
+    #[test]
+    fn punctuation_is_classified_independently_of_letters() {
+        assert!(is_punctuation(0xBC));
+        assert!(is_punctuation(0xDE));
+        assert!(!is_punctuation(u32::from(b'A')));
+        assert!(!is_punctuation(0x20));
+    }
+
+    #[test]
+    fn the_mode_toggle_is_distinct_from_altgr() {
+        let toggle = KeyboardState {
+            ctrl: true,
+            alt: true,
+            ..KeyboardState::default()
+        };
+        assert!(is_mode_toggle(u32::from(b'B'), toggle));
+        assert!(!is_mode_toggle(u32::from(b'E'), toggle));
+        assert!(!is_mode_toggle(
+            u32::from(b'B'),
+            KeyboardState {
+                ctrl: true,
+                alt: true,
+                win: true,
+                ..KeyboardState::default()
+            }
+        ));
     }
 
     #[test]

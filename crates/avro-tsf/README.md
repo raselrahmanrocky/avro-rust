@@ -50,6 +50,11 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   ASCII a password field or a path needs.
 * `Escape` ends the word in progress without committing anything else.
   `Ctrl+Backspace` removes the word in progress as a whole.
+* Each TSF edit context keeps its own word and composition. Word's document
+  body, header and other edit surfaces therefore do not share or overwrite one
+  another's text.
+* Win+Space switches the real TSF profile. English types literal ASCII;
+  Avro Bengali types Bengali. The taskbar and the typing behaviour agree.
 * Every other shortcut, the Windows key and the function keys go to the
   application untouched. Dead keys stay with the keyboard: pressing one while
   Bengali is active leaves the accent pending for the next key instead of
@@ -74,6 +79,12 @@ browser:
    other IME.
 8. A 32-bit host (for example `C:\Windows\SysWOW64\notepad.exe`) types the
    same text as a 64-bit one.
+9. In Word, type in the document body, move into the header, and type again.
+   Both words must remain intact and independent.
+10. Type two words separated by Space, then press Backspace twice. The second
+    word and its Space must be deleted by the host without losing the first.
+11. Press Win+Space from Avro Bengali to English, type `ami` (literal ASCII),
+    then Win+Space back to Avro and type `ami` (Bengali).
 
 ## Known limits
 

@@ -1,5 +1,6 @@
 //! The text service, its key sink and the edit session that writes ranges.
 
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -8,24 +9,27 @@ use avro_core::layout::{Layout, LayoutId};
 use avro_core::{Phase, Session};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Foundation::{E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE,
     VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
-    GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, ITfCompartmentMgr,
+    CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_TFCAT_TIP_KEYBOARD, ITfCompartmentMgr,
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
-    ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl,
-    ITfKeystrokeMgr, ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
-    ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    TF_AE_END, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE,
-    TF_ES_SYNC, TF_MOD_ALT, TF_MOD_CONTROL, TF_PRESERVEDKEY, TF_SELECTION, TF_SELECTIONSTYLE,
+    ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource, ITfTextInputProcessor,
+    ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
+    ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
+    ITfThreadMgrEventSink_Impl, TF_AE_END, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_INPUTPROCESSORPROFILE, TF_MOD_ALT, TF_MOD_CONTROL,
+    TF_PRESERVEDKEY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, Ref, Result, implement};
 
-use super::HOTKEY;
+use super::{CLSID, HOTKEY, PROFILE};
 use crate::key::{self, KeyboardState};
 use crate::plan::{self, CompositionAction, RangePlan};
 
@@ -132,29 +136,78 @@ impl<T> std::ops::Deref for Apartment<T> {
 }
 const HOTKEY_DESCRIPTION: &str = "Toggle Bengali";
 
-/// Everything one activation owns. Guarded by a single mutex; the text service,
-/// the key sink and the edit sessions all reach it through an shared pointer.
-struct State {
+/// The typing state owned by one TSF edit context.
+///
+/// Word and other rich editors have several contexts in one document. Keeping
+/// the engine session and composition here prevents a key in one context from
+/// being applied to a range owned by another one.
+struct ContextState {
+    context: Apartment<ITfContext>,
     session: Session,
-    tid: u32,
-    active: bool,
     composition: Option<Apartment<ITfComposition>>,
     /// UTF-16 units the composition currently holds, tracked from the edits we
     /// applied. TSF offers no cheap length query, and this is exact as long as
     /// every composition edit goes through this shell.
     composition_units: u32,
-    last_context: Option<Apartment<ITfContext>>,
+}
+
+/// Everything one activation owns. Guarded by a single mutex; the text service,
+/// the key sink and the edit sessions all reach it through a shared pointer.
+struct State {
+    /// Whether Bengali input is enabled for the service as a whole.
+    mode: KeyboardMode,
+    /// Context state keyed by the identity of the TSF context.
+    contexts: HashMap<usize, ContextState>,
+    tid: u32,
+    active: bool,
     /// The thread manager of the apartment the service is active in, kept for
     /// the shell compartments the key sink writes.
     thread_mgr: Option<Apartment<ITfThreadMgr>>,
+    /// Used to verify that Avro is still the active profile before a key is
+    /// claimed. Windows can switch the profile without deactivating the TIP.
+    profile_manager: Option<Apartment<ITfInputProcessorProfileMgr>>,
 }
 
 impl State {
-    fn reset_typing(&mut self) {
-        self.session.reset();
-        self.composition = None;
-        self.composition_units = 0;
+    fn reset_context(&mut self, id: usize) {
+        if let Some(mut context) = self.contexts.remove(&id) {
+            context.session.reset();
+        }
     }
+
+    fn reset_typing(&mut self) {
+        for context in self.contexts.values_mut() {
+            context.session.reset();
+            context.composition = None;
+            context.composition_units = 0;
+        }
+    }
+}
+
+fn context_id(context: &ITfContext) -> usize {
+    context.as_raw() as usize
+}
+
+/// Whether Avro is the profile Windows currently has selected for keyboards.
+///
+/// A TIP can stay activated in an application after Win+Space selects another
+/// profile. The taskbar then truthfully shows the new selection, but a stale
+/// key sink would still type Bengali. Every claim therefore checks the live
+/// TSF profile instead of trusting activation state alone.
+fn avro_profile_is_active(state: &State) -> bool {
+    let Some(manager) = state.profile_manager.as_ref() else {
+        return false;
+    };
+    let mut profile = TF_INPUTPROCESSORPROFILE::default();
+    // SAFETY: the manager is live and the output structure is writable.
+    unsafe {
+        manager
+            .0
+            .GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
+    }
+    .is_ok()
+        && profile.clsid == CLSID
+        && profile.guidProfile == PROFILE
 }
 
 fn lock(state: &Arc<Mutex<State>>) -> MutexGuard<'_, State> {
@@ -212,13 +265,12 @@ impl TextService {
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
-                session: new_session(),
+                mode: KeyboardMode::Bangla,
+                contexts: HashMap::new(),
                 tid: 0,
                 active: false,
-                composition: None,
-                composition_units: 0,
-                last_context: None,
                 thread_mgr: None,
+                profile_manager: None,
             })),
             lifecycle: Mutex::new(Lifecycle::default()),
         }
@@ -240,6 +292,10 @@ impl TextService {
             }
 
             let keystroke: ITfKeystrokeMgr = thread_mgr.cast()?;
+            let profiles: windows::Win32::UI::TextServices::ITfInputProcessorProfiles =
+                // SAFETY: the profile manager is a registered in-process COM class.
+                unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)? };
+            let profile_manager: ITfInputProcessorProfileMgr = profiles.cast()?;
             let key_sink: ITfKeyEventSink = EventSink::new(self.state.clone()).into();
             // SAFETY: the thread manager and tid identify this activation.
             unsafe { keystroke.AdviseKeyEventSink(tid, &key_sink, true)? };
@@ -286,7 +342,11 @@ impl TextService {
             state.active = true;
             state.tid = tid;
             state.thread_mgr = Some(Apartment(thread_mgr.clone()));
-            state.session.set_keyboard_mode(KeyboardMode::Bangla);
+            state.profile_manager = Some(Apartment(profile_manager));
+            state.mode = KeyboardMode::Bangla;
+            for context in state.contexts.values_mut() {
+                context.session.set_keyboard_mode(KeyboardMode::Bangla);
+            }
 
             life.active = true;
             life.tid = tid;
@@ -357,14 +417,19 @@ impl TextService {
         life.source = None;
         life.key_sink = None;
 
-        let mut state = lock(&self.state);
-        // The document may still hold the composition: tell it to finish
-        // rather than leaving a range that no service owns.
-        let stale = state
-            .last_context
-            .clone()
-            .map(|context| (context, state.tid));
-        if let Some((context, tid)) = stale {
+        // Every document may still hold a composition: tell each one to
+        // finish rather than leaving a range that no service owns. The state
+        // lock must be released before a synchronous edit session asks for it.
+        let (stale, tid) = {
+            let state = lock(&self.state);
+            let stale = state
+                .contexts
+                .values()
+                .map(|context| context.context.clone())
+                .collect::<Vec<_>>();
+            (stale, state.tid)
+        };
+        for context in stale {
             let session: ITfEditSession = EditSession {
                 state: self.state.clone(),
                 context: context.clone(),
@@ -373,11 +438,13 @@ impl TextService {
             .into();
             let _ = request_edit(&context, tid, &session);
         }
+        let mut state = lock(&self.state);
         state.active = false;
         state.tid = 0;
         state.thread_mgr = None;
+        state.profile_manager = None;
         state.reset_typing();
-        state.last_context = None;
+        state.contexts.clear();
         Ok(())
     }
 }
@@ -458,14 +525,21 @@ impl EventSink {
         Self { state }
     }
 
-    /// Drops the word in progress and ends any composition it left open.
+    /// Drops every word in progress and ends every open composition.
     fn abandon(&self) {
-        let (context, tid) = {
+        let (contexts, tid) = {
             let mut state = lock(&self.state);
-            state.session.reset();
-            (state.last_context.clone(), state.tid)
+            state.reset_typing();
+            (
+                state
+                    .contexts
+                    .values()
+                    .map(|context| context.context.clone())
+                    .collect::<Vec<_>>(),
+                state.tid,
+            )
         };
-        if let Some(context) = context {
+        for context in contexts {
             let session: ITfEditSession = EditSession {
                 state: self.state.clone(),
                 context: context.clone(),
@@ -474,10 +548,6 @@ impl EventSink {
             .into();
             let _ = request_edit(&context, tid, &session);
         }
-        let mut state = lock(&self.state);
-        state.composition = None;
-        state.composition_units = 0;
-        state.last_context = None;
     }
 
     /// Records whether the IME is on, the value the language bar shows.
@@ -513,19 +583,36 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
 
     fn OnTestKeyDown(
         &self,
-        _context: Ref<'_, ITfContext>,
+        context: Ref<'_, ITfContext>,
         wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
-        let state = lock(&self.state);
-        if !state.active || !state.session.keyboard_mode().is_bangla() {
-            return Ok(FALSE);
-        }
-        drop(state);
         let Some((_, keyboard)) = read_keyboard() else {
             return Ok(FALSE);
         };
-        Ok(BOOL::from(key::wants_key(wparam.0 as u32, keyboard)))
+        let vk = wparam.0 as u32;
+        let state = lock(&self.state);
+        if !state.active || !avro_profile_is_active(&state) {
+            return Ok(FALSE);
+        }
+        // The mode shortcut is recognised even while Bengali mode is off, so
+        // it can switch the mode back on as well as off.
+        if key::is_mode_toggle(vk, keyboard) {
+            return Ok(TRUE);
+        }
+        if !state.mode.is_bangla() {
+            return Ok(FALSE);
+        }
+        if vk == VK_BACK.0 as u32 {
+            let has_composition = context
+                .as_ref()
+                .and_then(|context| state.contexts.get(&context_id(context)))
+                .is_some_and(|context| context.composition_units > 0);
+            if !has_composition {
+                return Ok(FALSE);
+            }
+        }
+        Ok(BOOL::from(key::wants_key(vk, keyboard)))
     }
 
     fn OnTestKeyUp(
@@ -553,73 +640,138 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         };
         let modifiers = modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
 
-        let (edit, composition, tid) = {
+        // The mode shortcut is owned by the IME, never by the application. It
+        // is handled before the Bengali-mode check so it can switch the mode
+        // back on as well as off.
+        if key::is_mode_toggle(vk, keyboard) {
             let mut state = lock(&self.state);
-            if !state.active || !state.session.keyboard_mode().is_bangla() {
+            state.mode = state.mode.toggled();
+            let mode = state.mode;
+            state.reset_typing();
+            for context in state.contexts.values_mut() {
+                context.session.set_keyboard_mode(mode);
+            }
+            drop(state);
+            self.publish_open_close(mode.is_bangla());
+            return Ok(TRUE);
+        }
+
+        let id = context_id(&context);
+        let (mut candidate, composition, tid) = {
+            let mut state = lock(&self.state);
+            if !state.active || !state.mode.is_bangla() || !avro_profile_is_active(&state) {
                 return Ok(FALSE);
             }
-            state.last_context = Some(Apartment(context.clone()));
-            let (composition, tid) = (state.composition_units, state.tid);
-            if !shortcut_allowed(vk, modifiers) {
-                return Ok(FALSE);
-            }
-
-            // Ctrl+Backspace removes the word in progress as a whole, the way
-            // the other IMEs on this machine behave. Typing it into an empty
-            // engine removes nothing, so outside a composition the key returns
-            // to the application and deletes the previous word as usual.
-            if modifiers & 0x0002 != 0 && vk == VK_BACK.0 as u32 && composition > 0 {
-                state.reset_typing();
-                drop(state);
-                let session: ITfEditSession = EditSession {
-                    state: self.state.clone(),
-                    context: Apartment(context.clone()),
-                    plan: end_plan(),
-                }
-                .into();
-                let _ = request_edit(&context, tid, &session);
-                return Ok(TRUE);
-            }
-
-            if modifiers & 0x0002 == 0 && vk == VK_ESCAPE.0 as u32 && composition > 0 {
-                state.reset_typing();
-                drop(state);
-                let session: ITfEditSession = EditSession {
-                    state: self.state.clone(),
-                    context: Apartment(context.clone()),
-                    plan: end_plan(),
-                }
-                .into();
-                let _ = request_edit(&context, tid, &session);
-                return Ok(TRUE);
-            }
-
-            let character = produced(vk, scan, &bytes);
-            if is_dead_key_position(vk, keyboard) && character.is_none() {
-                // Nothing to compose: keep the accent dead. Letting the
-                // application see the key would make its own conversion the
-                // first call for that accent, which is where dead keys go
-                // missing in editors that do not wait for one.
-                return Ok(FALSE);
-            }
-            let event = key::event(vk, character, keyboard, Phase::Down);
-            let edit = state.session.key(event);
-            (edit, composition, tid)
+            let mode = state.mode;
+            let tid = state.tid;
+            let context_state = state.contexts.entry(id).or_insert_with(|| ContextState {
+                context: Apartment(context.clone()),
+                session: new_session(),
+                composition: None,
+                composition_units: 0,
+            });
+            context_state.session.set_keyboard_mode(mode);
+            (
+                context_state.session.clone(),
+                context_state.composition_units,
+                tid,
+            )
         };
+        if !shortcut_allowed(vk, modifiers) {
+            return Ok(FALSE);
+        }
 
-        let plan = match plan::plan(&edit, composition) {
+        // Text already committed to the host belongs to the host. Only an
+        // open composition has a TSF range this shell may edit; without one,
+        // Backspace (including Ctrl+Backspace) must delete the host's text.
+        if vk == VK_BACK.0 as u32 && composition == 0 {
+            return Ok(FALSE);
+        }
+
+        // Ctrl+Backspace removes the word in progress as a whole, the way
+        // the other IMEs on this machine behave. Typing it into an empty
+        // engine removes nothing, so outside a composition the key returns
+        // to the application and deletes the previous word as usual.
+        if modifiers & 0x0002 != 0 && vk == VK_BACK.0 as u32 && composition > 0 {
+            candidate.reset();
+            let session: ITfEditSession = EditSession {
+                state: self.state.clone(),
+                context: Apartment(context.clone()),
+                plan: end_plan(),
+            }
+            .into();
+            let result = request_edit(&context, tid, &session);
+            if result.is_ok() {
+                let mut state = lock(&self.state);
+                if let Some(context_state) = state.contexts.get_mut(&id) {
+                    context_state.session = candidate;
+                }
+                return Ok(TRUE);
+            }
+            return Ok(FALSE);
+        }
+
+        if modifiers & 0x0002 == 0 && vk == VK_ESCAPE.0 as u32 && composition > 0 {
+            candidate.reset();
+            let session: ITfEditSession = EditSession {
+                state: self.state.clone(),
+                context: Apartment(context.clone()),
+                plan: end_plan(),
+            }
+            .into();
+            let result = request_edit(&context, tid, &session);
+            if result.is_ok() {
+                let mut state = lock(&self.state);
+                if let Some(context_state) = state.contexts.get_mut(&id) {
+                    context_state.session = candidate;
+                }
+                return Ok(TRUE);
+            }
+            return Ok(FALSE);
+        }
+
+        let character = produced(vk, scan, &bytes);
+        if is_dead_key_position(vk, keyboard) && character.is_none() {
+            // Nothing to compose: keep the accent dead. Letting the
+            // application see the key would make its own conversion the
+            // first call for that accent, which is where dead keys go
+            // missing in editors that do not wait for one.
+            return Ok(FALSE);
+        }
+        let event = key::event(vk, character, keyboard, Phase::Down);
+        let mut edit = candidate.key(event);
+        if key::is_punctuation(vk) {
+            // The engine chooses the punctuation text (the phonetic converter
+            // maps a period to the Bengali danda), but the shell owns the
+            // composition boundary: punctuation ends it.
+            edit.commit = true;
+            edit.composing = false;
+        }
+
+        let mut plan = match plan::plan(&edit, composition) {
             Ok(plan) => plan,
             Err(_) => {
                 // The engine and the document disagree about the composition;
                 // do not erase text outside it. Start over on the next key.
                 let mut state = lock(&self.state);
-                state.reset_typing();
+                state.reset_context(id);
                 return Ok(FALSE);
             }
         };
-
+        if vk == VK_SPACE.0 as u32 {
+            // Some TSF hosts do not synthesize the space after the key sink
+            // returns FALSE. Insert it in the same edit range and consume the
+            // key, so the result is identical in every host and never
+            // duplicated.
+            plan.insert.push(' ');
+            plan.pass_to_host = false;
+        }
         if plan.composition == CompositionAction::None && plan.erase == 0 && plan.insert.is_empty()
         {
+            let mut state = lock(&self.state);
+            if let Some(context_state) = state.contexts.get_mut(&id) {
+                context_state.session = candidate;
+            }
             return Ok(BOOL::from(!plan.pass_to_host));
         }
 
@@ -630,10 +782,16 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         }
         .into();
         match request_edit(&context, tid, &session) {
-            Ok(hr) if hr.0 >= 0 => Ok(BOOL::from(!plan.pass_to_host)),
+            Ok(hr) if hr.0 >= 0 => {
+                let mut state = lock(&self.state);
+                if let Some(context_state) = state.contexts.get_mut(&id) {
+                    context_state.session = candidate;
+                }
+                Ok(BOOL::from(!plan.pass_to_host))
+            }
             _ => {
                 let mut state = lock(&self.state);
-                state.reset_typing();
+                state.reset_context(id);
                 Ok(FALSE)
             }
         }
@@ -659,18 +817,26 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         let Some(context) = context.cloned() else {
             let opened = {
                 let mut state = lock(&self.state);
-                state.session.toggle_keyboard_mode();
+                state.mode = state.mode.toggled();
+                let mode = state.mode;
                 state.reset_typing();
-                state.session.keyboard_mode().is_bangla()
+                for context in state.contexts.values_mut() {
+                    context.session.set_keyboard_mode(mode);
+                }
+                mode.is_bangla()
             };
             self.publish_open_close(opened);
             return Ok(TRUE);
         };
         let (tid, opened) = {
             let mut state = lock(&self.state);
-            state.session.toggle_keyboard_mode();
-            state.session.reset();
-            (state.tid, state.session.keyboard_mode().is_bangla())
+            state.mode = state.mode.toggled();
+            let mode = state.mode;
+            state.reset_typing();
+            for context in state.contexts.values_mut() {
+                context.session.set_keyboard_mode(mode);
+            }
+            (state.tid, mode.is_bangla())
         };
         // The language bar and the taskbar read this value, so the toggle is
         // invisible to them unless it is written here as well.
@@ -717,7 +883,11 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
         Ok(())
     }
 
-    fn OnPopContext(&self, _context: Ref<'_, ITfContext>) -> Result<()> {
+    fn OnPopContext(&self, context: Ref<'_, ITfContext>) -> Result<()> {
+        let mut state = lock(&self.state);
+        if let Some(context) = context.as_ref() {
+            state.contexts.remove(&context_id(context));
+        }
         Ok(())
     }
 }
@@ -737,6 +907,7 @@ impl ITfThreadFocusSink_Impl for EventSink_Impl {
 #[implement(ITfCompositionSink)]
 struct CompositionSink {
     state: Arc<Mutex<State>>,
+    context_id: usize,
 }
 
 impl ITfCompositionSink_Impl for CompositionSink_Impl {
@@ -745,10 +916,19 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
         _ecwrite: u32,
         _composition: Ref<'_, ITfComposition>,
     ) -> Result<()> {
-        let mut state = lock(&self.state);
-        state.composition = None;
-        state.composition_units = 0;
-        state.session.reset();
+        // `EndComposition` may call this sink synchronously while the edit
+        // session still owns the state lock. Waiting for that lock would
+        // deadlock the text service. The caller that ends the composition
+        // clears the same state itself; an externally terminated composition
+        // takes the uncontended lock and is cleared here.
+        let Ok(mut state) = self.state.try_lock() else {
+            return Ok(());
+        };
+        if let Some(context) = state.contexts.get_mut(&self.context_id) {
+            context.composition = None;
+            context.composition_units = 0;
+            context.session.reset();
+        }
         Ok(())
     }
 }
@@ -764,7 +944,14 @@ struct EditSession {
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         let mut state = lock(&self.state);
-        apply_plan(&self.state, &mut state, &self.context, ec, &self.plan)
+        apply_plan(
+            &self.state,
+            &mut state,
+            &self.context,
+            context_id(&self.context),
+            ec,
+            &self.plan,
+        )
     }
 }
 
@@ -778,13 +965,28 @@ fn apply_plan(
     state_arc: &Arc<Mutex<State>>,
     state: &mut State,
     context: &ITfContext,
+    id: usize,
     ec: u32,
     plan: &RangePlan,
 ) -> Result<()> {
-    let range = match state.composition.as_ref() {
+    let context_state = state
+        .contexts
+        .get_mut(&id)
+        .ok_or_else(|| Error::from(E_FAIL))?;
+    let mut caret_after_composition = None;
+    let range = match context_state.composition.as_ref() {
         Some(composition) => {
             // SAFETY: the composition belongs to this context and edit cookie.
             let range = unsafe { composition.GetRange() }?;
+            if plan.composition == CompositionAction::End && plan.insert.is_empty() {
+                // Ending a composition must not replace its text. Capture the
+                // caret at the full range's end before the range is collapsed;
+                // the collapsed range is used only for the host to receive the
+                // following Space or Enter key.
+                let caret = unsafe { range.Clone() }?;
+                unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
+                caret_after_composition = Some(caret);
+            }
             // SAFETY: the cookie is valid inside this edit session.
             unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
             range
@@ -801,8 +1003,11 @@ fn apply_plan(
             // the array is not used afterwards, so it will not double-drop.
             let range = unsafe { ManuallyDrop::take(&mut selection[0].range) }
                 .ok_or_else(|| Error::from(E_FAIL))?;
+            // Typing replaces a selected range, then leaves the caret at the
+            // end of that replacement. Collapsing to START would insert before
+            // text already committed in this context.
             // SAFETY: the cookie is valid inside this edit session.
-            unsafe { range.Collapse(ec, TF_ANCHOR_START)? };
+            unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
             range
         }
     };
@@ -817,34 +1022,46 @@ fn apply_plan(
     }
 
     let text: Vec<u16> = plan.insert.encode_utf16().collect();
-    // SAFETY: the range is valid and text owns its UTF-16 buffer for the call.
-    unsafe { range.SetText(ec, 0, &text)? };
+    if !text.is_empty() && plan.composition != CompositionAction::End {
+        // SAFETY: the range is valid and text owns its UTF-16 buffer for the call.
+        unsafe { range.SetText(ec, 0, &text)? };
+    }
 
     match plan.composition {
         CompositionAction::Start => {
             let composition_context: ITfContextComposition = context.cast()?;
             let sink: ITfCompositionSink = CompositionSink {
                 state: state_arc.clone(),
+                context_id: id,
             }
             .into();
             // SAFETY: the range holds the text to compose and the sink is live.
             let composition = unsafe { composition_context.StartComposition(ec, &range, &sink)? };
-            state.composition = Some(Apartment(composition));
-            state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
+            context_state.composition = Some(Apartment(composition));
+            context_state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
         }
         CompositionAction::Update => {
-            state.composition_units = state
+            context_state.composition_units = context_state
                 .composition_units
                 .saturating_sub(plan.erase)
                 .saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX));
         }
         CompositionAction::End => {
-            if let Some(composition) = state.composition.take() {
+            if let Some(composition) = context_state.composition.take() {
                 // SAFETY: the cookie is the edit session's and the composition
                 // was started by this shell in this document.
                 let _ = unsafe { composition.EndComposition(ec) };
             }
-            state.composition_units = 0;
+            context_state.composition_units = 0;
+            if !text.is_empty() {
+                // The host did not synthesize Space after the key sink
+                // returned FALSE. Insert it after ending the composition, so
+                // ending the composition cannot consume the newly inserted
+                // text. The range is the collapsed caret at the composition's
+                // end and is still valid under this edit cookie.
+                // SAFETY: the range and text live for this edit session.
+                unsafe { range.SetText(ec, 0, &text)? };
+            }
         }
         CompositionAction::None => {}
     }
@@ -852,7 +1069,10 @@ fn apply_plan(
     // Keep the caret after the text just written. The range is cloned because
     // collapsing the range a composition owns would empty the composition.
     // SAFETY: both calls are inside the edit session and operate on a copy.
-    let caret = unsafe { range.Clone() }?;
+    let caret = match caret_after_composition {
+        Some(caret) => caret,
+        None => unsafe { range.Clone() }?,
+    };
     unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
     let mut selection = [TF_SELECTION {
         range: ManuallyDrop::new(Some(caret)),
