@@ -1,128 +1,4 @@
-in its own repository, `avro-rust`, licensed
-MPL-2.0. The Delphi project and its private `Avro-Dev` repository are not
-modified, not read for code, and not published from here.
-
-**Why.** The rewrite replaces the codebase rather than living beside it in the
-same tree, and two independent release flows in one repository would make the
-existing publish gates (which assert over the whole tree) ambiguous. MPL-2.0
-matches Avro and `riti`, and keeps file-level copyleft rather than the
-project-wide copyleft a GPL dependency would impose.
-
-**What it binds.** No file of this repository may be added to the Delphi tree
-without a decision here. `keys/`, `Secrets/`, `AvroEncoEngine/` and the
-maintainer tooling never appear in this repository.
-
-**What would change it.** A decision to fold the engine back into `Avro-Dev`
-(for example to share the dictionary assets directly).
-
-**Evidence.** Plan §2.1; the maintainer's answer of 2026-11-29.
-
----
-
-## R-D2: Windows TSF first (provisional)
-
-**Decision.** The first shell is a TSF text service; the macOS IMK bundle and
-the Linux IBus/Fcitx5 engines follow once the corpus shows parity.
-
-**Why.** TSF removes the class of bug that started the rewrite — the edit is a
-range replacement inside an edit session, so a host application never sees a
-backspace (plan §0, §6.7). Windows is also where the current user base is.
-
-**What it binds.** No macOS/Linux shell work before Phase 4. The `avro-tsf`
-crate stays a stub until Phase 2.
-
-**What would change it.** A maintainer decision to prioritise macOS, which
-would also move the signing/notarisation prerequisite earlier.
-
----
-
-## R-D3: Unicode-first, ANSI in v1.1 (provisional)
-
-**Decision.** v1 ships Unicode output only. The ANSI/Bijoy path (mapping plus
-stateful reorder and `EraseCount`) ships in v1.1.
-
-**Why.** ANSI is only meaningful with a legacy font and cannot be previewed
-while composing; shipping it half-tested would put the visual-order engine in
-the critical path of a first release. The corpus needs ANSI cases eventually
-(Appendix C), so the crates exist from Phase 0.
-
-**What it binds.** `OutputMode::Ansi` is not reachable from a shell in v1. The
-engine half landed ahead of v1.1 as R-D19, and `tests/corpus` now carries the
-block-11 ANSI cases: the schedule above is about exposing it in a shell, not
-about whether the engine can produce it.
-
-**What would change it.** User demand for Bijoy output at v1, or a maintainer
-decision to match the Delphi feature set exactly at first release.
-
----
-
-## R-D4: Slint Top Bar, Tauri Settings (provisional)
-
-**Decision.** Slint for the always-on-top Top Bar; Tauri v2 for Settings and
-the Converter.
-
-**Why.** The Top Bar is small, always resident and must not drag a webview into
-a host-adjacent surface; the settings trees are form-heavy and benefit from a
-web UI. Both are revisitable because Phase 3 owns them.
-
-**What it binds.** Nothing yet — `avro-ui` is a stub. Deciding this before
-Phase 3 would freeze a choice with no code behind it.
-
----
-
-## R-D5: The Delphi oracle corpus is the parity gate (binding)
-
-**Decision.** A behaviour counts as ported only when the Rust engine matches
-the Delphi engine's edit stream on a corpus the Delphi harness produced
-(`"source": "delphi"`). Hand-written expectations are scaffolding, not parity.
-
-**Why.** The plan's §5.5 rule: any mismatch is a Rust bug until proven
-otherwise. Hand-written cases encode what we *believe* the Delphi engine does,
-which is exactly the assumption a rewrite must not be graded against.
-
-**What it binds.** `corpus run` exits non-zero while any case mismatches. The
-hand scaffolding now runs through the real fixed-layout engines and can be
-gated without `--report-only`, but that is still not parity: Phase 1 cannot be
-declared done without the oracle, and `--compare delphi` refuses to run until a
-`"source": "delphi"` case exists.
-
-**What would change it.** Nothing — this is the mechanism that makes the port
-safe. Only the harness itself can change.
-
-**Blocker.** The Delphi harness needs a Delphi build on Windows
-(`HANDOFF_FOR_AI.md` §6); the maintainer owns it.
-
----
-
-## R-D6: `resolver = "2"` although edition 2024 defaults to resolver 3
-
-**Decision.** The workspace keeps `resolver = "2"` as plan §3.1 specifies,
-rather than the resolver 3 that edition 2024 crates default to.
-
-**Why.** The plan is the contract here, and resolver 3's practical difference
-is MSRV-aware version selection — which matters once there is a dependency
-graph to select versions in. Pinning it now would decide a policy (what MSRV we
-honour) that nobody has stated.
-
-**What it binds.** Nothing until dependencies land. Revisit at the first
-non-path dependency, together with an MSRV statement.
-
-**What would change it.** A stated MSRV policy for the project.
-
----
-
-## R-D7: The engine's dependencies are declared before they are used
-
-**Decision.** `avro-core` declares `avro-layout`, `avro-ansi`,
-`avro-phonetic` and `avro-dict` in Phase 0 even though most of them are stubs.
-
-**Why.** The dependency rules of plan §3.2 are a property of the graph, not of
-the current code. Hiding a planned edge until it is used makes a forbidden edge
-(layout depending on the OS, core depending on async) easy to introduce by
-accident and hard to review.
-
-**What it binds.** `cargo deny` reviews the graph, not the call sites.
-`avro-core` must never gain `windows`, `objc2`, `glib`, `tokio` or an I/O crate.
+ `windows`, `objc2`, `glib`, `tokio` or an I/O crate.
 
 **What would change it.** Nothing.
 
@@ -461,6 +337,23 @@ case. A divergence is a bug to file upstream, not a reason to fork quietly.
 **Evidence.** `crates/avro-phonetic/src/lib.rs`, `crates/avro-dict/src/lib.rs`,
 `crates/avro-ansi/src/lib.rs`, `crates/avro-ui/src/lib.rs`, `Cargo.toml`,
 `deny.toml`.
+
+**The Windows shell has no such crate.** Three sources were checked before
+`crates/avro-tsf` was written by hand, and none replaces it:
+
+| Source | Licence | What it gave |
+| --- | --- | --- |
+| [`windows`](https://crates.io/crates/windows) 0.101 | MIT OR Apache-2.0 | the `#[implement]`, `ITfTextInputProcessorEx`, `ITfKeyEventSink` and `ITfEditSession` bindings the shell calls; no TSF lifecycle |
+| [`imekit`](https://crates.io/crates/imekit) 0.2 | MIT OR Apache-2.0 | a client-side bridge to a system IME (IBus, IMK); its Windows half is not a text service, so nothing to link |
+| [`ime-rs`](https://github.com/saschanaz/ime-rs) | MIT OR Apache-2.0, not on crates.io | the same shape this shell has — a class factory, key sink, edit session — and it confirmed the machine-hive registration and `<category>\<CLSID>` key layout |
+
+`ime-rs` is the MS sample IME ported, so it carries the sample's dictionary and
+candidate engine; taking the crate would mean taking an English/Chinese IME
+and deleting most of it. What it and BornoTSF (GPL-3.0-or-later, technique
+only, never transcribed) agreed on — the profile API call sequence and the
+category tree — is what `windows/registration.rs` does, written here against
+the documented contract. The shell itself stays in this crate because every
+decision it makes is a call into `avro-core`'s `Session`.
 
 ## R-D18: Every shipped `.avrolayout` is a fixture, and the reader supports all seven
 
@@ -1220,4 +1113,6 @@ elevation.
 **Evidence.** `crates/avro-tsf/src/windows/{mod,service,registration}.rs`, the
 platform tests in `crates/avro-tsf/src/windows/tests.rs`, and
 `crates/avro-tsf/README.md`.
+
+
 
