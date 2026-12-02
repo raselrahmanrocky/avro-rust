@@ -77,7 +77,17 @@ if (-not (Test-Administrator)) {
     $arguments = if ($Uninstall) { '-Uninstall' } else { '' }
     if ($SkipBuild) { $arguments = ($arguments + ' -SkipBuild').Trim() }
     $command = "& '$(Get-ScriptPath)' $arguments"
-    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command)
+    Write-Host 'Asking Windows for administrator rights...'
+    # -NoExit keeps the elevated window open, so its last lines stay readable
+    # after the work is done.
+    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-NoExit',
+        '-Command',
+        $command
+    )
     return
 }
 
@@ -123,5 +133,6 @@ Add-LanguageProfile
 Write-Host 'Avro Bengali is installed.'
 Write-Host 'Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Bengali.'
 Write-Host 'Ctrl+Alt+B turns Bengali input on and off inside the profile.'
+
 
 
