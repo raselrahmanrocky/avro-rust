@@ -1,0 +1,57 @@
+name: private mapping files
+
+# The ANSI mapping files (V1 … V7) belong to the app and never to this
+# repository, and neither does anything derived from one — a capture names the
+# glyphs a file chose for a word, so it leaks the table it came from (R-D21).
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  no-private-paths:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The history step below reads every commit on every branch.
+          fetch-depth: 0
+
+      - name: No private mapping path is tracked
+        run: |
+          set -eu
+          blocked='(^|/)V[1-7][^/]*\.json$'
+          blocked="$blocked|(^|/)assets/V[^/]*\.json$"
+          blocked="$blocked|^oracle/capture/converted\.15\.v[1-7]\.tsv$"
+          blocked="$blocked|^oracle/capture/edits\.[^/]*\.versions\.v[1-7]\.tsv$"
+          blocked="$blocked|^tests/corpus-versions/"
+
+          leaks=$(git ls-files | grep -E "$blocked" || true)
+          if [ -n "$leaks" ]; then
+            echo "::error::these are private with the ANSI mapping files and must not be committed:"
+            echo "$leaks"
+            exit 1
+          fi
+          echo "no private mapping path is tracked"
+
+      - name: The history has never carried one
+        run: |
+          set -eu
+          blocked='(^|/)V[1-7][^/]*\.json$'
+          blocked="$blocked|(^|/)assets/V[^/]*\.json$"
+          blocked="$blocked|^oracle/capture/converted\.15\.v[1-7]\.tsv$"
+          blocked="$blocked|^oracle/capture/edits\.[^/]*\.versions\.v[1-7]\.tsv$"
+          blocked="$blocked|^tests/corpus-versions/"
+
+          leaks=$(git log --all --pretty=format: --name-only \
+            | sort -u | grep -E "$blocked" || true)
+          if [ -n "$leaks" ]; then
+            echo "::error::these appear in this repository's history, so they are already published:"
+            echo "$leaks"
+            echo "Removing them needs the history rewritten, not a follow-up commit (R-D21)."
+            exit 1
+          fi
+          echo "no private mapping path in any commit"
