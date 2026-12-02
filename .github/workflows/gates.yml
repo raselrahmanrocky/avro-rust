@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +14,9 @@ env:
 
 jobs:
   gates:
-    name: fmt + clippy + test + corpus
+    # fmt + clippy here; tests, corpus and the 32-bit build each get their own
+    # OS job below, so a red platform names the platform.
+    name: fmt + clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,17 +28,37 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: cargo nextest
-        run: |
-          cargo install cargo-nextest --locked
-          cargo nextest run --workspace
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # A fresh clone has no AVRO_ASSETS and no mapping files: the tests that
+      # need them stand down (R-D21), and this job is what keeps that true.
+      - name: cargo test
+        run: cargo test --workspace
+
+  corpus:
+    name: parity gate (corpus vs Delphi captures)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: corpus schema
-        run: cargo run -p avro-cli -- corpus validate tests/corpus
-      # --report-only until the Delphi oracle corpus exists (docs/DECISIONS.md
-      # R-D5). Drop the flag at the same time the corpus gains
-      # "source": "delphi" cases — from then on a mismatch must fail the build.
-      - name: corpus differential (report only in Phase 0)
-        run: cargo run -p avro-cli -- corpus run tests/corpus --report-only
+        run: cargo run -q -p avro-cli -- corpus validate tests/corpus
+      # Every case here carries "source": "delphi" (or hand, which proves
+      # nothing), so a mismatch is a port bug and must fail the build. The
+      # private mapping versions are a separate, local run (R-D21).
+      - name: corpus differential
+        run: cargo run -q -p avro-cli -- corpus run tests/corpus --compare delphi
 
   supply-chain:
     name: deny + audit
@@ -58,8 +81,11 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          # 32-bit hosts load a 32-bit shell (plan WP-07): the gate asks for a
+          # check, not a build.
           - os: windows-latest
             target: i686-pc-windows-msvc
+            check: true
           - os: macos-14
             target: aarch64-apple-darwin
           - os: macos-13
@@ -72,5 +98,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - name: cargo check (i686)
+        if: matrix.check
+        run: cargo check --workspace --target ${{ matrix.target }}
       - name: cargo build
+        if: ${{ !matrix.check }}
         run: cargo build --release --workspace --target ${{ matrix.target }}

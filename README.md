@@ -93,6 +93,14 @@ RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test --workspace
 `rust-toolchain.toml` deliberately stays on `stable` so that CI and other
 platforms resolve their own host toolchain.
 
+`.github/workflows/gates.yml` runs the same gate: fmt and clippy, the tests on
+Linux, Windows and macOS, the corpus differential (`--compare delphi`, not
+report-only), deny and audit, and a build matrix that includes a 32-bit
+Windows check. The corpus is the parity gate, so a red corpus job is a port
+bug, not a flaky test (`docs/DECISIONS.md` R-D22). The corpus typed with a
+private mapping version (R-D21) stays a local run, because its inputs are not
+in this repository.
+
 ## Licence
 
 MPL-2.0 (`LICENSE`). No GPL-3.0 or unlicensed code may be copied into this

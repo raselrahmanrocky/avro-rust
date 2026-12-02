@@ -28,6 +28,7 @@ cannot see.
 | R-D19 | ANSI/Bijoy output is captured and now ported | in force |
 | R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
 | R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
+| R-D22 | CI runs the gate, and the corpus job is the parity gate | in force |
 
 ---
 
@@ -801,3 +802,32 @@ captures stay authoritative: when an engine and a capture disagree, the port is
 wrong — which is how the pop ladder above was found. R-D3 (Unicode first, ANSI
 in v1.1) still stands. The ANSI corpus runs only for fixed layouts; a phonetic
 layout has no ANSI engine half.
+
+---
+
+## R-D22: CI runs the gate, and the corpus job is the parity gate
+
+**Decision.** `.github/workflows/gates.yml` runs every check the gate names:
+fmt and clippy on one Linux job, `cargo test --workspace` on Linux, Windows and
+macOS, `corpus validate` and `corpus run --compare delphi` as their own job,
+`cargo deny check` with `cargo audit`, and a build matrix that checks the
+32-bit Windows target and releases the four 64-bit ones. It files under the
+existing `gates` name, so it is both the `gates` and `ci` workflow.
+
+**Why.** The differential job still ran `--report-only`, with a comment saying
+to drop the flag once `"source": "delphi"` cases existed. They exist: all 729
+cases in `tests/corpus` are captured (718 Delphi, 11 hand scaffolding), and a
+mismatch is exactly the port bug the corpus was built to catch (R-D5). A
+report-only gate would have let one through.
+
+**Why the tests run on three systems.** R-D2 ships the Windows shell first,
+but the engine is platform-neutral, and a test that needs a Windows API would
+be a boundary break the matrix finds. The corpus job stays on one system: its
+inputs are committed files.
+
+**What it binds.** `tests/corpus` must stay runnable on a fresh clone. The
+corpus in a private mapping version (R-D21) is not in CI, because its inputs
+are not in the repository; `oracle/README.md` keeps that loop local.
+`workflow_dispatch` is on so a branch can be re-run by hand. What would change
+it: a CI budget that cannot afford the macOS runners, in which case the
+Windows job keeps the platform coverage and macOS moves to nightly.
