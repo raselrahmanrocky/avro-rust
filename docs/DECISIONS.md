@@ -1096,14 +1096,13 @@ categories it honours, but not `GUID_TFCAT_TIPCAP_SECUREMODE`, because it does
 nothing on a secure desktop. The manual checklist in
 `crates/avro-tsf/README.md` is still the gate for WP-07: the workspace tests
 reach the planners and the platform helpers, not a live text framework.
-  Activation belongs to the host: `ITfKeystrokeMgr::AdviseKeyEventSink`
-  answers `E_INVALIDARG` for a service the framework did not create, and
-  `ITfInputProcessorProfileMgr::ActivateProfile` refuses a console process
-  with `E_INVALIDARG` for any profile, including a third-party IME known to
-  work in the same session, so `cargo run -p avro-tsf --example activate`
-  reports what is registered instead of claiming to switch input. Choosing
-  the profile is the user's `Win+Space` or input indicator, and the manual
-  checklist, not the example, decides whether the shell works.
+  Activation is explicit: `cargo run -p avro-tsf --example activate` queries
+  the registered profile and calls `ITfInputProcessorProfileMgr::ActivateProfile`
+  with `TF_PROFILETYPE_INPUTPROCESSOR` and
+  `TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE`, so it can switch the session to the
+  installed profile even from a console process. The user can still choose the
+  profile with `Win+Space` or the input indicator, and the manual checklist,
+  not the example, decides whether the shell works.
 
 **What would change it.** A host that delivers keys on a different thread would
 replace `Apartment` with a marshalled queue; a service that needs a candidate

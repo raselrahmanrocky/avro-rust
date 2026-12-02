@@ -3,10 +3,10 @@
 //! `cargo run -p avro-tsf --example activate [-- <clsid> <profile>]`
 //!
 //! The check reads the profile back through the same interfaces the installer
-//! uses. Switching the active input method is a shell decision: the framework
-//! answers `ActivateProfile` for the calling process only, and refuses it (with
-//! `E_INVALIDARG`) for a console process that has no input session of its own.
-//! That refusal is reported, not treated as an install failure.
+//! uses, then asks TSF to activate it. `ActivateProfile` needs the input
+//! processor profile type and permission to switch away from the current
+//! input language; with those parameters it can change the session's active
+//! input method from a console process.
 
 #[cfg(windows)]
 fn main() -> windows::core::Result<()> {
@@ -16,6 +16,7 @@ fn main() -> windows::core::Result<()> {
     use windows::Win32::UI::TextServices::{
         CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr, ITfInputProcessorProfileMgr,
         ITfInputProcessorProfiles, ITfThreadMgr, ITfThreadMgrEx, TF_INPUTPROCESSORPROFILE,
+        TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_PROFILETYPE_INPUTPROCESSOR,
     };
     use windows::core::{GUID, Interface};
 
@@ -57,7 +58,14 @@ fn main() -> windows::core::Result<()> {
             profiles.IsEnabledLanguageProfile(&clsid, language, &profile)
         );
 
-        let key = manager.ActivateProfile(0, language, &clsid, &profile, Default::default(), 0);
+        let key = manager.ActivateProfile(
+            TF_PROFILETYPE_INPUTPROCESSOR,
+            language,
+            &clsid,
+            &profile,
+            Default::default(),
+            TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+        );
         println!("switch requested: {key:?}");
         let mut active = TF_INPUTPROCESSORPROFILE::default();
         println!(
