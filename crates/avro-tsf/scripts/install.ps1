@@ -8,6 +8,11 @@
 # script has to run elevated once. It copies the 64-bit DLL to System32 and the
 # 32-bit DLL to SysWOW64, registers both with regsvr32, and adds the profile to
 # the Bengali (Bangladesh) keyboard list of the current user.
+#
+# Called without administrator rights it re-launches itself through UAC and
+# returns, so the prompt is the whole interactive cost. When a prompt is not
+# possible (an unattended session, or policy that hides it), open PowerShell
+# as administrator and run the same file from there.
 param(
     [switch]$Uninstall,
     [switch]$SkipBuild
@@ -23,8 +28,19 @@ function Test-Administrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# $PSScriptRoot is the script's own directory under both pwsh and
+# powershell.exe; $MyInvocation.MyCommand.Path is empty on pwsh 7 and would
+# make the whole script fail on its first line. The fallback covers dot-sourcing.
+function Get-ScriptPath {
+    if ($PSScriptRoot) {
+        return (Join-Path $PSScriptRoot 'install.ps1')
+    }
+    return $MyInvocation.MyCommand.Path
+}
+
 function Get-RepoRoot {
-    $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $script = Get-ScriptPath
+    $here = Split-Path -Parent $script
     return (Resolve-Path (Join-Path $here '..\..\..')).Path
 }
 
@@ -60,7 +76,7 @@ $system32 = Join-Path $env:SystemRoot 'SysWOW64'
 if (-not (Test-Administrator)) {
     $arguments = if ($Uninstall) { '-Uninstall' } else { '' }
     if ($SkipBuild) { $arguments = ($arguments + ' -SkipBuild').Trim() }
-    $command = "& '$($MyInvocation.MyCommand.Path)' $arguments"
+    $command = "& '$(Get-ScriptPath)' $arguments"
     Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command)
     return
 }
@@ -91,6 +107,12 @@ if (-not $SkipBuild) {
     }
 }
 
+foreach ($pair in @($x64, $x86)) {
+    if (-not (Test-Path $pair)) {
+        throw "$pair is missing; run without -SkipBuild"
+    }
+}
+
 Copy-Item -Force $x64 (Join-Path $system64 'avro_tsf.dll')
 Copy-Item -Force $x86 (Join-Path $system32 'avro_tsf.dll')
 Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\regsvr32.exe') -ArgumentList @('/s', (Join-Path $system64 'avro_tsf.dll')) -Wait
@@ -101,4 +123,5 @@ Add-LanguageProfile
 Write-Host 'Avro Bengali is installed.'
 Write-Host 'Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Bengali.'
 Write-Host 'Ctrl+Alt+B turns Bengali input on and off inside the profile.'
+
 
