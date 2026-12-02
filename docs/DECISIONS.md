@@ -30,6 +30,7 @@ cannot see.
 | R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
 | R-D22 | CI runs the gate, and the corpus job is the parity gate | in force |
 | R-D23 | A shell holds a `Session`; the `Engine` trait stays a key interface | in force |
+| R-D24 | The C ABI carries text and values, never ownership | in force |
 
 ---
 
@@ -872,3 +873,48 @@ build cannot route to an engine, which is what "unknown" means to a shell.
 **What would change it.** WP-04 adds `ActiveEngine::Phonetic` and the refusal
 goes away; a maintainer decision to put settings on the trait would fold the
 replay into each engine instead.
+---
+
+## R-D24: The C ABI carries text and values, never ownership
+
+**Decision.** `crates/avro-ffi` exposes an opaque `avro_engine *`, one
+`avro_key_event` by value in, one `avro_edit` by value out, and a status code
+from every call. The header is `crates/avro-ffi/c/avro.h`; the crate builds an
+`rlib`, a `cdylib` and a `staticlib` from the same source.
+
+**Nothing crosses that is not a value.** No `String`, no `Vec`, no trait
+object, no callback. Text goes in as `*const u8` plus a length, so a shell with
+its own string type (Swift, C#) passes what it has. Text comes back through a
+caller-owned buffer with the full length reported, so a shell can grow and
+retry, and `avro_edit` carries the replacement inline (`AVRO_INSERT_CAP` bytes)
+because the edits are a few glyphs and an allocation per keystroke is a cost
+the Windows hook cannot pay. An edit that does not fit is reported as an empty
+edit with `AVRO_STATUS_EDIT_OVERFLOW`: half a word is worse than none.
+
+**The library does no I/O.** The layout document and the ANSI mapping file
+arrive as bytes; the shell reads the file. That keeps `avro-core` I/O-free and
+keeps the mapping files (private, R-D21) out of the library's search path.
+
+**A panic is a status.** Every entry point runs inside `catch_unwind`, and the
+only payloads that are re-raised are `bad_alloc`/`unwind_abort`, where the
+process cannot continue safely. A host that gets `AVRO_STATUS_PANIC` may keep
+running; a crash in a text service takes the user's editor with it.
+
+**The version is explicit.** `avro_abi_version()` returns 2, and
+`avro_settings` carries `size` and `abi_version`, so a shell built against a
+newer header finds out before it writes a struct the library does not
+understand. Version 1 was the probe alone, which is why the first real shape is
+2 and not 1.
+
+**The test is C.** `c/tests/smoke.c` includes only the header and calls only
+exported symbols; `build.rs` compiles it with `cc` and the `c-smoke` feature
+links it into the library, where a Rust test reaches it through
+`avro_ffi::c_smoke`. Nothing in Rust would notice a header field declared in
+the wrong order; this does. CI turns the feature on for all three platforms; a
+machine without a C toolchain skips it with a warning rather than failing.
+
+**What would change it.** An edit longer than `AVRO_INSERT_CAP`, which would
+make the buffer an out-parameter with a length handshake; a shell that wants to
+read settings while another thread types, which would put the handle behind a
+lock; or an ABI that must grow a function, which is a version bump with a
+documented migration rather than a silent extra export.

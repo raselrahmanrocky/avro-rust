@@ -6,8 +6,25 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+# One crate, three artefacts: the Rust tests link the rlib, a C smoke test
+# loads the cdylib, and a host that links statically takes the staticlib.
+crate-type = ["rlib", "cdylib", "staticlib"]
+
 [dependencies]
 avro-core.workspace = true
+avro-ansi.workspace = true
+
+[features]
+# The C smoke test needs `c/avro.h` and the object `build.rs` archives; it is
+# off by default so a plain build has no C in it, and the workspace gate turns
+# it on (`cargo test --workspace --features avro-ffi/c-smoke`).
+c-smoke = []
+
+[build-dependencies]
+# `cc` is MIT/Apache-2.0 (deny.toml allow-list) and only builds the C smoke
+# test below; it is not linked into the library.
+cc = "1"
 
 [lints]
 workspace = true

@@ -19,7 +19,7 @@ and nothing here is published.
 | `crates/avro-phonetic` | Phonetic transliteration — `rupantor`'s Avro Phonetic grammar |
 | `crates/avro-dict` | Dictionary and suggestion — `upodesh`'s FST word list |
 | `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O; `Session` is the facade a shell holds |
-| `crates/avro-ffi` | The C ABI surface (plan Appendix A) |
+| `crates/avro-ffi` | The C ABI surface (plan Appendix A): `c/avro.h`, the `cdylib`/`staticlib`, and a C smoke test |
 | `crates/avro-cli` | Corpus validator/runner and oracle-capture importer |
 | `crates/avro-tsf`, `avro-ui` | Phase 2/3 stubs |
 | `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Phase 4 stubs |
@@ -55,6 +55,20 @@ and replay their captured 44 ANSI key scripts exactly
 (`tests/corpus-versions/`). Both of those live only on the owner's machine: a
 capture taken with a mapping file is that file's output, so it is private too.
 The tests stand down when the files or the captures are not there.
+
+## The C ABI
+
+A native shell links `crates/avro-ffi`. The header is
+[`crates/avro-ffi/c/avro.h`](crates/avro-ffi/c/avro.h); it is the only thing a
+shell includes, and `crates/avro-ffi/c/tests/smoke.c` is a C program that uses
+nothing else, so the header and the library are checked against each other
+(`cargo test -p avro-ffi --features c-smoke`).
+
+The shape: an opaque `avro_engine *`, one `avro_key_event` in, one `avro_edit`
+out. No Rust type crosses the boundary, no buffer belongs to the library, and a
+panic becomes `AVRO_STATUS_PANIC` instead of unwinding into the host. The
+layout document and the ANSI mapping file arrive as *text*: the library does no
+I/O, so the shell reads the file (`docs/DECISIONS.md` R-D24).
 
 The mapping files themselves are private and never committed: `.gitignore`
 ignores `V1` … `V7` files, `no_mapping_file_lives_in_this_repository`

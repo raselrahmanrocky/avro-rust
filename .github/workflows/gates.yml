@@ -26,8 +26,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo fmt
         run: cargo fmt --all -- --check
+      # `c-smoke` compiles `crates/avro-ffi/c/tests/smoke.c`, so clippy sees
+      # the `#[cfg(feature)]` code paths the test job runs.
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --features avro-ffi/c-smoke -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -42,8 +44,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # A fresh clone has no AVRO_ASSETS and no mapping files: the tests that
       # need them stand down (R-D21), and this job is what keeps that true.
+      #
+      # `c-smoke` is the C ABI test: the runner has a C toolchain (cl.exe on
+      # Windows, clang elsewhere), so `avro.h` and the library are checked
+      # against each other on all three platforms. Where a machine has no
+      # toolchain the feature stands down and says so.
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --features avro-ffi/c-smoke
 
   corpus:
     name: parity gate (corpus vs Delphi captures)
@@ -101,6 +108,8 @@ jobs:
       - name: cargo check (i686)
         if: matrix.check
         run: cargo check --workspace --target ${{ matrix.target }}
+      # The C library the shells link: a build that ships `.dll`, `.so` and
+      # `.dylib`, so a target that cannot even link it fails here.
       - name: cargo build
         if: ${{ !matrix.check }}
         run: cargo build --release --workspace --target ${{ matrix.target }}

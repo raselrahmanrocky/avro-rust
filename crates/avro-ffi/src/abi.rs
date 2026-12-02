@@ -1,0 +1,409 @@
+//! The exported `extern "C"` entry points.
+//!
+//! Every wrapper here does only what has to happen on the far side of the
+//! boundary: check pointers, turn them into references, run the safe
+//! operation in [`crate::handle`], and turn a panic into
+//! [`avro_status::PANIC`]. The logic itself is safe Rust and is tested as
+//! such, so a bug in it fails a unit test before it reaches a host.
+
+use core::ffi::c_char;
+use core::panic::AssertUnwindSafe;
+use std::panic::{catch_unwind, resume_unwind};
+
+use crate::convert;
+use crate::handle::EngineHandle;
+use crate::{
+    ABI_VERSION, avro_edit, avro_engine, avro_key_event, avro_keyboard_mode, avro_output_mode,
+    avro_settings, avro_status, avro_style,
+};
+
+/// Runs `body`, turning a panic into [`avro_status::PANIC`].
+///
+/// A `bad_alloc`/`unwind_abort` panic is resumed, because the process cannot
+/// continue safely after it; every other panic becomes a status code, so a
+/// host never sees an unwind cross the C boundary.
+fn guard<R>(on_panic: R, body: impl FnOnce() -> avro_status) -> avro_status
+where
+    R: FnOnce() -> avro_status,
+{
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(status) => status,
+        Err(payload) => {
+            if panic_is_abort(&payload) {
+                resume_unwind(payload);
+            }
+            on_panic()
+        }
+    }
+}
+
+/// Whether a panic payload means the process must stop rather than recover.
+fn panic_is_abort(payload: &Box<dyn std::any::Any + Send>) -> bool {
+    payload
+        .downcast_ref::<&str>()
+        .is_some_and(|text| text.contains("unwind_abort") || text.contains("bad_alloc"))
+        || payload
+            .downcast_ref::<String>()
+            .is_some_and(|text| text.contains("unwind_abort") || text.contains("bad_alloc"))
+}
+
+/// The version of the ABI this library implements.
+#[unsafe(no_mangle)]
+pub extern "C" fn avro_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// A static, NUL-terminated name for `status`; never NULL.
+#[unsafe(no_mangle)]
+pub extern "C" fn avro_status_name(status: avro_status) -> *const c_char {
+    // The strings are ASCII with a trailing NUL, so the pointer stays valid
+    // for the whole process and the caller never frees it.
+    const NAMES: [&str; 8] = [
+        "ok\0",
+        "a required pointer was NULL\0",
+        "not valid UTF-8\0",
+        "bad argument\0",
+        "the layout could not be opened\0",
+        "not a mapping file\0",
+        "the engine panicked\0",
+        "the edit does not fit the buffer\0",
+    ];
+    let index = status as usize;
+    let text = NAMES.get(index).copied().unwrap_or("unknown status\0");
+    text.as_ptr().cast()
+}
+
+/// Creates an engine from a layout document.
+///
+/// # Safety
+///
+/// `layout_xml` must be valid for `len` bytes (or NULL when `len` is 0),
+/// `app_id` likewise for `app_id_len`, and `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_new(
+    layout_xml: *const u8,
+    len: usize,
+    style: avro_style,
+    app_id: *const u8,
+    app_id_len: usize,
+    out: *mut *mut avro_engine,
+) -> avro_status {
+    if out.is_null() {
+        return avro_status::NULL;
+    }
+    // SAFETY: `out` is non-NULL and writable.
+    unsafe { out.write(core::ptr::null_mut()) };
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: guaranteed by the caller.
+            let xml = match unsafe { convert::text(layout_xml, len) } {
+                Ok(xml) => xml,
+                Err(status) => return status,
+            };
+            // SAFETY: guaranteed by the caller.
+            let id = match unsafe { convert::text(app_id, app_id_len) } {
+                Ok(id) => id,
+                Err(status) => return status,
+            };
+            match EngineHandle::new(xml, style, id) {
+                Ok(engine) => {
+                    // `Box::into_raw` hands ownership to the caller, which
+                    // gives it back through `avro_engine_free`.
+                    // SAFETY: `out` is non-NULL and writable, checked above.
+                    unsafe { out.write(Box::into_raw(Box::new(engine))) };
+                    avro_status::OK
+                }
+                Err(status) => status,
+            }
+        },
+    )
+}
+
+/// Frees an engine; NULL is a no-op.
+///
+/// # Safety
+///
+/// `engine` is NULL or a pointer from [`avro_engine_new`] that has not been
+/// freed yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_free(engine: *mut avro_engine) {
+    if engine.is_null() {
+        return;
+    }
+    // A panic in `Drop` cannot be reported to a void function; the handle's
+    // `Drop` is the `Session`'s, which does not panic.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller gives back a pointer from `new` exactly once.
+        drop(unsafe { Box::from_raw(engine) });
+    }));
+}
+
+/// Handles one key; `out` is written even when the status is not `OK`.
+///
+/// # Safety
+///
+/// `engine` must be a live handle and `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_key(
+    engine: *mut avro_engine,
+    event: avro_key_event,
+    out: *mut avro_edit,
+) -> avro_status {
+    if engine.is_null() || out.is_null() {
+        return avro_status::NULL;
+    }
+    // A caller that ignores a status never reads a stale edit.
+    // SAFETY: `out` is non-NULL and writable.
+    unsafe { out.write(avro_edit::default()) };
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: the caller guarantees a live handle.
+            let engine = unsafe { &mut *engine };
+            match engine.key(event) {
+                Ok(edit) => {
+                    // SAFETY: `out` is non-NULL and writable, checked above.
+                    unsafe { out.write(edit) };
+                    avro_status::OK
+                }
+                Err(status) => status,
+            }
+        },
+    )
+}
+
+/// A wrapper for the entry points that only take a handle.
+///
+/// The body is written as a closure over nothing, so the macro needs no type
+/// annotation and an early `return` inside it still means the status.
+macro_rules! with_engine {
+    ($engine:expr, $body:expr) => {{
+        if $engine.is_null() {
+            return avro_status::NULL;
+        }
+        let ptr = $engine;
+        guard(
+            || avro_status::PANIC,
+            move || {
+                // SAFETY: the pointer was checked for NULL; the caller guarantees
+                // it is a live handle.
+                let engine: &mut avro_engine = unsafe { &mut *ptr };
+                let body = $body;
+                body(engine)
+            },
+        )
+    }};
+}
+
+/// Forgets the word in progress.
+///
+/// # Safety
+///
+/// `engine` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_reset(engine: *mut avro_engine) -> avro_status {
+    with_engine!(engine, |engine: &mut avro_engine| {
+        engine.reset();
+        avro_status::OK
+    })
+}
+
+/// Switches the output encoding.
+///
+/// # Safety
+///
+/// `engine` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_set_mode(
+    engine: *mut avro_engine,
+    mode: avro_output_mode,
+) -> avro_status {
+    with_engine!(engine, |engine: &mut avro_engine| {
+        engine.set_mode(mode);
+        avro_status::OK
+    })
+}
+
+/// Switches the typing style.
+///
+/// # Safety
+///
+/// `engine` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_set_style(
+    engine: *mut avro_engine,
+    style: avro_style,
+) -> avro_status {
+    with_engine!(engine, |engine: &mut avro_engine| {
+        match engine.set_style(style) {
+            Ok(()) => avro_status::OK,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Replaces the settings.
+///
+/// # Safety
+///
+/// `engine` must be a live handle and `settings` must be readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_set_settings(
+    engine: *mut avro_engine,
+    settings: *const avro_settings,
+) -> avro_status {
+    if engine.is_null() || settings.is_null() {
+        return avro_status::NULL;
+    }
+    // SAFETY: `settings` was checked for NULL and the caller guarantees it is
+    // readable; it is `Copy`, so nothing borrows it afterwards.
+    let settings = unsafe { *settings };
+    with_engine!(engine, |engine: &mut avro_engine| {
+        match engine.set_settings(settings) {
+            Ok(()) => avro_status::OK,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Turns Bengali input on or off.
+///
+/// # Safety
+///
+/// `engine` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_set_keyboard_mode(
+    engine: *mut avro_engine,
+    mode: avro_keyboard_mode,
+) -> avro_status {
+    with_engine!(engine, |engine: &mut avro_engine| {
+        engine.set_keyboard_mode(mode);
+        avro_status::OK
+    })
+}
+
+/// Replaces the ANSI mapping from the text of a mapping file.
+///
+/// # Safety
+///
+/// `engine` must be a live handle; `json` must be valid for `len` bytes (or
+/// NULL when `len` is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_set_ansi_mapping_json(
+    engine: *mut avro_engine,
+    json: *const u8,
+    len: usize,
+) -> avro_status {
+    if engine.is_null() {
+        return avro_status::NULL;
+    }
+    with_engine!(engine, |engine: &mut avro_engine| {
+        // SAFETY: guaranteed by the caller.
+        let text = unsafe { convert::text(json, len) };
+        let text = match text {
+            Ok(text) => text,
+            Err(status) => return status,
+        };
+        match engine.set_ansi_mapping_json(text) {
+            Ok(()) => avro_status::OK,
+            Err(status) => status,
+        }
+    })
+}
+
+/// A wrapper for the getters: they take a const handle and return one value.
+macro_rules! getter {
+    ($name:ident, $ty:ty, $method:ident, $doc:literal) => {
+        #[doc = $doc]
+        ///
+        /// # Safety
+        ///
+        /// `engine` must be a live handle and `out` must be writable.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(engine: *const avro_engine, out: *mut $ty) -> avro_status {
+            if engine.is_null() || out.is_null() {
+                return avro_status::NULL;
+            }
+            guard(
+                || avro_status::PANIC,
+                || {
+                    // SAFETY: both pointers were checked for NULL.
+                    let engine: &avro_engine = unsafe { &*engine };
+                    let value = engine.$method();
+                    // SAFETY: `out` is non-NULL and writable.
+                    unsafe { out.write(value) };
+                    avro_status::OK
+                },
+            )
+        }
+    };
+}
+
+getter!(
+    avro_engine_get_mode,
+    avro_output_mode,
+    mode,
+    "The output encoding in use."
+);
+getter!(
+    avro_engine_get_style,
+    avro_style,
+    style,
+    "The typing style in use."
+);
+getter!(
+    avro_engine_get_settings,
+    avro_settings,
+    settings,
+    "The settings in use."
+);
+getter!(
+    avro_engine_get_keyboard_mode,
+    avro_keyboard_mode,
+    keyboard_mode,
+    "The engine on/off mode in use."
+);
+
+/// The layout id, copied into `buf` as UTF-8 and NUL-terminated.
+///
+/// `*written` is the full length, so a caller whose buffer was too small
+/// compares it with `cap` and retries with a larger one.
+///
+/// # Safety
+///
+/// `engine` must be a live handle; `buf` must be writable for `cap` bytes and
+/// `written` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_layout_id(
+    engine: *const avro_engine,
+    buf: *mut c_char,
+    cap: usize,
+    written: *mut usize,
+) -> avro_status {
+    if engine.is_null() || written.is_null() || (buf.is_null() && cap > 0) {
+        return avro_status::NULL;
+    }
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: `engine` was checked for NULL; the caller guarantees it
+            // is live.
+            let engine: &avro_engine = unsafe { &*engine };
+            let id = engine.layout_id();
+            let bytes = id.as_bytes();
+            let n = bytes.len().min(cap);
+            if n > 0 {
+                // SAFETY: `buf` is writable for `cap` bytes and `n <= cap`.
+                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast(), n) };
+            }
+            if cap > bytes.len() {
+                // SAFETY: there is room for the terminator after `n == len`.
+                unsafe { buf.add(n).write(0) };
+            }
+            // SAFETY: `written` was checked for NULL.
+            unsafe { written.write(bytes.len()) };
+            avro_status::OK
+        },
+    )
+}
