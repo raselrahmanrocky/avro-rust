@@ -262,7 +262,7 @@ key (R-D25).
 | Backspace pops a key, dissolves a trailing reph, then walks back into the committed text (`DoBackspace`) | **ported** | c000003, c000008, unit tests |
 | ANSI output through the Bijoy table (`OutputIsBijoy`) | **ported** | unit tests |
 | The grammar itself: reph (`rr`), conjuncts, kars, `ঁ`, digits, punctuation | **ported** (by `rupantor`) | c000001–c000007 |
-| Candidate list from the dictionary, ranked against the transliteration (`ParseAndSend`, in `riti`'s order) | **ported** — not parity, no capture | `suggestion.rs`, unit tests |
+| Candidate list from the dictionary, ranked against the transliteration (`ParseAndSend`, in `riti`'s order) | **ported** — not parity, no capture | `suggestion.rs`, unit tests, `avro_engine_suggest`, C smoke |
 | Abbreviation table, suffix expansion, learned choices, emoji (`ParseAndSend`) | **not ported** — a shell concern | — |
 | Auto-correct on a range of keys (`FAutoCorrect`), `DetermineZWNJ_ZWJ` | **not ported** | — |
 

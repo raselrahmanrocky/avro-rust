@@ -14,7 +14,7 @@ use crate::convert;
 use crate::handle::EngineHandle;
 use crate::{
     ABI_VERSION, avro_edit, avro_engine, avro_key_event, avro_keyboard_mode, avro_output_mode,
-    avro_settings, avro_status, avro_style,
+    avro_settings, avro_status, avro_style, avro_suggestion_options,
 };
 
 /// Runs `body`, turning a panic into [`avro_status::PANIC`].
@@ -365,6 +365,27 @@ getter!(
     "The engine on/off mode in use."
 );
 
+/// Copies `text` into a caller buffer: at most `cap` bytes, NUL-terminated
+/// when it fits, with the full length written to `written`.
+///
+/// # Safety
+///
+/// `buf` must be writable for `cap` bytes, and `written` writable.
+unsafe fn copy_text(text: &str, buf: *mut c_char, cap: usize, written: *mut usize) {
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(cap);
+    if n > 0 {
+        // SAFETY: `buf` is writable for `cap` bytes and `n <= cap`.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast(), n) };
+    }
+    if cap > bytes.len() {
+        // SAFETY: there is room for the terminator after `n == len`.
+        unsafe { buf.add(n).write(0) };
+    }
+    // SAFETY: `written` is writable by the caller's contract.
+    unsafe { written.write(bytes.len()) };
+}
+
 /// The layout id, copied into `buf` as UTF-8 and NUL-terminated.
 ///
 /// `*written` is the full length, so a caller whose buffer was too small
@@ -390,19 +411,128 @@ pub unsafe extern "C" fn avro_engine_layout_id(
             // SAFETY: `engine` was checked for NULL; the caller guarantees it
             // is live.
             let engine: &avro_engine = unsafe { &*engine };
-            let id = engine.layout_id();
-            let bytes = id.as_bytes();
-            let n = bytes.len().min(cap);
-            if n > 0 {
-                // SAFETY: `buf` is writable for `cap` bytes and `n <= cap`.
-                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast(), n) };
+            // SAFETY: `buf` and `written` are writable by the caller's
+            // contract, checked above.
+            unsafe { copy_text(engine.layout_id(), buf, cap, written) };
+            avro_status::OK
+        },
+    )
+}
+
+/// Builds the candidate list for the word being typed.
+///
+/// `count` receives how many candidates there are and `selected` the index a
+/// window should highlight. A fixed layout has no list, so both are zero.
+/// A NULL `options` means [`avro_suggestion_options::default`].
+///
+/// # Safety
+///
+/// `engine` must be a live handle; `count` and `selected` must be writable;
+/// `options`, when not NULL, must be readable for `size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_suggest(
+    engine: *mut avro_engine,
+    options: *const avro_suggestion_options,
+    count: *mut u32,
+    selected: *mut u32,
+) -> avro_status {
+    if engine.is_null() || count.is_null() || selected.is_null() {
+        return avro_status::NULL;
+    }
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: `engine` was checked for NULL; the caller guarantees it
+            // is live and exclusive for this call.
+            let engine: &mut avro_engine = unsafe { &mut *engine };
+            let options = if options.is_null() {
+                avro_suggestion_options::default()
+            } else {
+                // SAFETY: `options` is readable for `size` bytes per the
+                // caller's contract.
+                unsafe { *options }
+            };
+            let options = match options.to_core() {
+                Ok(options) => options,
+                Err(status) => return status,
+            };
+            let (found, chosen) = engine.suggest(&options);
+            // SAFETY: both out pointers were checked for NULL.
+            unsafe {
+                count.write(found);
+                selected.write(chosen);
             }
-            if cap > bytes.len() {
-                // SAFETY: there is room for the terminator after `n == len`.
-                unsafe { buf.add(n).write(0) };
-            }
-            // SAFETY: `written` was checked for NULL.
-            unsafe { written.write(bytes.len()) };
+            avro_status::OK
+        },
+    )
+}
+
+/// Copies the candidate at `index` from the list [`avro_engine_suggest`]
+/// built into `buf`, NUL-terminated.
+///
+/// `*written` is the full length; an index past the end is
+/// [`avro_status::BAD_ARGUMENT`] with zero written.
+///
+/// # Safety
+///
+/// `engine` must be a live handle; `buf` must be writable for `cap` bytes and
+/// `written` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_candidate(
+    engine: *const avro_engine,
+    index: u32,
+    buf: *mut c_char,
+    cap: usize,
+    written: *mut usize,
+) -> avro_status {
+    if engine.is_null() || written.is_null() || (buf.is_null() && cap > 0) {
+        return avro_status::NULL;
+    }
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: `engine` was checked for NULL; the caller guarantees it
+            // is live.
+            let engine: &avro_engine = unsafe { &*engine };
+            let Some(text) = engine.candidate(index) else {
+                // SAFETY: `written` was checked for NULL.
+                unsafe { written.write(0) };
+                return avro_status::BAD_ARGUMENT;
+            };
+            // SAFETY: `buf` and `written` are writable by the caller's
+            // contract, checked above.
+            unsafe { copy_text(text, buf, cap, written) };
+            avro_status::OK
+        },
+    )
+}
+
+/// Copies the transliteration the candidate list was built around into `buf`,
+/// NUL-terminated (empty for a fixed layout).
+///
+/// # Safety
+///
+/// `engine` must be a live handle; `buf` must be writable for `cap` bytes and
+/// `written` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_phonetic_text(
+    engine: *const avro_engine,
+    buf: *mut c_char,
+    cap: usize,
+    written: *mut usize,
+) -> avro_status {
+    if engine.is_null() || written.is_null() || (buf.is_null() && cap > 0) {
+        return avro_status::NULL;
+    }
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: `engine` was checked for NULL; the caller guarantees it
+            // is live.
+            let engine: &avro_engine = unsafe { &*engine };
+            // SAFETY: `buf` and `written` are writable by the caller's
+            // contract, checked above.
+            unsafe { copy_text(engine.phonetic(), buf, cap, written) };
             avro_status::OK
         },
     )

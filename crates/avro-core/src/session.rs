@@ -183,6 +183,17 @@ impl Session {
         self.engine.key(event)
     }
 
+    /// The keys typed since the word began, when the active engine keeps
+    /// them. Only the phonetic engine does: a fixed layout types straight
+    /// from its table and has no buffer to show.
+    #[must_use]
+    pub fn keys(&self) -> Option<&str> {
+        match &self.engine {
+            ActiveEngine::Phonetic(engine) => Some(engine.keys()),
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+        }
+    }
+
     /// The candidate list for the word being typed.
     ///
     /// Only the phonetic engine has one: a fixed layout types what its layout

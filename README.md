@@ -82,6 +82,13 @@ panic becomes `AVRO_STATUS_PANIC` instead of unwinding into the host. The
 layout document and the ANSI mapping file arrive as *text*: the library does no
 I/O, so the shell reads the file (`docs/DECISIONS.md` R-D24).
 
+Version 3 adds the candidate list for a shell that draws a phonetic window:
+`avro_engine_suggest` builds it for the word in progress and reports how many
+there are and which one to highlight, `avro_engine_candidate` copies one into
+the caller's buffer, and `avro_engine_phonetic_text` copies the
+transliteration. Every key call drops the list, so the shell asks again when
+the window repaints.
+
 The mapping files themselves are private and never committed: `.gitignore`
 ignores `V1` … `V7` files, `no_mapping_file_lives_in_this_repository`
 (`tests/mapping_files.rs`) fails if one is put in the tree, and

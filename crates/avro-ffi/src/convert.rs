@@ -8,7 +8,7 @@ use avro_core::{
 
 use crate::{
     INSERT_CAP, avro_edit, avro_key_event, avro_keyboard_mode, avro_output_mode, avro_settings,
-    avro_status, avro_style,
+    avro_status, avro_style, avro_suggestion_options,
 };
 
 /// Reads a `*(const u8, len)` pair as UTF-8.
@@ -142,6 +142,29 @@ impl avro_key_event {
                 caps_lock: flag(self.caps_lock),
             },
             phase,
+        })
+    }
+}
+
+impl avro_suggestion_options {
+    /// The engine's options.
+    ///
+    /// # Errors
+    ///
+    /// [`avro_status::BAD_ARGUMENT`] when `size` or `abi_version` does not
+    /// match this library's.
+    pub fn to_core(self) -> Result<avro_core::SuggestionOptions<'static>, avro_status> {
+        if self.size != core::mem::size_of::<Self>() as u32
+            || self.abi_version != crate::ABI_VERSION
+        {
+            return Err(avro_status::BAD_ARGUMENT);
+        }
+        Ok(avro_core::SuggestionOptions {
+            include_english: flag(self.include_english),
+            phonetic_first: flag(self.phonetic_first),
+            limit: usize::try_from(self.limit).unwrap_or(usize::MAX).max(1),
+            autocorrect: None,
+            picks: None,
         })
     }
 }

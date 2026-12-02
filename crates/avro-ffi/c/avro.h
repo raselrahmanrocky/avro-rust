@@ -31,8 +31,9 @@ extern "C" {
  *
  * 1: the version probe only.
  * 2: the engine handle, key events and edits.
+ * 3: the candidate list (avro_engine_suggest and its readers).
  */
-#define AVRO_ABI_VERSION 2u
+#define AVRO_ABI_VERSION 3u
 
 /* Return codes. Zero is success; every function returns one. */
 typedef enum {
@@ -120,6 +121,19 @@ typedef struct {
   uint8_t reserved[3];/* explicit padding: zero, and ignored */
 } avro_settings;
 
+/* How a candidate list is built (R-D26). Fill `size` with
+ * sizeof(avro_suggestion_options) and `abi_version` with AVRO_ABI_VERSION;
+ * avro_engine_suggest refuses a mismatch. A NULL options pointer means the
+ * defaults: no English entry, no phonetic-first, ten candidates. */
+typedef struct {
+  uint32_t size;
+  uint32_t abi_version;
+  uint8_t include_english; /* offer the typed ASCII text, last */
+  uint8_t phonetic_first; /* put the transliteration at the top */
+  uint8_t reserved[2]; /* explicit padding: zero, and ignored */
+  uint32_t limit; /* how many candidates to keep; zero means one */
+} avro_suggestion_options;
+
 /* An opaque engine handle. */
 typedef struct avro_engine avro_engine;
 
@@ -184,6 +198,26 @@ avro_status avro_engine_get_keyboard_mode(const avro_engine *engine,
  * `*written` set and the bytes truncated (the caller compares the two). */
 avro_status avro_engine_layout_id(const avro_engine *engine, char *buf,
                                   size_t cap, size_t *written);
+
+/* Builds the candidate list for the word being typed (the phonetic route
+ * only; a fixed layout has none) and keeps it for the two readers below.
+ * `*count` is how many candidates there are and `*selected` the index a
+ * window should highlight; both are zero when there is no list. Every key
+ * call drops the list, so call this when the window repaints. */
+avro_status avro_engine_suggest(avro_engine *engine,
+                                const avro_suggestion_options *options,
+                                uint32_t *count, uint32_t *selected);
+
+/* Copies the candidate at `index` (0 is the best) into `buf`, NUL-terminated.
+ * `*written` is the full length; an index past the end is
+ * AVRO_STATUS_BAD_ARGUMENT with `*written` zero. */
+avro_status avro_engine_candidate(const avro_engine *engine, uint32_t index,
+                                  char *buf, size_t cap, size_t *written);
+
+/* Copies the transliteration the list was built around into `buf`,
+ * NUL-terminated; empty when there is no list. */
+avro_status avro_engine_phonetic_text(const avro_engine *engine, char *buf,
+                                      size_t cap, size_t *written);
 
 /* Replaces the ANSI mapping with one parsed from the text of a mapping file
  * (`Ansi V1` .. `Ansi V7`). The library does no I/O: the shell reads the

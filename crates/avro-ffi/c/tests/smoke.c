@@ -93,7 +93,85 @@ int avro_smoke_main(int argc, char **argv) {
              AVRO_STATUS_OK,
          "a real layout");
   expect(engine != NULL, "an engine handle");
-  free(xml);
+ /* The phonetic route: the id the shell passes decides the engine, and only
+ * a phonetic engine has a candidate list. */
+{
+  avro_engine *phonetic = NULL;
+  avro_key_event key;
+  avro_suggestion_options options;
+  char text[128];
+  size_t len = 0;
+  uint32_t count = 0;
+  uint32_t selected = 0;
+  static const char phonetic_id[] = "avrophonetic*";
+
+  expect(avro_engine_new(xml, xml_len, AVRO_STYLE_MODERN,
+                         (const uint8_t *)phonetic_id, sizeof phonetic_id - 1u,
+                         &phonetic) == AVRO_STATUS_OK,
+         "a phonetic engine");
+  expect(avro_engine_set_keyboard_mode(phonetic, AVRO_KEYBOARD_BANGLA) ==
+             AVRO_STATUS_OK,
+         "phonetic Bangla input");
+
+  /* "bhal", one key at a time, as a shell types. */
+  {
+    const char *keys = "bhal";
+    size_t i;
+    for (i = 0; keys[i] != 0; i++) {
+      memset(&key, 0, sizeof key);
+      key.ch = (uint32_t)keys[i];
+      key.phase = AVRO_PHASE_DOWN;
+      expect(avro_engine_key(phonetic, key, &edit) == AVRO_STATUS_OK,
+             "a phonetic key");
+    }
+  }
+
+  memset(&options, 0, sizeof options);
+  options.size = sizeof(avro_suggestion_options);
+  options.abi_version = AVRO_ABI_VERSION;
+  options.limit = 10;
+  expect(avro_engine_suggest(phonetic, &options, &count, &selected) ==
+             AVRO_STATUS_OK,
+         "a candidate list");
+  expect(count >= 1u, "a candidate for bhal");
+  expect(selected < count, "the selected candidate is in range");
+  expect(avro_engine_candidate(phonetic, 0, text, sizeof text, &len) ==
+             AVRO_STATUS_OK,
+         "the first candidate");
+  expect(len >= 3u && strlen(text) == len && (unsigned char)text[0] >= 0x80u,
+         "a Bengali candidate, NUL-terminated");
+  expect(avro_engine_phonetic_text(phonetic, text, sizeof text, &len) ==
+             AVRO_STATUS_OK && len >= 3u,
+         "the transliteration");
+  expect(avro_engine_candidate(phonetic, count, text, sizeof text, &len) ==
+             AVRO_STATUS_BAD_ARGUMENT && len == 0,
+         "an index past the end");
+
+  options.abi_version = AVRO_ABI_VERSION + 1u;
+  expect(avro_engine_suggest(phonetic, &options, &count, &selected) ==
+             AVRO_STATUS_BAD_ARGUMENT,
+         "options from another version");
+
+  /* A reset drops the buffer, and with it the list. */
+  expect(avro_engine_reset(phonetic) == AVRO_STATUS_OK, "a phonetic reset");
+  options.abi_version = AVRO_ABI_VERSION;
+  expect(avro_engine_suggest(phonetic, &options, &count, &selected) ==
+             AVRO_STATUS_OK && count == 0u,
+         "nothing to suggest after a reset");
+
+  avro_engine_free(phonetic);
+}
+
+/* A fixed layout has no list, so asking is a successful empty answer. */
+{
+  uint32_t count = 99u;
+  uint32_t selected = 99u;
+  expect(avro_engine_suggest(engine, NULL, &count, &selected) == AVRO_STATUS_OK &&
+             count == 0u && selected == 0u,
+         "a fixed layout suggests nothing");
+}
+
+ free(xml);
 
   /* The defaults a shell sees before it sets anything. */
   {

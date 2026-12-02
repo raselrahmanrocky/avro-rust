@@ -30,8 +30,8 @@
 /// The version of the C ABI described in plan Appendix A.
 ///
 /// Bumped to 2 when the engine handle, key events and edits landed (1 was the
-/// version probe alone).
-pub const ABI_VERSION: u32 = 2;
+/// version probe alone), and to 3 when the candidate list did.
+pub const ABI_VERSION: u32 = 3;
 
 /// Capacity of [`avro_edit::insert`], in bytes, excluding the terminator.
 pub const INSERT_CAP: usize = 2048;
@@ -228,6 +228,38 @@ impl Default for avro_settings {
             numpad_bangla: u8::from(settings.numpad_bangla),
             ignore_caps_lock: u8::from(settings.ignore_caps_lock),
             reserved: [0; 3],
+        }
+    }
+}
+
+/// How a candidate list is built (R-D26). The version fields let a newer
+/// shell detect an older library, exactly as [`avro_settings`] does.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct avro_suggestion_options {
+    /// `size_of::<avro_suggestion_options>()` as the caller sees it.
+    pub size: u32,
+    /// [`ABI_VERSION`].
+    pub abi_version: u32,
+    /// Offer the typed ASCII text as the last candidate.
+    pub include_english: u8,
+    /// Put the transliteration first (Bongo's default).
+    pub phonetic_first: u8,
+    /// Explicit padding: zero, and ignored.
+    pub reserved: [u8; 2],
+    /// How many candidates to keep; zero is treated as one.
+    pub limit: u32,
+}
+
+impl Default for avro_suggestion_options {
+    fn default() -> Self {
+        Self {
+            size: core::mem::size_of::<Self>() as u32,
+            abi_version: ABI_VERSION,
+            include_english: 0,
+            phonetic_first: 0,
+            reserved: [0; 2],
+            limit: 10,
         }
     }
 }

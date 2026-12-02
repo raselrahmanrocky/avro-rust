@@ -291,3 +291,120 @@ fn a_freed_handle_is_never_used_again_but_null_is_fine() {
         avro_status::NULL
     );
 }
+#[test]
+fn a_phonetic_engine_hands_its_candidates_through_buffers() {
+    let xml = layout_xml();
+    let mut engine: *mut avro_engine = std::ptr::null_mut();
+    let id = CString::new("avrophonetic*").expect("no NUL");
+    // SAFETY: the XML and the id outlive the call; `engine` is writable.
+    let status = unsafe {
+        avro_engine_new(
+            xml.as_ptr().cast(),
+            xml.as_bytes().len(),
+            avro_style::MODERN,
+            id.as_ptr().cast(),
+            id.as_bytes().len(),
+            &mut engine,
+        )
+    };
+    assert_eq!(status, avro_status::OK, "{}", status.name());
+
+    // SAFETY: the handle is live and exclusive.
+    assert_eq!(
+        unsafe { avro_engine_set_keyboard_mode(engine, avro_keyboard_mode::BANGLA) },
+        avro_status::OK
+    );
+    for ch in [
+        u32::from(b'b'),
+        u32::from(b'h'),
+        u32::from(b'a'),
+        u32::from(b'l'),
+    ] {
+        let key = avro_key_event {
+            ch,
+            phase: avro_phase::DOWN as u8,
+            ..avro_key_event::default()
+        };
+        let mut edit = avro_edit::default();
+        // SAFETY: the handle is live and `edit` is writable.
+        assert_eq!(
+            unsafe { avro_engine_key(engine, key, &mut edit) },
+            avro_status::OK
+        );
+    }
+
+    let mut count = 0;
+    let mut selected = 99;
+    // SAFETY: the handle is live and both out pointers are writable.
+    assert_eq!(
+        unsafe { avro_engine_suggest(engine, std::ptr::null(), &mut count, &mut selected) },
+        avro_status::OK
+    );
+    assert!(count >= 1, "a candidate for bhal");
+    assert!(selected < count);
+
+    let mut buf = [0i8; 128];
+    let mut written = 0;
+    // SAFETY: `buf` is writable for its length and `written` is writable.
+    assert_eq!(
+        unsafe { avro_engine_candidate(engine, 0, buf.as_mut_ptr(), buf.len(), &mut written) },
+        avro_status::OK
+    );
+    assert!(written >= 3);
+    // SAFETY: the library NUL-terminated the text at `written`.
+    let first = unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_str()
+        .expect("UTF-8");
+    assert_eq!(first, "ভাল", "bhal transliterates to ভাল");
+    assert_eq!(first.len(), written);
+
+    // SAFETY: `buf` is writable for its length and `written` is writable.
+    assert_eq!(
+        unsafe { avro_engine_phonetic_text(engine, buf.as_mut_ptr(), buf.len(), &mut written) },
+        avro_status::OK
+    );
+    assert_eq!(written, "ভাল".len());
+
+    // SAFETY: `buf` is writable for its length and `written` is writable.
+    assert_eq!(
+        unsafe { avro_engine_candidate(engine, count, buf.as_mut_ptr(), buf.len(), &mut written) },
+        avro_status::BAD_ARGUMENT
+    );
+    assert_eq!(written, 0);
+
+    let mut stale = avro_suggestion_options::default();
+    stale.abi_version += 1;
+    // SAFETY: the handle is live and the out pointers are writable.
+    assert_eq!(
+        unsafe { avro_engine_suggest(engine, &raw const stale, &mut count, &mut selected) },
+        avro_status::BAD_ARGUMENT
+    );
+
+    // SAFETY: the handle came from `avro_engine_new` and is freed once here.
+    unsafe { avro_engine_free(engine) };
+}
+
+#[test]
+fn a_fixed_layout_suggests_nothing_and_readers_are_empty() {
+    let engine = engine(avro_style::MODERN);
+    let mut count = 99;
+    let mut selected = 99;
+    // SAFETY: the handle is live and both out pointers are writable.
+    assert_eq!(
+        unsafe { avro_engine_suggest(engine, std::ptr::null(), &mut count, &mut selected) },
+        avro_status::OK
+    );
+    assert_eq!((count, selected), (0, 0));
+
+    let mut buf = [0i8; 8];
+    let mut written = 9;
+    // SAFETY: `buf` is writable and `written` is writable.
+    assert_eq!(
+        unsafe { avro_engine_phonetic_text(engine, buf.as_mut_ptr(), buf.len(), &mut written) },
+        avro_status::OK
+    );
+    assert_eq!(written, 0);
+
+    // SAFETY: the handle came from `avro_engine_new` and is freed once here.
+    unsafe { avro_engine_free(engine) };
+}

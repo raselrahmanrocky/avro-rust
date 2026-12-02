@@ -4,7 +4,9 @@
 //! into a `&mut EngineHandle` by the wrappers in `lib.rs`, and this module
 //! never sees a raw pointer.
 
-use avro_core::{AnsiMapping, Edit, KeyEvent, Session, TypingSettings};
+use avro_core::{
+    AnsiMapping, Edit, KeyEvent, Session, Suggestion, SuggestionOptions, TypingSettings,
+};
 
 use crate::{
     avro_edit, avro_key_event, avro_keyboard_mode, avro_output_mode, avro_settings, avro_status,
@@ -18,6 +20,10 @@ use crate::{
 #[repr(C)]
 pub struct avro_engine {
     session: Session,
+    /// The list `suggest` built last, kept so a candidate window can read its
+    /// items one at a time. Every key or reset drops it: a list from before the
+    /// last press would show words the buffer no longer has.
+    candidates: Option<Suggestion>,
 }
 
 /// The safe half of `avro_engine`: one method per entry point that takes a
@@ -39,11 +45,15 @@ impl EngineHandle {
         let layout = crate::convert::session_layout(parsed, app_id)?;
         let session =
             Session::in_style(layout, style.to_core()).map_err(crate::convert::layout_status)?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            candidates: None,
+        })
     }
 
     /// Handles one key.
     pub fn key(&mut self, event: avro_key_event) -> Result<avro_edit, avro_status> {
+        self.candidates = None;
         let event: KeyEvent = event.to_core()?;
         let edit: Edit = self.session.key(event);
         avro_edit::from_core(&edit)
@@ -51,6 +61,7 @@ impl EngineHandle {
 
     /// Forgets the word in progress.
     pub fn reset(&mut self) {
+        self.candidates = None;
         self.session.reset();
     }
 
@@ -97,6 +108,42 @@ impl EngineHandle {
             avro_ansi::mapping::Mapping::from_json(json).map_err(|_| avro_status::MAPPING)?;
         self.session.set_ansi_mapping(AnsiMapping::new(mapping));
         Ok(())
+    }
+
+    /// Builds the candidate list for the word being typed and keeps it for
+    /// the `candidate` and `phonetic` calls that follow.
+    ///
+    /// Returns the number of candidates and the selected index. A fixed
+    /// layout has no list: both are zero.
+    pub fn suggest(&mut self, options: &SuggestionOptions<'_>) -> (u32, u32) {
+        self.candidates = self.session.suggestion(options);
+        match &self.candidates {
+            Some(list) => {
+                let count = u32::try_from(list.len()).unwrap_or(u32::MAX);
+                let selected = u32::try_from(list.selected()).unwrap_or(0);
+                (count, selected)
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// The candidate at `index` from the list `suggest` built.
+    #[must_use]
+    pub fn candidate(&self, index: u32) -> Option<&str> {
+        let index = usize::try_from(index).ok()?;
+        self.candidates
+            .as_ref()?
+            .candidates()
+            .get(index)
+            .map(avro_core::Candidate::text)
+    }
+
+    /// The transliteration the list was built around.
+    #[must_use]
+    pub fn phonetic(&self) -> &str {
+        self.candidates
+            .as_ref()
+            .map_or("", avro_core::Suggestion::phonetic)
     }
 
     /// The output encoding.

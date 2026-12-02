@@ -901,11 +901,13 @@ only payloads that are re-raised are `bad_alloc`/`unwind_abort`, where the
 process cannot continue safely. A host that gets `AVRO_STATUS_PANIC` may keep
 running; a crash in a text service takes the user's editor with it.
 
-**The version is explicit.** `avro_abi_version()` returns 2, and
-`avro_settings` carries `size` and `abi_version`, so a shell built against a
-newer header finds out before it writes a struct the library does not
-understand. Version 1 was the probe alone, which is why the first real shape is
-2 and not 1.
+**The version is explicit.** `avro_abi_version()` returns 3, and
+`avro_settings` and `avro_suggestion_options` carry `size` and `abi_version`,
+so a shell built against a newer header finds out before it writes a struct
+the library does not understand. Version 1 was the probe alone, which is why
+the first real shape is 2 and not 1; version 3 added the candidate list, which
+is the same rule applied again: options in by value, a count and a selected
+index out, and each candidate copied into a caller buffer that the shell owns.
 
 **The test is C.** `c/tests/smoke.c` includes only the header and calls only
 exported symbols; `build.rs` compiles it with `cc` and the `c-smoke` feature
