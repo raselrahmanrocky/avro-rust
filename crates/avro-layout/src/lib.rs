@@ -15,12 +15,13 @@
 //! in the file format, in the corpus and in [`keymap::legacy_name`] — they just
 //! are not what the key path handles.
 //!
-//! [`load_json`] is the loader for the new schema of plan Appendix B; it is not
-//! ported yet, and says so rather than pretending.
+//! [`load_json`] reads the JSON schema that replaces the XML (R-D29); the XML
+//! reader stays first-class until the app ships JSON files.
 
 #![forbid(unsafe_code)]
 
 pub mod avrolayout;
+mod json;
 pub mod keymap;
 
 use std::collections::BTreeMap;
@@ -175,8 +176,6 @@ pub enum LayoutError {
     /// The `.avrolayout` file declares an `AvroKeyboardVersion` this build does
     /// not read.
     UnsupportedVersion(String),
-    /// The loader is not ported yet.
-    NotPorted,
 }
 
 impl fmt::Display for LayoutError {
@@ -188,19 +187,18 @@ impl fmt::Display for LayoutError {
                 f,
                 "layout version `{version}` is not supported (expected `5`)",
             ),
-            Self::NotPorted => f.write_str("JSON layout loading is not ported yet"),
         }
     }
 }
 
 impl std::error::Error for LayoutError {}
 
-/// Loads a layout from the JSON schema of plan Appendix B.
+/// Loads a layout from the JSON schema in [`json`] (R-D29).
 ///
-/// Not ported yet: the `.avrolayout` reader in [`avrolayout`] is the format
-/// Avro ships today, and the JSON schema is what replaces it.
-pub fn load_json(_document: &[u8]) -> Result<Layout, LayoutError> {
-    Err(LayoutError::NotPorted)
+/// The `.avrolayout` reader in [`avrolayout`] is the format Avro ships today;
+/// this is what replaces it. Both loaders produce the same [`Layout`].
+pub fn load_json(document: &[u8]) -> Result<Layout, LayoutError> {
+    json::load(document)
 }
 
 #[cfg(test)]
@@ -229,11 +227,6 @@ mod tests {
             error.to_string(),
             "invalid layout document: unknown style `future`",
         );
-    }
-
-    #[test]
-    fn json_loader_reports_the_gap() {
-        assert_eq!(load_json(b"{}"), Err(LayoutError::NotPorted));
     }
 
     #[test]

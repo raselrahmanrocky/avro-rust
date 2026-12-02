@@ -35,6 +35,7 @@ cannot see.
 | R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
 | R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
 | R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
+| R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
 
 ---
 
@@ -288,9 +289,9 @@ runtime nor an I/O crate — it parses a `&str` that the caller already read. If
 future rule says the core's dependency tree must be read-only data, this is the
 dependency to revisit first.
 
-**What would change it.** The JSON schema of plan Appendix B replacing the XML
-files entirely; then `serde_json` (already a dependency of `avro-cli`) does the
-work and `quick-xml` can go.
+**What would change it.** The JSON schema (R-D29) replacing the XML files
+entirely; the loader exists and both formats produce the same `Layout`, but the
+app still ships XML, so `quick-xml` stays until the fixtures move.
 
 **Evidence.** `crates/avro-layout/src/avrolayout.rs`; `deny.toml` licence list;
 `docs/DECISIONS.md` R-D12 for the shape the parsed keys take.
@@ -529,9 +530,12 @@ commit and double hasanta — because four presses proved the files load, not th
 the engines agree on them.
 
 **What it binds.** A layout that gains an element the reader does not model
-fails the test instead of quietly typing wrong glyphs. Fourteen presses per
-layout still leaves the number row, the numpad, AltGr and most shifted keys
-unreplayed.
+fails the test instead of quietly typing wrong glyphs. Blocks 25 and 26 replay
+every Shift, AltGr and Shift+AltGr glyph the seven fixtures define, plus
+Shift+AltGr on the punctuation keys that define none; only the numpad has no
+fixture key and stays unit-tested. `avro_layout::load_json` (R-D29) is held to
+the same set: its test converts each of the seven XML fixtures to JSON and
+requires an equal `Layout`, so the JSON schema cannot lag a fixture.
 
 ## R-D21: An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in
 
@@ -1103,3 +1107,48 @@ tests for `shadhinotagulo` and all four join rules.
 **What would change it.** A user-editable ending table belongs to the shell
 the way `picks` does; a table that needs more than a verbatim append would
 mean porting `riti`'s `add_suffix_to_suggestions` more literally.
+
+## R-D29: The JSON layout schema uses the legacy slot names and literal values
+
+**Decision.** `avro_layout::load_json` reads the format that replaces the XML
+files: a JSON object with `schema` (1), `version` (5), `id`, optional `name`
+and `styles`, and `keys`. A key name is the legacy layout slot
+(`Key_A_Normal`, `Key_ShiftAltGr`, `Num0`), exactly what
+[`keymap::legacy_name`] writes, and its value is the literal text the slot
+types. `name` defaults to `id`, and `styles` defaults to both fixed-layout
+styles. Unknown fields, unknown key names, an empty `id`, and a wrong `schema`
+or `version` are errors; the semantic ones name the field
+(`keys.Key_F13_Normal:`, `styles[1]:`, `schema:`) and serde's errors keep
+their line and column.
+
+**Why.** The XML reader has to decode HTML entities, skip two 2 MB preview
+images and take the layout id from the display name. JSON drops the images and
+the entity layer, and carries the id explicitly, which is what the rest of the
+code already expects (`LayoutId::new("avro-jatiyo")` is not a display name).
+The key names stay the legacy ones because they are the slots the engine keys
+on: `Layout::insert_legacy_key` is the validated path into the map, and
+`legacy_name` already produces them for the oracle importer. A parallel
+`vk`/suffix spelling would be a second grammar for the same slots, with no
+behaviour to gain.
+
+**What it binds.** Both loaders produce the same `Layout`, and the seven
+shipped XML fixtures are converted to JSON in the loader's test, so a change to
+the XML format that the JSON schema cannot express fails there. The format has
+no entity decoding: `&` is written `&`, not `&amp;`. There are no preview
+images; those belong to the app, not the engine.
+
+**Deviations from the plan worth naming.** The plan calls this schema
+“Appendix B”; that appendix is not in the repository, so the schema this module
+documents is the one implemented here. It is stricter than the XML reader where
+the XML silently ignores a key name this build does not model: JSON refuses the
+document, because a new file format has no legacy files to forgive and a typo in
+a key name types nothing.
+
+**Evidence.** `crates/avro-layout/src/json.rs` (the loader and its error tests);
+the round-trip test in the same file; `docs/DECISIONS.md` R-D11 and R-D18.
+
+**What would change it.** Shipping the seven layouts as JSON, which would make
+`quick-xml` optional and move the fixtures (R-D18); or a user-editable layout
+format, which would want a smaller required set and probably a separate
+`id`-only document for aliases.
+

@@ -1,6 +1,6 @@
 [package]
 name = "avro-layout"
-description = "Layout model and loader for the Avro engine (plan Appendix B)"
+description = "Layout model and XML/JSON loaders for the Avro engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,5 @@ workspace = true
 
 [dependencies]
 quick-xml = "0.41.0"
+serde.workspace = true
+serde_json.workspace = true

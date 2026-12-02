@@ -62,6 +62,8 @@ name = "avro-layout"
 version = "0.0.0"
 dependencies = [
  "quick-xml",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
