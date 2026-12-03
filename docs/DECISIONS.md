@@ -1161,6 +1161,52 @@ platform tests in `crates/avro-tsf/src/windows/tests.rs`,
 `crates/avro-phonetic/src/lib.rs` and
 `crates/avro-core/src/phonetic_engine.rs`.
 
+## R-D32: The Bengali profile uses the Windows icon, and Avro is its default
+
+**Decision.** The Avro TSF profile is registered without an external icon
+file. `RegisterProfile` receives an empty icon path and the sentinel icon
+index, so the Windows language flyout uses its built-in Bengali `বর্ণ`
+indicator. Registration also calls
+`ITfInputProcessorProfiles::SetDefaultLanguageProfile` for `bn-BD`, making
+Avro the persisted default profile for that language.
+
+**Why.** `RegisterProfile` treats its icon argument as an icon file and its
+index as an entry in that file. An external 16×16 frame was rendered much
+smaller than the native Bengali indicator used by BornoTSF. Leaving the icon
+path empty lets Windows choose the same built-in artwork and frame size for
+Avro without copying another IME's resource or adding a resource compiler to
+the build.
+
+BornoTSF registers several profiles under the same Bengali language. Windows
+therefore remembers whichever Bengali profile was active, which could leave
+BornoTSF selected when the user returned from English. Setting the language's
+default profile makes the normal English-to-Bengali transition return to Avro
+without taking over Windows' profile selection.
+
+**What it binds.** The installer no longer copies an `.ico`; install and
+uninstall both remove a stale `avro_tsf.ico` left by an earlier installation.
+An elevated registration removes stale `IconFile` and `IconIndex` values from
+the Avro profile key in both hives, because Windows does not replace them
+when an empty icon path is registered. An unelevated fallback registration
+leaves the machine values for the next elevated installation instead of
+failing on access denied. Setting the default does not disable,
+unregister or modify BornoTSF: other installed IMEs remain enabled and the
+user may select them manually. The live key sink still accepts a key only
+while Avro is the active profile, so a manually selected BornoTSF profile
+remains authoritative. Windows records a manually selected profile as the
+current language default; selecting BornoTSF therefore changes that default,
+and selecting Avro again restores Avro as the default.
+
+**What would change it.** A product that needs its own wordmark could embed
+an icon resource in the DLL and pass a resource index, but that would change
+the native Windows language-flyout appearance. A product decision to make
+Avro the only Bengali IME would disable the other registered profiles, but
+that is deliberately outside this decision.
+
+**Evidence.** `crates/avro-tsf/src/windows/registration.rs`,
+`crates/avro-tsf/scripts/install.ps1`, and the default-profile diagnostic in
+`crates/avro-tsf/examples/activate.rs`.
+
 
 
 

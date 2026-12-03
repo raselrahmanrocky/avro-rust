@@ -20,7 +20,11 @@
 //! next sign-in. Writing the keys first means a machine where the API refuses
 //! still gets a usable profile after the next session.
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
@@ -31,7 +35,8 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
+    RRF_RT_ANY, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW,
+    RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_NOTELLSHELL, LoadKeyboardLayoutW};
 use windows::Win32::UI::TextServices::{
@@ -42,7 +47,7 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::core::{Error, GUID, HRESULT, IUnknown, PCWSTR, Result, w};
 
-use super::{CLSID, CLSID_STRING, LANGID, PROFILE};
+use super::{CLSID, CLSID_STRING, LANGID, PROFILE, PROFILE_STRING};
 
 const CLASS_DESCRIPTION: &str = "Avro Bengali";
 const PROFILE_DESCRIPTION: &str = "Avro Bengali (Avro Phonetic)";
@@ -143,6 +148,14 @@ impl Hive {
     /// The text-service key of this class.
     fn tip_path(&self) -> String {
         format!("{}\\TIP\\{CLSID_STRING}", self.ctf)
+    }
+
+    /// The language-profile key of this class.
+    fn profile_path(&self) -> String {
+        format!(
+            "{}\\LanguageProfile\\0x{LANGID:08X}\\{PROFILE_STRING}",
+            self.tip_path()
+        )
     }
 }
 
@@ -250,10 +263,80 @@ fn delete_tree(hive: HKEY, key_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Removes one value from an existing key, if both the key and value exist.
+fn delete_value(hive: HKEY, key_path: &str, name: &str) -> Result<()> {
+    let key_path = wide(key_path);
+    let name = value_name(Some(name));
+    // Some protected CTF keys report access denied when a missing value is
+    // deleted. Query the value through the root handle first so an
+    // already-clean profile remains safe to register again.
+    // SAFETY: the path and value name are NUL terminated.
+    let present = unsafe {
+        RegGetValueW(
+            hive,
+            PCWSTR(key_path.as_ptr()),
+            value_pointer(&name),
+            RRF_RT_ANY,
+            None,
+            None,
+            None,
+        )
+    };
+    if present == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    if present != ERROR_SUCCESS && present != ERROR_MORE_DATA {
+        return Err(error_from_win32(present));
+    }
+    let mut key = HKEY::default();
+    // SAFETY: the path is NUL terminated and the out pointer is valid.
+    let status =
+        unsafe { RegOpenKeyExW(hive, PCWSTR(key_path.as_ptr()), None, KEY_WRITE, &mut key) };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    if status != ERROR_SUCCESS {
+        return Err(error_from_win32(status));
+    }
+    // SAFETY: key is open for writing and the value name is NUL terminated.
+    let status = unsafe { RegDeleteValueW(key, value_pointer(&name)) };
+    // SAFETY: key came from RegOpenKeyExW and is closed exactly once.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+        return Err(error_from_win32(status));
+    }
+    Ok(())
+}
+
+/// Removes the icon overrides an earlier installation may have left behind.
+///
+/// `RegisterProfile` does not replace an existing `IconFile` or `IconIndex`
+/// when it is given an empty icon path. Leaving either value in place would
+/// keep Windows drawing the old external icon instead of its built-in
+/// Bengali indicator.
+fn remove_stale_icon_values() -> Result<()> {
+    // An unelevated fallback registration cannot change the machine hive.
+    // Leave its old values for the next elevated installation instead of
+    // failing registration with access denied.
+    let hives: &[Hive] = if machine_writable() {
+        &[Hive::machine(), Hive::user()]
+    } else {
+        &[Hive::user()]
+    };
+    for hive in hives {
+        let profile = hive.profile_path();
+        delete_value(hive.root, &profile, "IconFile")?;
+        delete_value(hive.root, &profile, "IconIndex")?;
+    }
+    Ok(())
+}
+
 /// Any function in this DLL; its address names the module to the loader.
 fn module_address() {}
 
-fn module_path() -> Result<String> {
+fn module_path() -> Result<PathBuf> {
     let mut module = windows::Win32::Foundation::HMODULE::default();
     // SAFETY: the address is inside this module, so the loader can map it to
     // the module handle without incrementing the reference count. Registering
@@ -273,7 +356,7 @@ fn module_path() -> Result<String> {
         return Err(Error::from_thread());
     }
     buffer.truncate(len as usize);
-    Ok(String::from_utf16_lossy(&buffer))
+    Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
 }
 
 fn profiles() -> Result<ITfInputProcessorProfiles> {
@@ -312,11 +395,11 @@ fn category_manager() -> Result<ITfCategoryMgr> {
 
 /// Writes the class and the category keys, the half of the registration the
 /// framework cannot write for us.
-fn write_keys(hive: Hive, dll: &str) -> Result<()> {
+fn write_keys(hive: Hive, dll: &Path) -> Result<()> {
     let class = hive.class_path();
     write_string(hive.root, &class, None, CLASS_DESCRIPTION)?;
     let server = format!("{class}\\InprocServer32");
-    write_string(hive.root, &server, None, dll)?;
+    write_string(hive.root, &server, None, &dll.to_string_lossy())?;
     write_string(hive.root, &server, Some("ThreadingModel"), "Apartment")?;
 
     // The category keys are what the text framework reads at start-up. Each
@@ -385,7 +468,10 @@ pub(super) fn register() -> Result<()> {
     }
 
     let description: Vec<u16> = PROFILE_DESCRIPTION.encode_utf16().collect();
-    let icon: Vec<u16> = dll.encode_utf16().collect();
+    // An empty icon path makes the Windows language flyout use its built-in
+    // Bengali indicator. The sentinel index leaves the choice of the native
+    // frame to Windows, matching the behaviour of other Bengali text services.
+    let icon: Vec<u16> = Vec::new();
     // SAFETY: the US layout is a system layout; the call only adds a
     // reference to it.
     let substitute = unsafe { LoadKeyboardLayoutW(US_LAYOUT, KLF_NOTELLSHELL) }.ok();
@@ -416,16 +502,35 @@ pub(super) fn register() -> Result<()> {
         return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
     }
 
-    if let Ok(profiles) = profiles() {
-        // SAFETY: the class id names this module's in-process COM server.
-        unsafe {
-            let _ = profiles.Register(&CLSID);
-        }
-        // SAFETY: the pointers name constants in this module.
-        unsafe {
-            let _ = profiles.EnableLanguageProfile(&CLSID, LANGID, &PROFILE, true);
-        }
+    let profiles = profiles()?;
+    // SAFETY: the class id names this module's in-process COM server.
+    unsafe {
+        let _ = profiles.Register(&CLSID);
     }
+    // SAFETY: the pointers name constants in this module.
+    unsafe {
+        let _ = profiles.EnableLanguageProfile(&CLSID, LANGID, &PROFILE, true);
+    }
+    // Make Avro the persisted default profile for Bengali. This does not
+    // disable other registered IMEs, and a user can still select one of them
+    // manually.
+    unsafe {
+        profiles.SetDefaultLanguageProfile(LANGID, &CLSID, &PROFILE)?;
+    }
+    let mut default_clsid = GUID::from_u128(0);
+    let mut default_profile = GUID::from_u128(0);
+    unsafe {
+        profiles.GetDefaultLanguageProfile(
+            LANGID,
+            &GUID_TFCAT_TIP_KEYBOARD,
+            &mut default_clsid,
+            &mut default_profile,
+        )?;
+    }
+    if default_clsid != CLSID || default_profile != PROFILE {
+        return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+    }
+    remove_stale_icon_values()?;
     Ok(())
 }
 
@@ -477,6 +582,36 @@ mod tests {
         assert_eq!(
             category_string(&GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT),
             "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+        );
+    }
+
+    #[test]
+    fn an_existing_value_is_deleted_and_a_missing_one_is_ignored() {
+        let key_path = "Software\\AvroRustTest\\IconCleanup";
+        write_string(HKEY_CURRENT_USER, key_path, Some("IconFile"), "old.ico").unwrap();
+        delete_value(HKEY_CURRENT_USER, key_path, "IconFile").unwrap();
+        delete_value(HKEY_CURRENT_USER, key_path, "IconIndex").unwrap();
+        let value = value_name(Some("IconFile"));
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\AvroRustTest\\IconCleanup"),
+                value_pointer(&value),
+                RRF_RT_ANY,
+                None,
+                None,
+                None,
+            )
+        };
+        assert_eq!(status, ERROR_FILE_NOT_FOUND);
+        let _ = delete_tree(HKEY_CURRENT_USER, "Software\\AvroRustTest");
+    }
+
+    #[test]
+    fn the_profile_key_names_the_bengali_language() {
+        assert_eq!(
+            Hive::machine().profile_path(),
+            "SOFTWARE\\Microsoft\\CTF\\TIP\\{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}\\LanguageProfile\\0x00000845\\{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}"
         );
     }
 

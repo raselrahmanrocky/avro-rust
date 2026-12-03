@@ -44,22 +44,56 @@ function Get-RepoRoot {
     return (Resolve-Path (Join-Path $here '..\..\..')).Path
 }
 
-function Add-LanguageProfile {
-    # Rebuild the list instead of appending to whatever an earlier IME left
-    # behind. English is the Windows fallback layout, and Bengali contains
-    # exactly one input method: Avro Phonetic. This prevents duplicate
-    # "Bangla (Bangladesh) - US keyboard" entries in Win+Space.
-    $list = New-WinUserLanguageList 'en-US'
-    $english = $list[0]
-    $englishTips = $english.PSObject.Properties['InputMethodTips'].Value
-    $englishTips.Clear()
-    $englishTips.Add('0409:00000409') | Out-Null
+function Add-RegisteredBengaliProfiles {
+    param([System.Collections.ArrayList] $BengaliTips)
 
-    $bengali = (New-WinUserLanguageList 'bn-BD')[0]
+    # Keep every enabled Bengali TSF profile in the language list. This is
+    # deliberately registry-driven rather than tied to one other IME: Avro and
+    # any other installed Bengali text service must remain manually
+    # selectable, while the TSF default-profile API chooses Avro as default.
+    $hives = @(
+        'HKLM:\SOFTWARE\Microsoft\CTF\TIP',
+        'HKCU:\SOFTWARE\Microsoft\CTF\TIP'
+    )
+    foreach ($hive in $hives) {
+        if (-not (Test-Path $hive)) { continue }
+        foreach ($tip in Get-ChildItem $hive -ErrorAction SilentlyContinue) {
+            $languageProfiles = Join-Path $tip.PSPath 'LanguageProfile\0x00000845'
+            if (-not (Test-Path $languageProfiles)) { continue }
+            foreach ($profile in Get-ChildItem $languageProfiles -ErrorAction SilentlyContinue) {
+                if ($profile.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { continue }
+                $values = Get-ItemProperty $profile.PSPath -ErrorAction SilentlyContinue
+                if ($values.Enable -eq 0) { continue }
+                $id = "0845:$($tip.PSChildName)$($profile.PSChildName)"
+                if (-not ($BengaliTips -contains $id)) {
+                    $BengaliTips.Add($id) | Out-Null
+                }
+            }
+        }
+    }
+}
+
+function Add-LanguageProfile {
+    # Preserve the user's existing English and Bengali input methods. Other
+    # registered IMEs, including BornoTSF, stay enabled and manually
+    # selectable; Avro is added to the Bengali list without replacing them.
+    $list = Get-WinUserLanguageList
+    $english = $list | Where-Object { $_.LanguageTag -eq 'en-US' } | Select-Object -First 1
+    if (-not $english) {
+        $english = (New-WinUserLanguageList 'en-US')[0]
+        $list.Insert(0, $english)
+    }
+
+    $bengali = $list | Where-Object { $_.LanguageTag -eq 'bn-BD' } | Select-Object -First 1
+    if (-not $bengali) {
+        $bengali = (New-WinUserLanguageList 'bn-BD')[0]
+        $list.Add($bengali)
+    }
     $bengaliTips = $bengali.PSObject.Properties['InputMethodTips'].Value
-    $bengaliTips.Clear()
-    $bengaliTips.Add($TipId) | Out-Null
-    $list.Add($bengali)
+    if (-not ($bengaliTips -contains $TipId)) {
+        $bengaliTips.Add($TipId) | Out-Null
+    }
+    Add-RegisteredBengaliProfiles -BengaliTips $bengaliTips
 
     Set-WinUserLanguageList $list -Force
 }
@@ -106,7 +140,7 @@ if ($Uninstall) {
             Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\regsvr32.exe') -ArgumentList @('/s', '/u', $dll) -Wait
         }
     }
-    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $system64 'avro_tsf.dll'), (Join-Path $system32 'avro_tsf.dll')
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $system64 'avro_tsf.dll'), (Join-Path $system32 'avro_tsf.dll'), (Join-Path $system64 'avro_tsf.ico'), (Join-Path $system32 'avro_tsf.ico')
     Write-Host 'Avro Bengali removed.'
     return
 }
@@ -131,8 +165,18 @@ foreach ($pair in @($x64, $x86)) {
 
 Copy-Item -Force $x64 (Join-Path $system64 'avro_tsf.dll')
 Copy-Item -Force $x86 (Join-Path $system32 'avro_tsf.dll')
-Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\regsvr32.exe') -ArgumentList @('/s', (Join-Path $system64 'avro_tsf.dll')) -Wait
-Start-Process -FilePath (Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe') -ArgumentList @('/s', (Join-Path $system32 'avro_tsf.dll')) -Wait
+# Older installations used an external icon file. The profile now uses the
+# Windows built-in Bengali indicator, so remove those stale files.
+Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $system64 'avro_tsf.ico'), (Join-Path $system32 'avro_tsf.ico')
+foreach ($pair in @(
+    @((Join-Path $env:SystemRoot 'System32\regsvr32.exe'), (Join-Path $system64 'avro_tsf.dll')),
+    @((Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'), (Join-Path $system32 'avro_tsf.dll'))
+)) {
+    $process = Start-Process -FilePath $pair[0] -ArgumentList @('/s', $pair[1]) -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        throw "registration failed for $($pair[1]) with exit code $($process.ExitCode)"
+    }
+}
 
 Add-LanguageProfile
 

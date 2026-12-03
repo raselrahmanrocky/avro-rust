@@ -16,8 +16,9 @@ pwsh -File crates/avro-tsf/scripts/install.ps1
 ```
 
 It builds the 64-bit and 32-bit DLLs, copies them into `System32` and
-`SysWOW64`, registers both, and adds the profile to the Bengali (Bangladesh)
-keyboard list. Skip the build with `-SkipBuild` when the DLLs are current.
+`SysWOW64`, registers both, makes Avro the default Bengali profile, and adds
+the profile to the Bengali (Bangladesh) keyboard list. Skip the build with
+`-SkipBuild` when the DLLs are current.
 Remove everything with:
 
 ```powershell
@@ -57,6 +58,11 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   another's text.
 * Win+Space switches the real TSF profile. English types literal ASCII;
   Avro Bengali types Bengali. The taskbar and the typing behaviour agree.
+  Avro is installed as the persisted default profile for Bengali (Bangladesh).
+  Other installed IMEs, including BornoTSF, remain enabled and can still be
+  selected manually from the taskbar language menu. Windows records a manual
+  selection as the current Bengali default, so selecting BornoTSF is respected;
+  selecting Avro again restores Avro as the default.
 * Every other shortcut, the Windows key and the function keys go to the
   application untouched. Dead keys stay with the keyboard: pressing one while
   Bengali is active leaves the accent pending for the next key instead of
@@ -95,8 +101,8 @@ browser:
 
 * One profile (Avro Phonetic); the fixed-layout engines are reachable through
   the engine but have no profiles of their own yet.
-* No settings UI, no language-bar button and no icon: the profile uses the
-  DLL's default icon.
+* No settings UI and no language-bar button. The taskbar language flyout
+  uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate list exists in `Session::suggestion`, but no candidate window
   draws it yet; Enter commits the transliteration.
 * Nothing is offered on a secure desktop.

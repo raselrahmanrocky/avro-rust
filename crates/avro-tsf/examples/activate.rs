@@ -26,9 +26,15 @@ fn main() -> windows::core::Result<()> {
     let mut clsid = GUID::from_u128(0x7c0a4b9e_2d61_4f8a_9b3e_5a1d8c7f2e40);
     let mut profile = GUID::from_u128(0xa3e1d6b2_8c4f_4f0a_b7d2_1e9c6a5f3b21);
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if arguments.len() == 2 {
-        clsid = parse_guid(&arguments[0])?;
-        profile = parse_guid(&arguments[1])?;
+    let query_only = arguments.first().map(String::as_str) == Some("--query-only");
+    let profile_arguments = if query_only {
+        &arguments[1..]
+    } else {
+        &arguments
+    };
+    if profile_arguments.len() == 2 {
+        clsid = parse_guid(&profile_arguments[0])?;
+        profile = parse_guid(&profile_arguments[1])?;
     }
 
     // SAFETY: the apartment is entered for the process and every call below
@@ -58,6 +64,17 @@ fn main() -> windows::core::Result<()> {
             profiles.IsEnabledLanguageProfile(&clsid, language, &profile)
         );
 
+        let mut default_clsid = GUID::from_u128(0);
+        let mut default_profile = GUID::from_u128(0);
+        let default_result = profiles.GetDefaultLanguageProfile(
+            language,
+            &KEYBOARD,
+            &mut default_clsid,
+            &mut default_profile,
+        );
+        println!("default Bengali profile: {default_result:?}");
+        println!("default profile: service {default_clsid:?}, profile {default_profile:?}");
+
         let mut before = TF_INPUTPROCESSORPROFILE::default();
         println!(
             "before switch: {:?}",
@@ -67,6 +84,9 @@ fn main() -> windows::core::Result<()> {
             "before profile: type {}, language {:#06x}, service {:?}, profile {:?}",
             before.dwProfileType, before.langid, before.clsid, before.guidProfile
         );
+        if query_only {
+            return Ok(());
+        }
 
         let key = manager.ActivateProfile(
             TF_PROFILETYPE_INPUTPROCESSOR,
