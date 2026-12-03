@@ -46,8 +46,9 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   It marks the Avro profile for the current desktop, changes the current
   language to Bengali (`bn-BD`), and prints the active profile before and
   after the switch.
-* `Ctrl+Alt+B` turns Bengali input on and off inside the profile, for the
-  ASCII a password field or a path needs.
+* There is no internal Bengali/English on-off switch. Windows selects the
+  active profile with `Win+Space` or the taskbar input indicator; `Ctrl+Alt+B`
+  is left to Windows and the application.
 * `Escape` ends the word in progress without committing anything else.
   `Ctrl+Backspace` removes the word in progress as a whole.
 * Each TSF edit context keeps its own word and composition. Word's document
@@ -70,8 +71,8 @@ browser:
    `আমি` and Space/Enter commits it.
 2. Type a word, then click into another window mid-word: the composition ends
    and nothing is lost or duplicated.
-3. `Ctrl+Alt+B` off, type `test` — literal ASCII; on again, type `test` —
-   Bengali. The language bar agrees with the state.
+3. Switch to the US keyboard with `Win+Space`, type `test` — literal ASCII;
+   switch back to Avro Bengali with `Win+Space`, type `test` — Bengali.
 4. `Ctrl+Z` after a commit undoes the whole word once, not one letter.
 5. `Escape` with a word in progress leaves the document unchanged.
 6. Alt+Tab and Win+Space still work; no shortcut is swallowed.

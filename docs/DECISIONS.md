@@ -1045,8 +1045,8 @@ planners of R-D30. The shell keeps no text of its own and makes no input
 decision:
 
 * `TextService` implements `ITfTextInputProcessorEx`; activation advises one
-  key sink, one thread manager sink and one focus sink, preserves Ctrl+Alt+B,
-  and publishes the `KEYBOARD_OPENCLOSE` / `KEYBOARD_DISABLED` compartments so
+  key sink, one thread manager sink and one focus sink, and publishes the
+  `KEYBOARD_OPENCLOSE` / `KEYBOARD_DISABLED` compartments so
   the language bar and the shell agree that an IME is running. `ActivateEx`
   receives `TF_TMF_IMMERSIVEMODE` as "read only" and marks the profile
   disabled there instead of touching a secure desktop.
@@ -1096,8 +1096,9 @@ failed request resets only that context. `EndComposition` is re-entrant safe:
 its sink does not wait for a state lock already held by the edit session.
 
 Punctuation commits the pending phonetic word and is inserted as literal text.
-`Ctrl+Alt+B` is classified as an IME-owned shortcut even while Bengali mode is
-off, so it can switch the mode on as well as off.
+There is no internal Bengali/English mode. Windows' selected TSF profile is
+the only input-language switch: `Ctrl+Alt+B` is not preserved or claimed, so
+it follows the normal Windows/application shortcut path.
 
 The shell also verifies the live TSF keyboard profile before claiming a key.
 This prevents a stale key sink from typing Bengali after Win+Space has

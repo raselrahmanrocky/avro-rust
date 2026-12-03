@@ -20,8 +20,6 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 pub(crate) const CLSID: GUID = GUID::from_u128(0x7c0a4b9e_2d61_4f8a_9b3e_5a1d8c7f2e40);
 /// The bn-BD language profile inside `CLSID`.
 pub(crate) const PROFILE: GUID = GUID::from_u128(0xa3e1d6b2_8c4f_4f0a_b7d2_1e9c6a5f3b21);
-/// The preserved key that turns Bengali input on and off.
-pub(crate) const HOTKEY: GUID = GUID::from_u128(0xd4f2b8a1_6e3c_4a9d_8b5f_2c7e1a0d9f63);
 /// Bengali (Bangladesh), the only language the profile is registered for.
 pub(crate) const LANGID: u16 = 0x0845;
 /// `CLSID` in the registry's brace form.

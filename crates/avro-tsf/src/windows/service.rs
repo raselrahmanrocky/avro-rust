@@ -24,12 +24,11 @@ use windows::Win32::UI::TextServices::{
     ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
     ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
     ITfThreadMgrEventSink_Impl, TF_AE_END, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_INPUTPROCESSORPROFILE, TF_MOD_ALT, TF_MOD_CONTROL,
-    TF_PRESERVEDKEY, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, Ref, Result, implement};
 
-use super::{CLSID, HOTKEY, PROFILE};
+use super::{CLSID, PROFILE};
 use crate::key::{self, KeyboardState};
 use crate::plan::{self, CompositionAction, RangePlan};
 
@@ -134,8 +133,6 @@ impl<T> std::ops::Deref for Apartment<T> {
         &self.0
     }
 }
-const HOTKEY_DESCRIPTION: &str = "Toggle Bengali";
-
 /// The typing state owned by one TSF edit context.
 ///
 /// Word and other rich editors have several contexts in one document. Keeping
@@ -154,8 +151,6 @@ struct ContextState {
 /// Everything one activation owns. Guarded by a single mutex; the text service,
 /// the key sink and the edit sessions all reach it through a shared pointer.
 struct State {
-    /// Whether Bengali input is enabled for the service as a whole.
-    mode: KeyboardMode,
     /// Context state keyed by the identity of the TSF context.
     contexts: HashMap<usize, ContextState>,
     tid: u32,
@@ -238,14 +233,7 @@ struct Lifecycle {
     pending_compartments: Option<(Apartment<ITfThreadMgr>, u32, bool)>,
 }
 
-const fn preserved_key() -> TF_PRESERVEDKEY {
-    TF_PRESERVEDKEY {
-        uVKey: b'B' as u32,
-        uModifiers: TF_MOD_CONTROL | TF_MOD_ALT,
-    }
-}
-
-fn end_plan() -> RangePlan {
+const fn end_plan() -> RangePlan {
     RangePlan {
         erase: 0,
         insert: String::new(),
@@ -265,7 +253,6 @@ impl TextService {
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
-                mode: KeyboardMode::Bangla,
                 contexts: HashMap::new(),
                 tid: 0,
                 active: false,
@@ -330,23 +317,11 @@ impl TextService {
                     }
                 };
 
-            let key = preserved_key();
-            let description: Vec<u16> = HOTKEY_DESCRIPTION.encode_utf16().collect();
-            // A hotkey that another IME already owns is not fatal: Bengali
-            // typing still works, only the toggle shortcut is unavailable.
-            // SAFETY: the constants live for the process lifetime and the
-            // description slice outlives the call.
-            let _ = unsafe { keystroke.PreserveKey(tid, &HOTKEY, &key, &description) };
-
             let mut state = lock(&self.state);
             state.active = true;
             state.tid = tid;
             state.thread_mgr = Some(Apartment(thread_mgr.clone()));
             state.profile_manager = Some(Apartment(profile_manager));
-            state.mode = KeyboardMode::Bangla;
-            for context in state.contexts.values_mut() {
-                context.session.set_keyboard_mode(KeyboardMode::Bangla);
-            }
 
             life.active = true;
             life.tid = tid;
@@ -390,10 +365,9 @@ impl TextService {
             self.clear_compartments(thread_mgr, life.tid);
         }
         if let Some(keystroke) = life.keystroke.as_ref() {
-            // SAFETY: these are the objects advised in activate(), still alive.
+            // SAFETY: this is the object advised in activate(), still alive.
             unsafe {
                 let _ = keystroke.UnadviseKeyEventSink(life.tid);
-                let _ = keystroke.UnpreserveKey(&HOTKEY, &preserved_key());
             }
         }
         let source = life.source.as_ref().cloned();
@@ -549,28 +523,6 @@ impl EventSink {
             let _ = request_edit(&context, tid, &session);
         }
     }
-
-    /// Records whether the IME is on, the value the language bar shows.
-    fn publish_open_close(&self, opened: bool) {
-        let thread_mgr = lock(&self.state).thread_mgr.clone();
-        let Some(thread_mgr) = thread_mgr else {
-            return;
-        };
-        let Ok(manager) = thread_mgr.0.cast::<ITfCompartmentMgr>() else {
-            return;
-        };
-        let Ok(compartment) =
-            (unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) })
-        else {
-            return;
-        };
-        let value = variant_from_bool(opened);
-        let tid = lock(&self.state).tid;
-        // SAFETY: the compartment exists and the value lives for the call.
-        unsafe {
-            let _ = compartment.SetValue(tid, &value);
-        }
-    }
 }
 
 impl ITfKeyEventSink_Impl for EventSink_Impl {
@@ -593,14 +545,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         let vk = wparam.0 as u32;
         let state = lock(&self.state);
         if !state.active || !avro_profile_is_active(&state) {
-            return Ok(FALSE);
-        }
-        // The mode shortcut is recognised even while Bengali mode is off, so
-        // it can switch the mode back on as well as off.
-        if key::is_mode_toggle(vk, keyboard) {
-            return Ok(TRUE);
-        }
-        if !state.mode.is_bangla() {
             return Ok(FALSE);
         }
         if vk == VK_BACK.0 as u32 {
@@ -639,30 +583,18 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let modifiers = modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
-
-        // The mode shortcut is owned by the IME, never by the application. It
-        // is handled before the Bengali-mode check so it can switch the mode
-        // back on as well as off.
-        if key::is_mode_toggle(vk, keyboard) {
-            let mut state = lock(&self.state);
-            state.mode = state.mode.toggled();
-            let mode = state.mode;
-            state.reset_typing();
-            for context in state.contexts.values_mut() {
-                context.session.set_keyboard_mode(mode);
-            }
-            drop(state);
-            self.publish_open_close(mode.is_bangla());
-            return Ok(TRUE);
+        // Keep the shortcut outside the IME even if a host calls OnKeyDown
+        // without the matching OnTestKeyDown decision.
+        if keyboard.ctrl && keyboard.alt && vk == u32::from(b'B') {
+            return Ok(FALSE);
         }
 
         let id = context_id(&context);
         let (mut candidate, composition, tid) = {
             let mut state = lock(&self.state);
-            if !state.active || !state.mode.is_bangla() || !avro_profile_is_active(&state) {
+            if !state.active || !avro_profile_is_active(&state) {
                 return Ok(FALSE);
             }
-            let mode = state.mode;
             let tid = state.tid;
             let context_state = state.contexts.entry(id).or_insert_with(|| ContextState {
                 context: Apartment(context.clone()),
@@ -670,7 +602,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 composition: None,
                 composition_units: 0,
             });
-            context_state.session.set_keyboard_mode(mode);
+            context_state
+                .session
+                .set_keyboard_mode(avro_core::dispatch::KeyboardMode::Bangla);
             (
                 context_state.session.clone(),
                 context_state.composition_units,
@@ -806,51 +740,10 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         Ok(FALSE)
     }
 
-    fn OnPreservedKey(&self, context: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<BOOL> {
-        if rguid.is_null() {
-            return Ok(FALSE);
-        }
-        // SAFETY: the caller guarantees a readable GUID pointer.
-        if unsafe { *rguid } != HOTKEY {
-            return Ok(FALSE);
-        }
-        let Some(context) = context.cloned() else {
-            let opened = {
-                let mut state = lock(&self.state);
-                state.mode = state.mode.toggled();
-                let mode = state.mode;
-                state.reset_typing();
-                for context in state.contexts.values_mut() {
-                    context.session.set_keyboard_mode(mode);
-                }
-                mode.is_bangla()
-            };
-            self.publish_open_close(opened);
-            return Ok(TRUE);
-        };
-        let (tid, opened) = {
-            let mut state = lock(&self.state);
-            state.mode = state.mode.toggled();
-            let mode = state.mode;
-            state.reset_typing();
-            for context in state.contexts.values_mut() {
-                context.session.set_keyboard_mode(mode);
-            }
-            (state.tid, mode.is_bangla())
-        };
-        // The language bar and the taskbar read this value, so the toggle is
-        // invisible to them unless it is written here as well.
-        self.publish_open_close(opened);
-        let session: ITfEditSession = EditSession {
-            state: self.state.clone(),
-            context: Apartment(context.clone()),
-            plan: end_plan(),
-        }
-        .into();
-        // Ending a composition that is not there is a harmless no-op. The
-        // toggle must succeed even if the current document refuses edits.
-        let _ = request_edit(&context, tid, &session);
-        Ok(TRUE)
+    fn OnPreservedKey(&self, _context: Ref<'_, ITfContext>, _rguid: *const GUID) -> Result<BOOL> {
+        // This service preserves no keys. The required COM callback is a
+        // deliberate no-op so Ctrl+Alt+B follows the normal Windows path.
+        Ok(FALSE)
     }
 }
 

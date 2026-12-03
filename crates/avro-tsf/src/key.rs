@@ -89,16 +89,6 @@ pub fn is_punctuation(vk: u32) -> bool {
     matches!(vk, 0xBA..=0xC0 | 0xDB..=0xDE)
 }
 
-/// Whether a key is the IME's Bengali-mode shortcut.
-///
-/// `Ctrl+Alt+B` is deliberately distinct from AltGr even though Windows can
-/// report both as Ctrl+Alt: the shortcut belongs to this service and must be
-/// consumed instead of reaching the application.
-#[must_use]
-pub fn is_mode_toggle(vk: u32, state: KeyboardState) -> bool {
-    state.ctrl && state.alt && !state.win && vk == u32::from(b'B')
-}
-
 /// Whether OnTestKeyDown should claim a key for the engine.
 ///
 /// The test callback must not call `ToUnicodeEx`: that call is stateful (a dead
@@ -112,6 +102,11 @@ pub fn is_mode_toggle(vk: u32, state: KeyboardState) -> bool {
 #[must_use]
 pub fn wants_key(vk: u32, state: KeyboardState) -> bool {
     if state.win || (state.ctrl && !state.alt) || (state.alt && !state.ctrl) {
+        return false;
+    }
+    // Ctrl+Alt+B is a normal Windows/application shortcut. Do not confuse it
+    // with AltGr merely because Win32 reports AltGr as Ctrl+Alt.
+    if state.ctrl && state.alt && vk == u32::from(b'B') {
         return false;
     }
     matches!(
@@ -194,23 +189,14 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_toggle_is_distinct_from_altgr() {
-        let toggle = KeyboardState {
+    fn ctrl_alt_b_is_left_for_windows_or_the_application() {
+        let shortcut = KeyboardState {
             ctrl: true,
             alt: true,
             ..KeyboardState::default()
         };
-        assert!(is_mode_toggle(u32::from(b'B'), toggle));
-        assert!(!is_mode_toggle(u32::from(b'E'), toggle));
-        assert!(!is_mode_toggle(
-            u32::from(b'B'),
-            KeyboardState {
-                ctrl: true,
-                alt: true,
-                win: true,
-                ..KeyboardState::default()
-            }
-        ));
+        assert!(!wants_key(u32::from(b'B'), shortcut));
+        assert!(wants_key(u32::from(b'E'), shortcut));
     }
 
     #[test]
