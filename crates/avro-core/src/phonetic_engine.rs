@@ -543,12 +543,42 @@ mod tests {
     }
 
     #[test]
-    fn a_doubled_comma_is_hasanta_and_zwnj() {
-        let mut engine = engine();
+    fn the_borno_hasanta_sequences_have_exact_unicode_output() {
+        for (keys, expected) in [
+            (",", ","),
+            (",,", "\u{09CD}"),
+            (",.", "\u{09CD}\u{200C}"),
+            (",..", "\u{09CD}\u{200D}"),
+            ("k,,k", "\u{0995}\u{09CD}\u{0995}"),
+            ("k,.k", "\u{0995}\u{09CD}\u{200C}\u{0995}"),
+            ("k,..k", "\u{0995}\u{09CD}\u{200D}\u{0995}"),
+            ("k,,a", "\u{0995}\u{09CD}\u{09BE}"),
+            ("k,.a", "\u{0995}\u{09CD}\u{200C}\u{09BE}"),
+            ("k,..a", "\u{0995}\u{09CD}\u{200D}\u{09BE}"),
+        ] {
+            let mut engine = engine();
+            let edits = type_keys(&mut engine, keys);
+            assert_eq!(document(&edits), expected, "keys: {keys}");
+        }
+    }
 
-        let edits = type_keys(&mut engine, ",,");
-
-        assert_eq!(document(&edits), "্‌");
+    #[test]
+    fn the_colon_sequences_have_exact_unicode_output() {
+        for (keys, expected) in [
+            (":", "\u{0983}"),
+            ("::", "\u{0983}\u{0983}"),
+            (":::", "\u{0983}\u{0983}\u{0983}"),
+            ("::::", "\u{0983}\u{0983}\u{0983}\u{0983}"),
+            (":`", ":"),
+            ("::`", "\u{0983}:"),
+            (":::`", "\u{0983}\u{0983}:"),
+            (":k", "\u{0983}\u{0995}"),
+            (",k", ",\u{0995}"),
+        ] {
+            let mut engine = engine();
+            let edits = type_keys(&mut engine, keys);
+            assert_eq!(document(&edits), expected, "keys: {keys}");
+        }
     }
 
     #[test]

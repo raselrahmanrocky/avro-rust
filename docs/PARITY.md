@@ -261,7 +261,7 @@ key (R-D25).
 | Space and Enter commit the word and belong to the host (`ProcessSpace`, `ProcessEnter`) | **ported** | unit tests |
 | Backspace pops a key, dissolves a trailing reph, then walks back into the committed text (`DoBackspace`) | **ported** | c000003, c000008, unit tests |
 | ANSI output through the Bijoy table (`OutputIsBijoy`) | **ported** | unit tests |
-| The grammar itself: reph (`rr`), conjuncts, kars, `ঁ`, digits, punctuation | **ported** (by `rupantor`) | c000001–c000007 |
+| The grammar itself: reph (`rr`), conjuncts, kars, `ঁ`, digits, punctuation | **ported** (by `rupantor`, plus the Borno-style special-sequence overlay) | c000001–c000007, exact-Unicode unit tests |
 | Candidate list from the dictionary, ranked against the transliteration (`ParseAndSend`, in `riti`'s order) | **ported** — not parity, no capture | `suggestion.rs`, unit tests, `avro_engine_suggest`, C smoke |
 | Emoji candidates from an emoticon, a shortcode or a Bengali name (riti's tables, `emojicon`) | **ported** — not parity, no capture | `avro-dict` lookups, `suggestion.rs` tests, C smoke |
 | Suffix expansion: a dictionary base plus a plural or case ending (`kothagulo`) | **ported** — not parity, no capture | riti's table, `split_suffixes`, `join_suffix`, tests |
@@ -280,10 +280,13 @@ directory in with `--compare delphi` the day the harness learns this engine.
 
 Deviations worth naming while the oracle has no phonetic mode:
 
-- `rupantor` is the grammar, so a rule the Delphi table has and this one does
-  not (or spells differently) changes the output. The corpus pins what the Rust
-  build does, which is the point of running it, not evidence about the Delphi
-  build.
+- `rupantor` is the ordinary grammar, so a rule the Delphi table has and this
+  one does not (or spells differently) changes the output. The special
+  punctuation sequences are an explicit narrow overlay: `,,`, `,.` and `,..`
+  follow Borno's hasanta forms, a colon run emits one visarga per colon, and
+  a backtick changes only the final visarga to an ASCII colon. The corpus pins
+  what the Rust build does, which is the point of running it, not evidence
+  about the Delphi build.
 - The grammar ignores the layout document: `clsE2BCharBased` reads keys, not a
   key map, so a phonetic session opens on any layout id that routes to it.
   `Session::style` is recorded and ignored — one grammar, one mode.

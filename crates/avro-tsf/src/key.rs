@@ -81,16 +81,37 @@ pub fn event(vk: u32, produced: Option<char>, state: KeyboardState, phase: Phase
 
 /// A punctuation key whose canonical output can depend on the next key.
 ///
-/// The Avro Phonetic grammar gives `:` and `,` a two-key meaning: `:` followed
-/// by the backtick key is an ASCII colon, and two commas are hasanta plus ZWNJ.
-/// The shell keeps the first key pending long enough to see its partner.
+/// The shell keeps punctuation open long enough to see the rest of a canonical
+/// sequence. The grammar renders the complete key buffer, so the states here
+/// describe which physical keys may still extend the current composition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingPunctuation {
-    /// The shifted semicolon key, which starts `:` and may become `:` plus
-    /// backtick.
-    Colon,
-    /// The comma key, which may be doubled.
+    /// A run of shifted-semicolon keys. Every colon is a visarga; a following
+    /// backtick changes only the last one to an ASCII colon.
+    Colon {
+        /// How many colons are in the run.
+        count: u8,
+    },
+    /// One comma, which may become `,,`, `,.` or `,..`.
     Comma,
+    /// `,,`: plain hasanta.
+    Hasanta,
+    /// `,.`: hasanta plus ZWNJ.
+    HasantaZwnj,
+    /// `,..`: hasanta plus ZWJ.
+    HasantaZwj,
+}
+
+/// What a key does to a pending punctuation sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingTransition {
+    /// The key extends the sequence but does not finish it.
+    Extend(PendingPunctuation),
+    /// The key completes the sequence. `None` means the composition ends;
+    /// `Some` keeps it open for the following consonant.
+    Complete(Option<PendingPunctuation>),
+    /// An ordinary key continues the open hasanta composition.
+    Continue,
 }
 
 /// Whether a virtual key is a punctuation key handled by the IME.
@@ -113,23 +134,100 @@ pub fn starts_pending_punctuation(
     state: KeyboardState,
 ) -> Option<PendingPunctuation> {
     match (vk, produced, state.shift) {
-        (0xBA, Some(':'), true) => Some(PendingPunctuation::Colon),
+        (0xBA, Some(':'), true) => Some(PendingPunctuation::Colon { count: 1 }),
         (0xBC, Some(','), false) => Some(PendingPunctuation::Comma),
         _ => None,
     }
 }
 
-/// Whether this key completes the pending canonical punctuation sequence.
+/// Applies a key to the pending canonical punctuation sequence.
+///
+/// The returned transition tells the shell whether to extend the sequence,
+/// complete it, or let the key end it as an ordinary boundary.
 #[must_use]
-pub fn completes_pending_punctuation(
+pub fn transition_pending_punctuation(
     pending: PendingPunctuation,
     vk: u32,
     produced: Option<char>,
     state: KeyboardState,
-) -> bool {
+) -> Option<PendingTransition> {
     match pending {
-        PendingPunctuation::Colon => vk == 0xC0 && produced == Some('`') && !state.shift,
-        PendingPunctuation::Comma => vk == 0xBC && produced == Some(',') && !state.shift,
+        PendingPunctuation::Colon { count } => {
+            if vk == 0xBA && produced == Some(':') && state.shift {
+                Some(PendingTransition::Extend(PendingPunctuation::Colon {
+                    count: count.saturating_add(1),
+                }))
+            } else if matches!(produced, Some('\u{200C}' | '\u{200D}')) {
+                Some(PendingTransition::Extend(PendingPunctuation::Colon {
+                    count,
+                }))
+            } else if vk == 0xC0 && produced == Some('`') && !state.shift {
+                Some(PendingTransition::Complete(None))
+            } else {
+                None
+            }
+        }
+        PendingPunctuation::Comma => {
+            if vk == 0xBC && produced == Some(',') && !state.shift {
+                Some(PendingTransition::Complete(Some(
+                    PendingPunctuation::Hasanta,
+                )))
+            } else if vk == 0xBE && produced == Some('.') && !state.shift {
+                Some(PendingTransition::Complete(Some(
+                    PendingPunctuation::HasantaZwnj,
+                )))
+            } else {
+                None
+            }
+        }
+        PendingPunctuation::Hasanta => ordinary_key(vk).then_some(PendingTransition::Continue),
+        PendingPunctuation::HasantaZwnj => {
+            if vk == 0xBE && produced == Some('.') && !state.shift {
+                Some(PendingTransition::Complete(Some(
+                    PendingPunctuation::HasantaZwj,
+                )))
+            } else {
+                ordinary_key(vk).then_some(PendingTransition::Continue)
+            }
+        }
+        PendingPunctuation::HasantaZwj => ordinary_key(vk).then_some(PendingTransition::Continue),
+    }
+}
+
+/// Whether the key is an ordinary word key rather than punctuation or a
+/// navigation key.
+#[must_use]
+pub fn ordinary_key(vk: u32) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x41..=0x5A)
+}
+
+/// Derives the pending punctuation state from the keys left in the engine.
+///
+/// Backspace can remove the key that opened a pending sequence. The engine's
+/// key buffer is the source of truth, so the shell reconstructs the state from
+/// its suffix instead of guessing from the visible text.
+#[must_use]
+pub fn pending_from_keys(keys: &str) -> Option<PendingPunctuation> {
+    if keys.ends_with(",,") {
+        return Some(PendingPunctuation::Hasanta);
+    }
+    if keys.ends_with(",..") {
+        return Some(PendingPunctuation::HasantaZwj);
+    }
+    if keys.ends_with(",.") {
+        return Some(PendingPunctuation::HasantaZwnj);
+    }
+    if keys.ends_with(',') {
+        return Some(PendingPunctuation::Comma);
+    }
+
+    let count = keys.chars().rev().take_while(|ch| *ch == ':').count();
+    if count == 0 {
+        None
+    } else {
+        Some(PendingPunctuation::Colon {
+            count: u8::try_from(count).unwrap_or(u8::MAX),
+        })
     }
 }
 
@@ -241,7 +339,7 @@ mod tests {
         };
         assert_eq!(
             starts_pending_punctuation(0xBA, Some(':'), shifted),
-            Some(PendingPunctuation::Colon)
+            Some(PendingPunctuation::Colon { count: 1 })
         );
         assert_eq!(
             starts_pending_punctuation(0xBC, Some(','), KeyboardState::default()),
@@ -250,38 +348,115 @@ mod tests {
     }
 
     #[test]
-    fn only_the_exact_partner_completes_a_pending_sequence() {
+    fn only_the_exact_partner_transitions_a_pending_sequence() {
         let plain = KeyboardState::default();
-        assert!(completes_pending_punctuation(
-            PendingPunctuation::Colon,
-            0xC0,
-            Some('`'),
-            plain
-        ));
-        assert!(!completes_pending_punctuation(
-            PendingPunctuation::Colon,
-            0xC0,
-            Some('~'),
-            KeyboardState {
-                shift: true,
-                ..plain
-            }
-        ));
-        assert!(completes_pending_punctuation(
-            PendingPunctuation::Comma,
-            0xBC,
-            Some(','),
-            plain
-        ));
-        assert!(!completes_pending_punctuation(
-            PendingPunctuation::Comma,
-            0xBC,
-            Some('<'),
-            KeyboardState {
-                shift: true,
-                ..plain
-            }
-        ));
+        assert_eq!(
+            transition_pending_punctuation(
+                PendingPunctuation::Colon { count: 1 },
+                0xC0,
+                Some('`'),
+                plain
+            ),
+            Some(PendingTransition::Complete(None))
+        );
+        assert_eq!(
+            transition_pending_punctuation(
+                PendingPunctuation::Colon { count: 1 },
+                0xC0,
+                Some('~'),
+                KeyboardState {
+                    shift: true,
+                    ..plain
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Comma, 0xBC, Some(','), plain),
+            Some(PendingTransition::Complete(Some(
+                PendingPunctuation::Hasanta
+            )))
+        );
+        assert_eq!(
+            transition_pending_punctuation(
+                PendingPunctuation::Comma,
+                0xBC,
+                Some('<'),
+                KeyboardState {
+                    shift: true,
+                    ..plain
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_colon_run_and_the_hasanta_forms_extend_correctly() {
+        let plain = KeyboardState::default();
+        let shifted = KeyboardState {
+            shift: true,
+            ..plain
+        };
+        assert_eq!(
+            transition_pending_punctuation(
+                PendingPunctuation::Colon { count: 1 },
+                0xBA,
+                Some(':'),
+                shifted
+            ),
+            Some(PendingTransition::Extend(PendingPunctuation::Colon {
+                count: 2
+            }))
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Comma, 0xBE, Some('.'), plain),
+            Some(PendingTransition::Complete(Some(
+                PendingPunctuation::HasantaZwnj
+            )))
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::HasantaZwnj, 0xBE, Some('.'), plain),
+            Some(PendingTransition::Complete(Some(
+                PendingPunctuation::HasantaZwj
+            )))
+        );
+    }
+
+    #[test]
+    fn backspace_restores_the_pending_state_from_the_remaining_keys() {
+        assert_eq!(pending_from_keys("k,,"), Some(PendingPunctuation::Hasanta));
+        assert_eq!(
+            pending_from_keys("k,."),
+            Some(PendingPunctuation::HasantaZwnj)
+        );
+        assert_eq!(
+            pending_from_keys("k,.."),
+            Some(PendingPunctuation::HasantaZwj)
+        );
+        assert_eq!(pending_from_keys("k,"), Some(PendingPunctuation::Comma));
+        assert_eq!(
+            pending_from_keys("k::"),
+            Some(PendingPunctuation::Colon { count: 2 })
+        );
+        assert_eq!(pending_from_keys("k"), None);
+    }
+
+    #[test]
+    fn an_ordinary_key_continues_an_open_hasanta_composition() {
+        let plain = KeyboardState::default();
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Hasanta, 0x4B, Some('k'), plain),
+            Some(PendingTransition::Continue)
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::HasantaZwnj, 0x4B, Some('k'), plain),
+            Some(PendingTransition::Continue)
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::HasantaZwj, 0x4B, Some('k'), plain),
+            Some(PendingTransition::Continue)
+        );
     }
 
     #[test]

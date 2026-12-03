@@ -1095,10 +1095,21 @@ candidate is committed only after the synchronous edit request succeeds; a
 failed request resets only that context. `EndComposition` is re-entrant safe:
 its sink does not wait for a state lock already held by the edit session.
 
-Punctuation commits the pending phonetic word and is inserted as literal text.
-There is no internal Bengali/English mode. Windows' selected TSF profile is
-the only input-language switch: `Ctrl+Alt+B` is not preserved or claimed, so
-it follows the normal Windows/application shortcut path.
+Ordinary punctuation commits the pending phonetic word and is inserted as
+literal text. The canonical special sequences are the exception: the shell
+keeps a small per-context pending state so `,,`, `,.` and `,..` can become
+Borno's hasanta forms, a colon run can become repeated visargas, and a
+backtick can turn the final visarga into an ASCII colon. The `,,`, `,.` and
+`,..` forms keep the composition open for the following consonant, forming a
+conjunct. An ordinary letter after a single `:` or `,` starts a fresh Bengali
+grammar word while the visible TSF composition stays open.
+
+The special-sequence output itself belongs to the grammar overlay in
+`avro-phonetic`; the Windows shell owns only the physical-key boundary and
+the composition lifetime. There is no internal Bengali/English mode.
+Windows' selected TSF profile is the only input-language switch:
+`Ctrl+Alt+B` is not preserved or claimed, so it follows the normal
+Windows/application shortcut path.
 
 The shell also verifies the live TSF keyboard profile before claiming a key.
 This prevents a stale key sink from typing Bengali after Win+Space has
@@ -1145,8 +1156,10 @@ accepts a per-user TIP in the input list would let the fallback skip the
 elevation.
 
 **Evidence.** `crates/avro-tsf/src/windows/{mod,service,registration}.rs`, the
-platform tests in `crates/avro-tsf/src/windows/tests.rs`, and
-`crates/avro-tsf/README.md`.
+platform tests in `crates/avro-tsf/src/windows/tests.rs`,
+`crates/avro-tsf/README.md`, and the exact-Unicode special-sequence tests in
+`crates/avro-phonetic/src/lib.rs` and
+`crates/avro-core/src/phonetic_engine.rs`.
 
 
 

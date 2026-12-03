@@ -680,37 +680,79 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         }
         let event = key::event(vk, character, keyboard, Phase::Down);
 
-        // A pending colon or comma keeps its composition open so the next
-        // physical key can complete the canonical two-key sequence.
+        // A pending punctuation sequence keeps its composition open while it
+        // can still grow. The state machine decides whether the key extends
+        // the sequence, completes it, or continues an open hasanta conjunct.
         if let Some(pending) = pending_punctuation {
-            if key::completes_pending_punctuation(pending, vk, character, keyboard) {
-                // The engine now knows both keys. Its edit replaces the first
-                // punctuation inside the open composition. Apply that update
-                // first, then end the composition in a second ordered request.
-                let edit = candidate.key(event);
-                let plan = match plan::plan(&edit, composition) {
-                    Ok(plan) => plan,
-                    Err(_) => {
+            match key::transition_pending_punctuation(pending, vk, character, keyboard) {
+                Some(key::PendingTransition::Extend(next)) => {
+                    let edit = candidate.key(event);
+                    let plan = match plan::plan(&edit, composition) {
+                        Ok(plan) => plan,
+                        Err(_) => {
+                            let mut state = lock(&self.state);
+                            state.reset_context(id);
+                            return Ok(FALSE);
+                        }
+                    };
+                    if !request_plan(&self.state, &context, tid, plan) {
                         let mut state = lock(&self.state);
                         state.reset_context(id);
                         return Ok(FALSE);
                     }
-                };
-                if !request_plan(&self.state, &context, tid, plan)
-                    || !request_plan(&self.state, &context, tid, end_plan())
-                {
-                    let mut state = lock(&self.state);
-                    state.reset_context(id);
-                    return Ok(FALSE);
+                    store_context_session(&self.state, id, candidate, Some(next));
+                    return Ok(TRUE);
                 }
-                candidate.finish_word();
-                store_context_session(&self.state, id, candidate, None);
-                return Ok(TRUE);
+                Some(key::PendingTransition::Complete(next)) => {
+                    let edit = candidate.key(event);
+                    let plan = match plan::plan(&edit, composition) {
+                        Ok(plan) => plan,
+                        Err(_) => {
+                            let mut state = lock(&self.state);
+                            state.reset_context(id);
+                            return Ok(FALSE);
+                        }
+                    };
+                    if !request_plan(&self.state, &context, tid, plan) {
+                        let mut state = lock(&self.state);
+                        state.reset_context(id);
+                        return Ok(FALSE);
+                    }
+                    if next.is_none() && !request_plan(&self.state, &context, tid, end_plan()) {
+                        let mut state = lock(&self.state);
+                        state.reset_context(id);
+                        return Ok(FALSE);
+                    }
+                    if next.is_none() {
+                        candidate.finish_word();
+                    }
+                    store_context_session(&self.state, id, candidate, next);
+                    return Ok(TRUE);
+                }
+                Some(key::PendingTransition::Continue) => {
+                    let edit = candidate.key(event);
+                    let plan = match plan::plan(&edit, composition) {
+                        Ok(plan) => plan,
+                        Err(_) => {
+                            let mut state = lock(&self.state);
+                            state.reset_context(id);
+                            return Ok(FALSE);
+                        }
+                    };
+                    if !request_plan(&self.state, &context, tid, plan) {
+                        let mut state = lock(&self.state);
+                        state.reset_context(id);
+                        return Ok(FALSE);
+                    }
+                    store_context_session(&self.state, id, candidate, None);
+                    return Ok(TRUE);
+                }
+                None => {}
             }
 
             if vk == VK_BACK.0 as u32 {
-                // The engine removes the pending punctuation as one visible
-                // character and keeps the rest of the word open.
+                // The engine removes the last key and the pending state is
+                // reconstructed from the key suffix that remains.
                 let edit = candidate.key(event);
                 let plan = match plan::plan(&edit, composition) {
                     Ok(plan) => plan,
@@ -725,7 +767,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                     state.reset_context(id);
                     return Ok(FALSE);
                 }
-                store_context_session(&self.state, id, candidate, None);
+                let pending = candidate
+                    .keys()
+                    .map(str::to_owned)
+                    .as_deref()
+                    .and_then(key::pending_from_keys);
+                store_context_session(&self.state, id, candidate, pending);
                 return Ok(TRUE);
             }
 
@@ -758,16 +805,24 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(BOOL::from(!pass_to_host));
             }
 
-            // Any other key ends the pending punctuation first. The word is
-            // then finished, and the key is processed below as a new word.
-            if !request_plan(&self.state, &context, tid, end_plan()) {
-                let mut state = lock(&self.state);
-                state.reset_context(id);
-                return Ok(FALSE);
+            // An ordinary letter after a pending colon or comma starts a
+            // fresh Bengali grammar word, but it still belongs to the same
+            // visible TSF composition. Keep that composition open and append
+            // the new word to it; ending and restarting a composition in two
+            // synchronous edit sessions in one key callback is rejected by
+            // some hosts. Other punctuation ends the composition as usual.
+            if key::ordinary_key(vk) {
+                candidate.finish_word();
+            } else {
+                if !request_plan(&self.state, &context, tid, end_plan()) {
+                    let mut state = lock(&self.state);
+                    state.reset_context(id);
+                    return Ok(FALSE);
+                }
+                candidate.finish_word();
+                store_context_session(&self.state, id, candidate.clone(), None);
+                composition = 0;
             }
-            candidate.finish_word();
-            store_context_session(&self.state, id, candidate.clone(), None);
-            composition = 0;
         }
 
         let mut edit = candidate.key(event);
