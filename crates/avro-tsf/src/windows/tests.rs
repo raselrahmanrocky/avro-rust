@@ -12,7 +12,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use windows::core::Interface;
 
-use super::service::{is_dead_key_position, modifier_bits, shortcut_allowed};
+use super::service::{
+    empty_replacement_buffer, is_dead_key_position, modifier_bits, shortcut_allowed,
+};
 use super::{CLSID, ClassFactory, DllCanUnloadNow};
 use crate::key::KeyboardState;
 
@@ -34,6 +36,13 @@ fn the_shell_stays_loaded() {
     // mode this answer exists to avoid.
     assert_eq!(DllCanUnloadNow(), windows::Win32::Foundation::S_FALSE);
     assert_ne!(CLSID, windows::core::GUID::zeroed());
+}
+
+#[test]
+fn an_empty_replacement_uses_a_valid_buffer() {
+    let buffer = empty_replacement_buffer();
+    assert_eq!(buffer, [0]);
+    assert_ne!(buffer.as_ptr() as usize, 1);
 }
 
 #[test]

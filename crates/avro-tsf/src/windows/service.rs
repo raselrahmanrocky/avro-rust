@@ -20,13 +20,14 @@ use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_TFCAT_TIP_KEYBOARD, ITfCompartmentMgr,
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
     ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
-    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
-    ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, TF_AE_END, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfSource,
+    ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
+    ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_END, TF_ANCHOR_END,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_INPUTPROCESSORPROFILE,
+    TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use windows::core::{BOOL, Error, GUID, HRESULT, Interface, Ref, Result, implement};
+use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
 
 use super::{CLSID, PROFILE};
 use crate::key::{self, KeyboardState};
@@ -854,6 +855,35 @@ fn request_edit(context: &ITfContext, tid: u32, session: &ITfEditSession) -> Res
     unsafe { context.RequestEditSession(tid, session, flags) }
 }
 
+/// The UTF-16 buffer used for an empty range replacement.
+///
+/// An empty Rust slice has the dangling non-null address `0x1`. Passing that
+/// address to a host can make it dereference an invalid pointer even when the
+/// replacement length is zero. A real NUL-terminated buffer keeps the address
+/// valid while `cch = 0` still requests an empty replacement.
+pub(crate) fn empty_replacement_buffer() -> [u16; 1] {
+    [0]
+}
+
+/// Replaces the text in a TSF range.
+///
+/// Empty replacement text still has to reach the host so the document and the
+/// engine agree. It uses the native vtable because the slice wrapper cannot
+/// express a valid pointer for an empty UTF-16 replacement.
+fn set_range_text(range: &ITfRange, ec: u32, text: &[u16]) -> Result<()> {
+    if !text.is_empty() {
+        // SAFETY: the range is valid and text owns its UTF-16 buffer for the call.
+        return unsafe { range.SetText(ec, 0, text) };
+    }
+
+    let empty = empty_replacement_buffer();
+    let vtbl = Interface::vtable(range);
+    // SAFETY: the vtable slot has the documented ITfRange::SetText signature;
+    // `empty` remains alive for the duration of the call and `cch = 0` makes the
+    // replacement empty.
+    unsafe { (vtbl.SetText)(Interface::as_raw(range), ec, 0, PCWSTR(empty.as_ptr()), 0) }.ok()
+}
+
 fn apply_plan(
     state_arc: &Arc<Mutex<State>>,
     state: &mut State,
@@ -866,19 +896,18 @@ fn apply_plan(
         .contexts
         .get_mut(&id)
         .ok_or_else(|| Error::from(E_FAIL))?;
-    let mut caret_after_composition = None;
+    let mut range_after_composition = None;
     let range = match context_state.composition.as_ref() {
         Some(composition) => {
             // SAFETY: the composition belongs to this context and edit cookie.
             let range = unsafe { composition.GetRange() }?;
-            if plan.composition == CompositionAction::End && plan.insert.is_empty() {
-                // Ending a composition must not replace its text. Capture the
-                // caret at the full range's end before the range is collapsed;
-                // the collapsed range is used only for the host to receive the
-                // following Space or Enter key.
-                let caret = unsafe { range.Clone() }?;
-                unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
-                caret_after_composition = Some(caret);
+            if plan.composition == CompositionAction::End {
+                // Ending a composition may invalidate the range it owns. Keep
+                // an independent, collapsed range for terminal text and the
+                // caret before that happens.
+                let after = unsafe { range.Clone() }?;
+                unsafe { after.Collapse(ec, TF_ANCHOR_END)? };
+                range_after_composition = Some(after);
             }
             // SAFETY: the cookie is valid inside this edit session.
             unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
@@ -901,6 +930,12 @@ fn apply_plan(
             // text already committed in this context.
             // SAFETY: the cookie is valid inside this edit session.
             unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
+            if plan.composition == CompositionAction::End {
+                // There is no composition to invalidate this range, but the
+                // terminal text still needs an independent range after the
+                // end action.
+                range_after_composition = Some(unsafe { range.Clone() }?);
+            }
             range
         }
     };
@@ -919,8 +954,7 @@ fn apply_plan(
         // A delete-only edit has empty replacement text, but it still has to
         // replace the shifted range. Skipping SetText leaves the visible text
         // in place while the engine and composition length move forward.
-        // SAFETY: the range is valid and text owns its UTF-16 buffer for the call.
-        unsafe { range.SetText(ec, 0, &text)? };
+        set_range_text(&range, ec, &text)?;
     }
 
     match plan.composition {
@@ -944,7 +978,11 @@ fn apply_plan(
             if context_state.composition_units == 0 {
                 // The last visible unit was deleted. End the empty composition
                 // so the next text key starts a fresh one instead of updating a
-                // stale range.
+                // stale range. Capture the caret before ending it because the
+                // composition-owned range may be invalid afterwards.
+                let caret = unsafe { range.Clone() }?;
+                unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
+                range_after_composition = Some(caret);
                 if let Some(composition) = context_state.composition.take() {
                     // SAFETY: the cookie is the edit session's and the
                     // composition was started by this shell in this document.
@@ -961,12 +999,13 @@ fn apply_plan(
             context_state.composition_units = 0;
             if !text.is_empty() {
                 // The host did not synthesize Space after the key sink
-                // returned FALSE. Insert it after ending the composition, so
-                // ending the composition cannot consume the newly inserted
-                // text. The range is the collapsed caret at the composition's
-                // end and is still valid under this edit cookie.
-                // SAFETY: the range and text live for this edit session.
-                unsafe { range.SetText(ec, 0, &text)? };
+                // returned FALSE, or punctuation contributes its own text.
+                // Use the independent range captured before ending the
+                // composition; the composition-owned range may now be stale.
+                let after = range_after_composition
+                    .as_ref()
+                    .ok_or_else(|| Error::from(E_FAIL))?;
+                set_range_text(after, ec, &text)?;
             }
         }
         CompositionAction::None => {}
@@ -975,7 +1014,7 @@ fn apply_plan(
     // Keep the caret after the text just written. The range is cloned because
     // collapsing the range a composition owns would empty the composition.
     // SAFETY: both calls are inside the edit session and operate on a copy.
-    let caret = match caret_after_composition {
+    let caret = match range_after_composition {
         Some(caret) => caret,
         None => unsafe { range.Clone() }?,
     };
