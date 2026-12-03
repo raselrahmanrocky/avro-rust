@@ -50,7 +50,8 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   active profile with `Win+Space` or the taskbar input indicator; `Ctrl+Alt+B`
   is left to Windows and the application.
 * `Escape` ends the word in progress without committing anything else.
-  `Ctrl+Backspace` removes the word in progress as a whole.
+  `Ctrl+Backspace` removes the word in progress as a whole. Ordinary Backspace
+  removes one visible character at a time, including inside an open word.
 * Each TSF edit context keeps its own word and composition. Word's document
   body, header and other edit surfaces therefore do not share or overwrite one
   another's text.
@@ -84,6 +85,9 @@ browser:
    Both words must remain intact and independent.
 10. Type two words separated by Space, then press Backspace twice. The second
     word and its Space must be deleted by the host without losing the first.
+    Inside an open word, one Backspace must remove exactly one visible
+    character. After deleting it, type another letter and verify that the
+    deleted character does not return.
 11. Press Win+Space from Avro Bengali to English, type `ami` (literal ASCII),
     then Win+Space back to Avro and type `ami` (Bengali).
 

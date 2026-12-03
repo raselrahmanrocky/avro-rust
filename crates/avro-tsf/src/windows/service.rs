@@ -915,7 +915,10 @@ fn apply_plan(
     }
 
     let text: Vec<u16> = plan.insert.encode_utf16().collect();
-    if !text.is_empty() && plan.composition != CompositionAction::End {
+    if plan.replaces_text() && plan.composition != CompositionAction::End {
+        // A delete-only edit has empty replacement text, but it still has to
+        // replace the shifted range. Skipping SetText leaves the visible text
+        // in place while the engine and composition length move forward.
         // SAFETY: the range is valid and text owns its UTF-16 buffer for the call.
         unsafe { range.SetText(ec, 0, &text)? };
     }
@@ -938,6 +941,16 @@ fn apply_plan(
                 .composition_units
                 .saturating_sub(plan.erase)
                 .saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX));
+            if context_state.composition_units == 0 {
+                // The last visible unit was deleted. End the empty composition
+                // so the next text key starts a fresh one instead of updating a
+                // stale range.
+                if let Some(composition) = context_state.composition.take() {
+                    // SAFETY: the cookie is the edit session's and the
+                    // composition was started by this shell in this document.
+                    let _ = unsafe { composition.EndComposition(ec) };
+                }
+            }
         }
         CompositionAction::End => {
             if let Some(composition) = context_state.composition.take() {

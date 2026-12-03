@@ -45,6 +45,20 @@ pub struct RangePlan {
     pub pass_to_host: bool,
 }
 
+impl RangePlan {
+    /// Whether the plan changes the document, even when it inserts nothing.
+    ///
+    /// A delete-only edit is still a replacement: the shell must apply an
+    /// empty string to the erased range. Skipping that write leaves the
+    /// document text in place while the engine and composition length move
+    /// forward, which makes later Backspace and typing disagree with what the
+    /// user can see.
+    #[must_use]
+    pub fn replaces_text(&self) -> bool {
+        self.erase > 0 || !self.insert.is_empty()
+    }
+}
+
 /// Why an edit cannot be expressed as a range plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanError {
@@ -167,6 +181,15 @@ mod tests {
         let plan = plan(&Edit::swallow(), 0).expect("the plan is valid");
         assert_eq!(plan.composition, CompositionAction::None);
         assert!(!plan.pass_to_host);
+    }
+
+    #[test]
+    fn a_delete_only_plan_still_replaces_text() {
+        let plan = plan(&Edit::replace(1, ""), 1).expect("the plan is valid");
+        assert_eq!(plan.erase, 1);
+        assert!(plan.insert.is_empty());
+        assert!(plan.replaces_text());
+        assert_eq!(plan.composition, CompositionAction::Update);
     }
 
     #[test]

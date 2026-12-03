@@ -1106,7 +1106,15 @@ selected the US keyboard. Space is committed and inserted in the shell's edit
 range because not every host synthesizes it after the key sink returns.
 Committed text remains host-owned: Backspace is claimed only while a
 composition is open, so deleting earlier words uses the host's normal range
-behaviour instead of an engine-side guess. These rules follow
+behaviour instead of an engine-side guess.
+
+A delete-only range plan is still a replacement. The shell applies an empty
+UTF-16 string to the erased range instead of skipping `SetText`; otherwise the
+engine and tracked composition length advance while the visible Word or
+Chromium text stays behind, making several Backspace presses necessary and
+letting deleted text return during the next edit. When the last composition
+unit is deleted, the shell ends the empty composition so the next text key
+starts a fresh one. These rules follow
 `docs/superpowers/specs/2026-12-02-tsf-per-context-composition-design.md`.
 
 **What it binds.** `crates/avro-tsf/scripts/install.ps1` is the supported
