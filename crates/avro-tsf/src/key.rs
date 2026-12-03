@@ -79,14 +79,58 @@ pub fn event(vk: u32, produced: Option<char>, state: KeyboardState, phase: Phase
     }
 }
 
+/// A punctuation key whose canonical output can depend on the next key.
+///
+/// The Avro Phonetic grammar gives `:` and `,` a two-key meaning: `:` followed
+/// by the backtick key is an ASCII colon, and two commas are hasanta plus ZWNJ.
+/// The shell keeps the first key pending long enough to see its partner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingPunctuation {
+    /// The shifted semicolon key, which starts `:` and may become `:` plus
+    /// backtick.
+    Colon,
+    /// The comma key, which may be doubled.
+    Comma,
+}
+
 /// Whether a virtual key is a punctuation key handled by the IME.
 ///
 /// The engine still chooses the punctuation text (Avro Phonetic maps a period
 /// to the Bengali danda); this classification only says that the key ends the
-/// current composition instead of extending it.
+/// current composition instead of extending it. The numpad decimal is a
+/// punctuation boundary too, even though its canonical text is an ASCII full
+/// stop rather than a danda.
 #[must_use]
 pub fn is_punctuation(vk: u32) -> bool {
-    matches!(vk, 0xBA..=0xC0 | 0xDB..=0xDE)
+    matches!(vk, 0x6E | 0xBA..=0xC0 | 0xDB..=0xDE)
+}
+
+/// Whether this key starts a pending canonical punctuation sequence.
+#[must_use]
+pub fn starts_pending_punctuation(
+    vk: u32,
+    produced: Option<char>,
+    state: KeyboardState,
+) -> Option<PendingPunctuation> {
+    match (vk, produced, state.shift) {
+        (0xBA, Some(':'), true) => Some(PendingPunctuation::Colon),
+        (0xBC, Some(','), false) => Some(PendingPunctuation::Comma),
+        _ => None,
+    }
+}
+
+/// Whether this key completes the pending canonical punctuation sequence.
+#[must_use]
+pub fn completes_pending_punctuation(
+    pending: PendingPunctuation,
+    vk: u32,
+    produced: Option<char>,
+    state: KeyboardState,
+) -> bool {
+    match pending {
+        PendingPunctuation::Colon => vk == 0xC0 && produced == Some('`') && !state.shift,
+        PendingPunctuation::Comma => vk == 0xBC && produced == Some(',') && !state.shift,
+    }
 }
 
 /// Whether OnTestKeyDown should claim a key for the engine.
@@ -184,8 +228,60 @@ mod tests {
     fn punctuation_is_classified_independently_of_letters() {
         assert!(is_punctuation(0xBC));
         assert!(is_punctuation(0xDE));
+        assert!(is_punctuation(0x6E));
         assert!(!is_punctuation(u32::from(b'A')));
         assert!(!is_punctuation(0x20));
+    }
+
+    #[test]
+    fn colon_and_comma_start_their_canonical_sequences() {
+        let shifted = KeyboardState {
+            shift: true,
+            ..KeyboardState::default()
+        };
+        assert_eq!(
+            starts_pending_punctuation(0xBA, Some(':'), shifted),
+            Some(PendingPunctuation::Colon)
+        );
+        assert_eq!(
+            starts_pending_punctuation(0xBC, Some(','), KeyboardState::default()),
+            Some(PendingPunctuation::Comma)
+        );
+    }
+
+    #[test]
+    fn only_the_exact_partner_completes_a_pending_sequence() {
+        let plain = KeyboardState::default();
+        assert!(completes_pending_punctuation(
+            PendingPunctuation::Colon,
+            0xC0,
+            Some('`'),
+            plain
+        ));
+        assert!(!completes_pending_punctuation(
+            PendingPunctuation::Colon,
+            0xC0,
+            Some('~'),
+            KeyboardState {
+                shift: true,
+                ..plain
+            }
+        ));
+        assert!(completes_pending_punctuation(
+            PendingPunctuation::Comma,
+            0xBC,
+            Some(','),
+            plain
+        ));
+        assert!(!completes_pending_punctuation(
+            PendingPunctuation::Comma,
+            0xBC,
+            Some('<'),
+            KeyboardState {
+                shift: true,
+                ..plain
+            }
+        ));
     }
 
     #[test]

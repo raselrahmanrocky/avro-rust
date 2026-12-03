@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -147,6 +147,8 @@ struct ContextState {
     /// applied. TSF offers no cheap length query, and this is exact as long as
     /// every composition edit goes through this shell.
     composition_units: u32,
+    /// A canonical punctuation sequence waiting for its partner key.
+    pending_punctuation: Option<key::PendingPunctuation>,
 }
 
 /// Everything one activation owns. Guarded by a single mutex; the text service,
@@ -176,6 +178,7 @@ impl State {
             context.session.reset();
             context.composition = None;
             context.composition_units = 0;
+            context.pending_punctuation = None;
         }
     }
 }
@@ -591,7 +594,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         }
 
         let id = context_id(&context);
-        let (mut candidate, composition, tid) = {
+        let (mut candidate, mut composition, tid, pending_punctuation) = {
             let mut state = lock(&self.state);
             if !state.active || !avro_profile_is_active(&state) {
                 return Ok(FALSE);
@@ -602,6 +605,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 session: new_session(),
                 composition: None,
                 composition_units: 0,
+                pending_punctuation: None,
             });
             context_state
                 .session
@@ -610,6 +614,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.session.clone(),
                 context_state.composition_units,
                 tid,
+                context_state.pending_punctuation,
             )
         };
         if !shortcut_allowed(vk, modifiers) {
@@ -674,11 +679,104 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         }
         let event = key::event(vk, character, keyboard, Phase::Down);
+
+        // A pending colon or comma keeps its composition open so the next
+        // physical key can complete the canonical two-key sequence.
+        if let Some(pending) = pending_punctuation {
+            if key::completes_pending_punctuation(pending, vk, character, keyboard) {
+                // The engine now knows both keys. Its edit replaces the first
+                // punctuation inside the open composition. Apply that update
+                // first, then end the composition in a second ordered request.
+                let edit = candidate.key(event);
+                let plan = match plan::plan(&edit, composition) {
+                    Ok(plan) => plan,
+                    Err(_) => {
+                        let mut state = lock(&self.state);
+                        state.reset_context(id);
+                        return Ok(FALSE);
+                    }
+                };
+                if !request_plan(&self.state, &context, tid, plan)
+                    || !request_plan(&self.state, &context, tid, end_plan())
+                {
+                    let mut state = lock(&self.state);
+                    state.reset_context(id);
+                    return Ok(FALSE);
+                }
+                candidate.finish_word();
+                store_context_session(&self.state, id, candidate, None);
+                return Ok(TRUE);
+            }
+
+            if vk == VK_BACK.0 as u32 {
+                // The engine removes the pending punctuation as one visible
+                // character and keeps the rest of the word open.
+                let edit = candidate.key(event);
+                let plan = match plan::plan(&edit, composition) {
+                    Ok(plan) => plan,
+                    Err(_) => {
+                        let mut state = lock(&self.state);
+                        state.reset_context(id);
+                        return Ok(FALSE);
+                    }
+                };
+                if !request_plan(&self.state, &context, tid, plan) {
+                    let mut state = lock(&self.state);
+                    state.reset_context(id);
+                    return Ok(FALSE);
+                }
+                store_context_session(&self.state, id, candidate, None);
+                return Ok(TRUE);
+            }
+
+            if vk == VK_SPACE.0 as u32 || vk == VK_RETURN.0 as u32 {
+                // The engine commits the word including the pending
+                // punctuation and forgets the word. Space is inserted by the
+                // shell below; Enter continues to the host.
+                let mut edit = candidate.key(event);
+                edit.commit = true;
+                edit.composing = false;
+                let mut plan = match plan::plan(&edit, composition) {
+                    Ok(plan) => plan,
+                    Err(_) => {
+                        let mut state = lock(&self.state);
+                        state.reset_context(id);
+                        return Ok(FALSE);
+                    }
+                };
+                if vk == VK_SPACE.0 as u32 {
+                    plan.insert.push(' ');
+                    plan.pass_to_host = false;
+                }
+                let pass_to_host = plan.pass_to_host;
+                if !request_plan(&self.state, &context, tid, plan) {
+                    let mut state = lock(&self.state);
+                    state.reset_context(id);
+                    return Ok(FALSE);
+                }
+                store_context_session(&self.state, id, candidate, None);
+                return Ok(BOOL::from(!pass_to_host));
+            }
+
+            // Any other key ends the pending punctuation first. The word is
+            // then finished, and the key is processed below as a new word.
+            if !request_plan(&self.state, &context, tid, end_plan()) {
+                let mut state = lock(&self.state);
+                state.reset_context(id);
+                return Ok(FALSE);
+            }
+            candidate.finish_word();
+            store_context_session(&self.state, id, candidate.clone(), None);
+            composition = 0;
+        }
+
         let mut edit = candidate.key(event);
-        if key::is_punctuation(vk) {
+        let starts_pending = key::starts_pending_punctuation(vk, character, keyboard);
+        if key::is_punctuation(vk) && starts_pending.is_none() {
             // The engine chooses the punctuation text (the phonetic converter
             // maps a period to the Bengali danda), but the shell owns the
-            // composition boundary: punctuation ends it.
+            // composition boundary: ordinary punctuation ends it. A canonical
+            // two-key sequence stays open until its partner arrives.
             edit.commit = true;
             edit.composing = false;
         }
@@ -703,33 +801,24 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         }
         if plan.composition == CompositionAction::None && plan.erase == 0 && plan.insert.is_empty()
         {
-            let mut state = lock(&self.state);
-            if let Some(context_state) = state.contexts.get_mut(&id) {
-                context_state.session = candidate;
-            }
+            store_context_session(&self.state, id, candidate, starts_pending);
             return Ok(BOOL::from(!plan.pass_to_host));
         }
 
-        let session: ITfEditSession = EditSession {
-            state: self.state.clone(),
-            context: Apartment(context.clone()),
-            plan: plan.clone(),
+        let pass_to_host = plan.pass_to_host;
+        if !request_plan(&self.state, &context, tid, plan) {
+            let mut state = lock(&self.state);
+            state.reset_context(id);
+            return Ok(FALSE);
         }
-        .into();
-        match request_edit(&context, tid, &session) {
-            Ok(hr) if hr.0 >= 0 => {
-                let mut state = lock(&self.state);
-                if let Some(context_state) = state.contexts.get_mut(&id) {
-                    context_state.session = candidate;
-                }
-                Ok(BOOL::from(!plan.pass_to_host))
-            }
-            _ => {
-                let mut state = lock(&self.state);
-                state.reset_context(id);
-                Ok(FALSE)
-            }
+
+        if starts_pending.is_none() && key::is_punctuation(vk) {
+            // The punctuation is now committed to the host. The next key
+            // starts a new grammar word rather than extending this one.
+            candidate.finish_word();
         }
+        store_context_session(&self.state, id, candidate, starts_pending);
+        Ok(BOOL::from(!pass_to_host))
     }
 
     fn OnKeyUp(
@@ -821,6 +910,7 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
         if let Some(context) = state.contexts.get_mut(&self.context_id) {
             context.composition = None;
             context.composition_units = 0;
+            context.pending_punctuation = None;
             context.session.reset();
         }
         Ok(())
@@ -855,6 +945,36 @@ fn request_edit(context: &ITfContext, tid: u32, session: &ITfEditSession) -> Res
     unsafe { context.RequestEditSession(tid, session, flags) }
 }
 
+/// Applies one range plan in a synchronous TSF edit session.
+fn request_plan(
+    state: &Arc<Mutex<State>>,
+    context: &ITfContext,
+    tid: u32,
+    plan: RangePlan,
+) -> bool {
+    let session: ITfEditSession = EditSession {
+        state: state.clone(),
+        context: Apartment(context.clone()),
+        plan,
+    }
+    .into();
+    matches!(request_edit(context, tid, &session), Ok(hr) if hr.0 >= 0)
+}
+
+/// Stores the engine state for one context after a successful edit.
+fn store_context_session(
+    state: &Arc<Mutex<State>>,
+    id: usize,
+    session: Session,
+    pending_punctuation: Option<key::PendingPunctuation>,
+) {
+    let mut state = lock(state);
+    if let Some(context_state) = state.contexts.get_mut(&id) {
+        context_state.session = session;
+        context_state.pending_punctuation = pending_punctuation;
+    }
+}
+
 /// The UTF-16 buffer used for an empty range replacement.
 ///
 /// An empty Rust slice has the dangling non-null address `0x1`. Passing that
@@ -879,8 +999,8 @@ fn set_range_text(range: &ITfRange, ec: u32, text: &[u16]) -> Result<()> {
     let empty = empty_replacement_buffer();
     let vtbl = Interface::vtable(range);
     // SAFETY: the vtable slot has the documented ITfRange::SetText signature;
-    // `empty` remains alive for the duration of the call and `cch = 0` makes the
-    // replacement empty.
+    // `empty` remains alive for the duration of the call and `cch = 0` makes
+    // the replacement empty.
     unsafe { (vtbl.SetText)(Interface::as_raw(range), ec, 0, PCWSTR(empty.as_ptr()), 0) }.ok()
 }
 

@@ -34,7 +34,47 @@ pub fn translate(input: &str) -> String {
         // aborting the host. The phonetic path only ever sees ASCII keys.
         return input.to_owned();
     }
-    engine().convert(input)
+
+    let mut output = engine().convert(input);
+    apply_canonical_ya_rules(input, &mut output);
+    output
+}
+
+/// Applies the canonical word-initial `y`/`Y`/`Z` rules.
+///
+/// The upstream grammar renders an initial lowercase `y` as `ইয়`, while the
+/// canonical Avro Phonetic layout renders it as ya-phala (`য়`). The same
+/// initial sequence has two further special forms: `yy` is ya-phala followed
+/// by hasanta-ya (`য়্য`), and `yZ` is hasanta-ya only (`্য`). Uppercase
+/// `Y` and `YY` already have the canonical output in the upstream grammar.
+///
+/// The correction is deliberately limited to the beginning of a word. Inside
+/// a word, lowercase `y` remains context-sensitive: it is ya-phola after a
+/// vowel and hasanta-ya after a consonant.
+fn apply_canonical_ya_rules(input: &str, output: &mut String) {
+    // Use code points rather than Bengali string literals here. The source
+    // file is UTF-8 and editors may normalize visible `য়` into the
+    // equivalent `য` + nukta sequence, while the grammar emits the
+    // precomposed U+09DF.
+    const BENGALI_INDEPENDENT_I: &str = "\u{0987}";
+    const BENGALI_YA_PHALA: &str = "\u{09DF}";
+
+    if input.starts_with("yZ") {
+        // The upstream result begins with independent `ই` plus ya-phala; the
+        // canonical `yZ` form drops both and leaves hasanta-ya.
+        if let Some(rest) = output
+            .strip_prefix(BENGALI_INDEPENDENT_I)
+            .and_then(|rest| rest.strip_prefix(BENGALI_YA_PHALA))
+        {
+            *output = rest.to_owned();
+        }
+    } else if input.starts_with('y') {
+        // The upstream result begins with independent `ই`; only that sign
+        // differs from the canonical initial ya-phala.
+        if let Some(rest) = output.strip_prefix(BENGALI_INDEPENDENT_I) {
+            *output = rest.to_owned();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -52,6 +92,15 @@ mod tests {
         // written escaped so the assertion does not depend on how this file was
         // typed.
         assert_eq!(translate("ami banglay gan gai"), "আমি বাংলা\u{09DF} গান গাই");
+    }
+
+    #[test]
+    fn the_canonical_initial_ya_rules_have_exact_unicode_output() {
+        assert_eq!(translate("y"), "\u{09DF}");
+        assert_eq!(translate("Y"), "\u{09DF}");
+        assert_eq!(translate("yy"), "\u{09DF}\u{09CD}\u{09AF}");
+        assert_eq!(translate("YY"), "\u{09DF}\u{09DF}");
+        assert_eq!(translate("yZ"), "\u{09CD}\u{09AF}");
     }
 
     #[test]

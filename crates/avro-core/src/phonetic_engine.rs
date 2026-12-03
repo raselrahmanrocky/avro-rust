@@ -36,6 +36,9 @@ use crate::{Edit, Engine, KeyEvent, OutputMode, Phase, State};
 /// ever read.
 const COMMITTED_LEN: usize = 500;
 
+/// The Windows numpad decimal key.
+const VK_DECIMAL: u32 = 0x6E;
+
 /// The phonetic engine: the Avro Phonetic grammar, one key at a time.
 ///
 /// The layout is carried for the shell's benefit -- the grammar does not read
@@ -143,7 +146,7 @@ impl PhoneticEngine {
     }
 
     /// Drops the half-typed word, keeping the committed text.
-    fn forget_word(&mut self) {
+    pub(crate) fn finish_word(&mut self) {
         self.keys.clear();
         self.shown.clear();
         self.screen.clear();
@@ -190,7 +193,7 @@ impl PhoneticEngine {
             let word = self.shown.clone();
             self.commit(&word);
         }
-        self.forget_word();
+        self.finish_word();
         // `Block := False`: the space itself belongs to the host.
         Edit {
             commit: true,
@@ -202,7 +205,7 @@ impl PhoneticEngine {
     fn enter(&mut self) -> Edit {
         let word = self.shown.clone();
         self.commit(&word);
-        self.forget_word();
+        self.finish_word();
         Edit {
             commit: true,
             ..Edit::noop()
@@ -349,7 +352,7 @@ impl Engine for PhoneticEngine {
         // A shortcut, not typing: the caret may be about to move, so the word
         // is dropped and the key goes on to the host.
         if event.modifiers.ctrl || event.modifiers.alt || event.modifiers.win {
-            self.forget_word();
+            self.finish_word();
             self.state.committed.clear();
             return Edit::noop();
         }
@@ -363,7 +366,7 @@ impl Engine for PhoneticEngine {
             VK_RETURN => return self.enter(),
             VK_TAB => {
                 // Focus is about to move: the half-typed word stays on screen.
-                self.forget_word();
+                self.finish_word();
                 return Edit::noop();
             }
             VK_BACK => return self.backspace(),
@@ -373,8 +376,16 @@ impl Engine for PhoneticEngine {
         }
 
         if is_caret_moving_key(event.vk) {
-            self.forget_word();
+            self.finish_word();
             return Edit::noop();
+        }
+
+        // The main-keyboard period and the numpad decimal produce the same
+        // character, but they are different keys in the canonical layout.
+        // The Delphi reference sends the numpad key through the `.`` escape;
+        // the grammar then emits a literal full stop instead of a danda.
+        if event.vk == VK_DECIMAL {
+            return self.add(".`");
         }
 
         match self.key_text(&event) {
@@ -384,20 +395,20 @@ impl Engine for PhoneticEngine {
     }
 
     fn reset(&mut self) {
-        self.forget_word();
+        self.finish_word();
         self.state.reset();
     }
 
     fn set_layout(&mut self, layout: LayoutId) -> Result<(), LayoutError> {
         self.state.layout = layout;
-        self.forget_word();
+        self.finish_word();
         Ok(())
     }
 
     fn set_mode(&mut self, mode: OutputMode) {
         if mode != self.state.mode {
             // The word on screen was written in the other encoding.
-            self.forget_word();
+            self.finish_word();
         }
         self.state.mode = mode;
     }
@@ -499,6 +510,55 @@ mod tests {
             edits.iter().all(|edit| edit.swallow),
             "every key is consumed"
         );
+    }
+
+    #[test]
+    fn the_canonical_initial_ya_rules_have_exact_unicode_output() {
+        for (keys, expected) in [
+            ("y", "\u{09DF}"),
+            ("Y", "\u{09DF}"),
+            ("yy", "\u{09DF}\u{09CD}\u{09AF}"),
+            ("YY", "\u{09DF}\u{09DF}"),
+            ("yZ", "\u{09CD}\u{09AF}"),
+        ] {
+            let mut engine = engine();
+            let edits = type_keys(&mut engine, keys);
+            assert_eq!(document(&edits), expected, "keys: {keys}");
+        }
+    }
+
+    #[test]
+    fn the_canonical_punctuation_keys_have_exact_unicode_output() {
+        let mut colon = engine();
+        let edits = type_keys(&mut colon, ":");
+        assert_eq!(document(&edits), "ঃ");
+
+        let mut colon_pair = engine();
+        let edits = type_keys(&mut colon_pair, ":`");
+        assert_eq!(document(&edits), ":");
+
+        let mut period = engine();
+        let edits = type_keys(&mut period, ".");
+        assert_eq!(document(&edits), "।");
+    }
+
+    #[test]
+    fn a_doubled_comma_is_hasanta_and_zwnj() {
+        let mut engine = engine();
+
+        let edits = type_keys(&mut engine, ",,");
+
+        assert_eq!(document(&edits), "্‌");
+    }
+
+    #[test]
+    fn the_numpad_decimal_is_distinct_from_the_main_period() {
+        let mut engine = engine();
+
+        let edit = engine.key(KeyEvent::key(VK_DECIMAL, Phase::Down));
+
+        assert_eq!(edit.insert, ".");
+        assert_eq!(engine.keys(), ".`");
     }
 
     #[test]

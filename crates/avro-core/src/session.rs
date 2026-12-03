@@ -129,6 +129,14 @@ impl ActiveEngine {
             Self::Phonetic(engine) => engine.reset(),
         }
     }
+
+    fn finish_word(&mut self) {
+        match self {
+            // The fixed engines have no half-typed word to finish.
+            Self::Modern(_) | Self::Old(_) => {}
+            Self::Phonetic(engine) => engine.finish_word(),
+        }
+    }
 }
 
 impl Session {
@@ -209,6 +217,16 @@ impl Session {
     /// Forgets the word in progress.
     pub fn reset(&mut self) {
         self.engine.reset();
+    }
+
+    /// Finishes the word in progress while keeping the committed-text history.
+    ///
+    /// The phonetic engine uses this at a punctuation boundary: the text is
+    /// already in the document, but the next key must start a new grammar
+    /// buffer. Fixed layouts have no buffered word, so finishing one is a
+    /// no-op for them.
+    pub fn finish_word(&mut self) {
+        self.engine.finish_word();
     }
 
     /// The layout the session types with.
