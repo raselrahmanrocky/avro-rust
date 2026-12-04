@@ -53,6 +53,14 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
 * `Escape` ends the word in progress without committing anything else.
   `Ctrl+Backspace` removes the word in progress as a whole. Ordinary Backspace
   removes one visible character at a time, including inside an open word.
+* An open composition ends before the host acts on a shortcut or on a
+  navigation key. `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Left`, `Right`,
+  `Home`, `End`, `Delete` and `Tab` commit the word in progress and then
+  reach the application, so the application acts on committed text. `Ctrl+Z`
+  and `Ctrl+Backspace` cancel the composition instead: the visible word is
+  removed, the application never sees the key, and the text committed before
+  it stays untouched. Space commits the word and is written by the shell
+  right after it, so the space never lands in front of the word.
 * Each TSF edit context keeps its own word and composition. Word's document
   body, header and other edit surfaces therefore do not share or overwrite one
   another's text.
@@ -96,6 +104,13 @@ browser:
     deleted character does not return.
 11. Press Win+Space from Avro Bengali to English, type `ami` (literal ASCII),
     then Win+Space back to Avro and type `ami` (Bengali).
+12. Type `bangla` and press Space: the space follows the word, never in front
+    of it. Repeat the same check in Word and in a Chromium browser.
+13. Type `bangla` and press `Ctrl+V`: the pasted text follows the committed
+    word. Type `bangla`, press `Left`, and check that the caret sits after
+    the committed word.
+14. Type `bangla` and press `Ctrl+Z`: the visible word disappears and the
+    text committed before it stays. The same with `Ctrl+Backspace`.
 
 ## Known limits
 
@@ -106,6 +121,13 @@ browser:
 * The candidate list exists in `Session::suggestion`, but no candidate window
   draws it yet; Enter commits the transliteration.
 * Nothing is offered on a secure desktop.
+* Windows 11 Notepad moves its caret after it has processed the end of a
+  composition, and that happens after the key that ended it. The first key
+  after a commit — a paste, `Tab`, `Home` — can therefore act on the position
+  where the composition started. Hosts that move the caret while the
+  composition ends (WordPad, Word, Chromium) are not affected. BornoTSF has
+  the same behaviour: it leaves those keys to the host without committing, so
+  the composition is still open when the host acts.
 
 ## Layout
 

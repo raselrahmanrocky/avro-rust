@@ -1211,3 +1211,74 @@ that is deliberately outside this decision.
 
 
 
+## R-D33: A composition ends before the host sees a shortcut or a navigation key
+
+**Decision.** An open composition is closed on a boundary key, and the key
+itself is classified by what the host is about to do with it. The
+classification lives in `key::composition_boundary` and is separate from
+`key::wants_key`, which only says whether the shell may type at all.
+
+* `CommitAndPass`: `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Left`, `Right`,
+  `Home`, `End`, `Delete` and `Tab`. The shell commits the word in progress
+  and releases the key, so the application acts on committed text.
+* `Cancel`: `Ctrl+Z` and `Ctrl+Backspace`. The shell removes the visible
+  composition, resets the engine buffer, ends the composition and consumes
+  the key, so the application cannot undo or delete text the composition has
+  already removed.
+* Space is not a boundary key. The shell commits the word and writes the
+  space itself, right after the word, and consumes the key.
+
+The commit runs in `OnTestKeyDown`, inside one synchronous
+(`TF_ES_SYNC | TF_ES_READWRITE`) edit session, and the callback returns
+`FALSE` so the original key reaches the host exactly once. `OnKeyDown` keeps
+the same classification as a fallback for a host that calls it directly. A
+cancel returns `TRUE`, because a key the host also handles would undo or
+delete the text the composition has just cleared. `OnKeyUp` does nothing: the
+service owns every key it handles in the key-down phase, and no key is ever
+re-dispatched to the host.
+
+**Why.** The sequence has to be commit first, key second. A host that
+receives `Ctrl+V` while a composition is still open pastes into the
+composition, and the word in progress is then part of the pasted text. The
+shell therefore closes the composition before the callback returns.
+
+The commit also has to leave the caret after the committed text, because the
+key the host handles next acts on that caret. The edit session sets the
+selection to the end of the text the composition leaves behind.
+
+Space is the one key the shell keeps. A host puts its caret back where the
+composition started and moves it only after it has processed the end of the
+composition, which happens after the key that ended it. A space left to the
+host would then land in front of the committed word. BornoTSF reaches the
+same result by leaving the composition open, so the space joins the
+composition text and is committed with it; the shell writes the space
+itself instead, which is the same document text in every host.
+
+Cancelling is not the same as committing. `Ctrl+Z` must remove the word in
+progress and nothing else: the text committed before it must stay, which is
+what the host's own undo would break.
+
+**What it binds.** `crates/avro-tsf/src/key.rs` owns the classification and
+its tests, `crates/avro-tsf/src/plan.rs` owns the plan that ends a
+composition, and `crates/avro-tsf/src/windows/service.rs` owns the two
+callbacks and the commit and cancel helpers. A focus change may only end a
+composition in a context that still owns one: an edit session for a context
+without a composition moves the host's selection and would disturb what the
+host has selected. The manual checklist in `crates/avro-tsf/README.md` carries
+the live cases, because the workspace tests reach the planners and not a live
+text framework.
+
+**What would change it.** A host that moves its caret while the composition
+ends needs no workaround; the shell already sets the selection after the
+committed text. Windows 11 Notepad does not, so the first key after a commit
+— a paste, `Tab`, `Home` — can act on the position where the composition
+started. Teaching the shell to paste, indent or move the caret on the
+application's behalf would trade one broken host for a shell that overrides
+application behaviour, so the shell does not do it. BornoTSF has the same
+limitation: it leaves those keys to the host without committing at all.
+
+**Evidence.** `crates/avro-tsf/src/key.rs`, `crates/avro-tsf/src/plan.rs`,
+`crates/avro-tsf/src/windows/service.rs`, the live checks in
+`crates/avro-tsf/README.md`, and the BornoTSF sources
+(`composition/KeyEventSink.cpp`, `composition/KeyHandler.cpp`,
+`composition/EndComposition.cpp`).

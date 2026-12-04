@@ -30,6 +30,8 @@ pub enum CompositionAction {
     Update,
     /// The composition ends after the edit; the text stays on screen.
     End,
+    /// Remove the visible composition text and end the composition.
+    Clear,
 }
 
 /// Everything a TSF shell needs for one [`Edit`], with no COM types.
@@ -133,6 +135,22 @@ pub fn plan(edit: &Edit, composition: u32) -> Result<RangePlan, PlanError> {
     })
 }
 
+/// Makes a plan that removes the whole visible composition.
+///
+/// The erase count is copied from the shell's tracked UTF-16 composition
+/// length so the replacement cannot reach into host-owned text. The explicit
+/// `Clear` action makes the intent different from an ordinary composition
+/// update: the visible text is erased and the composition ends.
+#[must_use]
+pub fn clear(composition: u32) -> RangePlan {
+    RangePlan {
+        erase: composition,
+        insert: String::new(),
+        composition: CompositionAction::Clear,
+        pass_to_host: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +239,15 @@ mod tests {
     fn a_swallow_inside_a_composition_only_updates_it() {
         let plan = plan(&Edit::swallow(), 2).expect("the plan is valid");
         assert_eq!(plan.composition, CompositionAction::Update);
+        assert!(!plan.pass_to_host);
+    }
+
+    #[test]
+    fn clearing_a_composition_erases_its_visible_range() {
+        let plan = clear(3);
+        assert_eq!(plan.erase, 3);
+        assert!(plan.insert.is_empty());
+        assert_eq!(plan.composition, CompositionAction::Clear);
         assert!(!plan.pass_to_host);
     }
 

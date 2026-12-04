@@ -79,6 +79,71 @@ pub fn event(vk: u32, produced: Option<char>, state: KeyboardState, phase: Phase
     }
 }
 
+/// What the Windows shell must do at an open composition boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositionBoundary {
+    /// End the composition while keeping its visible text, then let the
+    /// original key reach the host.
+    CommitAndPass,
+    /// Remove the visible composition, reset the engine buffer, and consume
+    /// the key.
+    Cancel,
+}
+
+/// Classifies a key that needs an explicit composition boundary.
+///
+/// The classification is deliberately separate from [`wants_key`]: a normal
+/// Ctrl shortcut is normally left to the host, but an open IME composition
+/// must be committed before the host sees that shortcut. Ctrl+Z and
+/// Ctrl+Backspace are cancellations instead: the composing word is removed
+/// and the key is consumed.
+#[must_use]
+pub fn composition_boundary(vk: u32, state: KeyboardState) -> Option<CompositionBoundary> {
+    // Caret and deletion navigation must not leave a stale composition at the
+    // old caret position. Modifiers do not change the boundary decision: for
+    // example Ctrl+Left still moves the host caret and therefore commits
+    // first.
+    if matches!(
+        vk,
+        0x25 // Left
+            | 0x27 // Right
+            | 0x24 // Home
+            | 0x23 // End
+            | 0x2E // Delete
+    ) {
+        return Some(CompositionBoundary::CommitAndPass);
+    }
+
+    // Ctrl+Alt is AltGr on many layouts. It must not be mistaken for a Ctrl
+    // shortcut, especially when the layout maps A/C/X/V/Z/Backspace to text.
+    if state.ctrl && !state.alt && !state.win {
+        return match vk {
+            0x41 | 0x43 | 0x58 | 0x56 => Some(CompositionBoundary::CommitAndPass), // A C X V
+            0x5A => Some(CompositionBoundary::Cancel),                             // Z
+            0x08 => Some(CompositionBoundary::Cancel),                             // Backspace
+            _ => None,
+        };
+    }
+
+    // Plain document-boundary keys. A modified Space or Tab can be an
+    // application shortcut, so only the unmodified form is handled here.
+    //
+    // Space is deliberately not one of them. A host keeps its caret where the
+    // composition started and only moves it after it has processed the end of
+    // the composition, which happens after the key that ended it. Letting the
+    // host insert the space would put it in front of the committed word. The
+    // shell writes the space itself, right after the word, and consumes the
+    // key, so the result is the same in every host.
+    if !state.ctrl && !state.alt && !state.win {
+        return match vk {
+            0x09 | 0x0D => Some(CompositionBoundary::CommitAndPass), // Tab Enter
+            _ => None,
+        };
+    }
+
+    None
+}
+
 /// A punctuation key whose canonical output can depend on the next key.
 ///
 /// The shell keeps punctuation open long enough to see the rest of a canonical
@@ -489,6 +554,66 @@ mod tests {
             ..KeyboardState::default()
         };
         assert!(wants_key(0x45, alt_gr));
+    }
+
+    #[test]
+    fn shortcut_boundaries_commit_before_the_host_sees_them() {
+        let ctrl = KeyboardState {
+            ctrl: true,
+            ..KeyboardState::default()
+        };
+        for vk in [0x41, 0x43, 0x58, 0x56] {
+            assert_eq!(
+                composition_boundary(vk, ctrl),
+                Some(CompositionBoundary::CommitAndPass)
+            );
+        }
+    }
+
+    #[test]
+    fn undo_and_ctrl_backspace_cancel_the_composition() {
+        let ctrl = KeyboardState {
+            ctrl: true,
+            ..KeyboardState::default()
+        };
+        assert_eq!(
+            composition_boundary(0x5A, ctrl),
+            Some(CompositionBoundary::Cancel)
+        );
+        assert_eq!(
+            composition_boundary(0x08, ctrl),
+            Some(CompositionBoundary::Cancel)
+        );
+    }
+
+    #[test]
+    fn navigation_and_plain_boundaries_commit_the_composition() {
+        let plain = KeyboardState::default();
+        for vk in [0x25, 0x27, 0x24, 0x23, 0x2E, 0x09, 0x0D] {
+            assert_eq!(
+                composition_boundary(vk, plain),
+                Some(CompositionBoundary::CommitAndPass)
+            );
+        }
+    }
+
+    #[test]
+    fn space_is_written_by_the_shell_instead_of_the_host() {
+        // The shell owns the space: it writes it right after the committed
+        // word, because the host caret can still sit at the start of the
+        // composition when the host would handle the key.
+        assert_eq!(composition_boundary(0x20, KeyboardState::default()), None);
+    }
+
+    #[test]
+    fn altgr_is_not_mistaken_for_a_ctrl_shortcut() {
+        let altgr = KeyboardState {
+            ctrl: true,
+            alt: true,
+            ..KeyboardState::default()
+        };
+        assert_eq!(composition_boundary(0x41, altgr), None);
+        assert_eq!(composition_boundary(0x08, altgr), None);
     }
 
     #[test]

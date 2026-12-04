@@ -23,7 +23,7 @@ use windows::Win32::UI::TextServices::{
     ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange,
     ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
     ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
-    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_END, TF_ANCHOR_END,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END,
     TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
     TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
 };
@@ -507,15 +507,18 @@ impl EventSink {
     fn abandon(&self) {
         let (contexts, tid) = {
             let mut state = lock(&self.state);
+            // Only a context that still owns a composition needs an edit
+            // session. A session for a context without one would move the
+            // host's selection, and a focus change must not disturb what the
+            // host has selected.
+            let contexts = state
+                .contexts
+                .values()
+                .filter(|context| context.composition.is_some())
+                .map(|context| context.context.clone())
+                .collect::<Vec<_>>();
             state.reset_typing();
-            (
-                state
-                    .contexts
-                    .values()
-                    .map(|context| context.context.clone())
-                    .collect::<Vec<_>>(),
-                state.tid,
-            )
+            (contexts, state.tid)
         };
         for context in contexts {
             let session: ITfEditSession = EditSession {
@@ -547,19 +550,58 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
-        let state = lock(&self.state);
-        if !state.active || !avro_profile_is_active(&state) {
+        let Some(context) = context.cloned() else {
             return Ok(FALSE);
-        }
-        if vk == VK_BACK.0 as u32 {
-            let has_composition = context
-                .as_ref()
-                .and_then(|context| state.contexts.get(&context_id(context)))
-                .is_some_and(|context| context.composition_units > 0);
-            if !has_composition {
+        };
+
+        let (id, tid, candidate, composition) = {
+            let state = lock(&self.state);
+            if !state.active || !avro_profile_is_active(&state) {
                 return Ok(FALSE);
             }
+            let id = context_id(&context);
+            let Some(context_state) = state.contexts.get(&id) else {
+                // The first key event can arrive before OnKeyDown has created
+                // the context state. There is no composition to boundary yet,
+                // so continue through the ordinary key classification.
+                return Ok(BOOL::from(key::wants_key(vk, keyboard)));
+            };
+            (
+                id,
+                state.tid,
+                context_state.session.clone(),
+                context_state.composition_units,
+            )
+        };
+
+        if composition > 0 {
+            match key::composition_boundary(vk, keyboard) {
+                Some(key::CompositionBoundary::CommitAndPass) => {
+                    // Commit in the test phase and release the key to the
+                    // host. The commit runs before this callback returns, so
+                    // the host acts on the committed text, not on the open
+                    // composition. A key claimed here would never reach the
+                    // host, however the later key-down callback answered.
+                    //
+                    // The edit session is synchronous, so the composition is
+                    // already closed and the caret already sits after the
+                    // committed text when the host receives the key.
+                    commit_composition(&self.state, &context, id, tid, candidate, vk, keyboard);
+                    return Ok(FALSE);
+                }
+                Some(key::CompositionBoundary::Cancel) => {
+                    // Claim cancellation keys. OnKeyDown clears the visible
+                    // composition and consumes the key.
+                    return Ok(TRUE);
+                }
+                None => {}
+            }
         }
+
+        if vk == VK_BACK.0 as u32 && composition == 0 {
+            return Ok(FALSE);
+        }
+
         Ok(BOOL::from(key::wants_key(vk, keyboard)))
     }
 
@@ -617,6 +659,32 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.pending_punctuation,
             )
         };
+        if let Some(boundary) = key::composition_boundary(vk, keyboard) {
+            if composition == 0 {
+                return Ok(FALSE);
+            }
+
+            match boundary {
+                key::CompositionBoundary::CommitAndPass => {
+                    // The test callback normally commits the composition and
+                    // leaves the key to the host, so this branch only runs
+                    // when the host called OnKeyDown on its own. Commit here
+                    // as well and still leave the key to the host: the
+                    // shortcut or navigation must act on the committed text.
+                    commit_composition(&self.state, &context, id, tid, candidate, vk, keyboard);
+                    return Ok(FALSE);
+                }
+                key::CompositionBoundary::Cancel => {
+                    // The visible composition goes away, the engine forgets
+                    // the word, and the host never sees the key: Ctrl+Z must
+                    // not undo the text before the composition, and
+                    // Ctrl+Backspace must not delete it.
+                    cancel_composition(&self.state, &context, id, tid, candidate, composition);
+                    return Ok(TRUE);
+                }
+            }
+        }
+
         if !shortcut_allowed(vk, modifiers) {
             return Ok(FALSE);
         }
@@ -625,29 +693,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         // open composition has a TSF range this shell may edit; without one,
         // Backspace (including Ctrl+Backspace) must delete the host's text.
         if vk == VK_BACK.0 as u32 && composition == 0 {
-            return Ok(FALSE);
-        }
-
-        // Ctrl+Backspace removes the word in progress as a whole, the way
-        // the other IMEs on this machine behave. Typing it into an empty
-        // engine removes nothing, so outside a composition the key returns
-        // to the application and deletes the previous word as usual.
-        if modifiers & 0x0002 != 0 && vk == VK_BACK.0 as u32 && composition > 0 {
-            candidate.reset();
-            let session: ITfEditSession = EditSession {
-                state: self.state.clone(),
-                context: Apartment(context.clone()),
-                plan: end_plan(),
-            }
-            .into();
-            let result = request_edit(&context, tid, &session);
-            if result.is_ok() {
-                let mut state = lock(&self.state);
-                if let Some(context_state) = state.contexts.get_mut(&id) {
-                    context_state.session = candidate;
-                }
-                return Ok(TRUE);
-            }
             return Ok(FALSE);
         }
 
@@ -882,6 +927,8 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         _wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
+        // Every key this service owns is handled in the key-down phase, so
+        // the release has nothing left to do.
         Ok(FALSE)
     }
 
@@ -1030,6 +1077,80 @@ fn store_context_session(
     }
 }
 
+/// Puts the host caret on a range.
+fn set_selection(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<()> {
+    let caret = range.clone();
+    // SAFETY: the cookie is the edit session's.
+    unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
+    let mut selection = [TF_SELECTION {
+        range: ManuallyDrop::new(Some(caret)),
+        style: TF_SELECTIONSTYLE {
+            ase: TF_AE_NONE,
+            ..TF_SELECTIONSTYLE::default()
+        },
+    }];
+    // SAFETY: the selection array owns one range reference.
+    let set = unsafe { context.SetSelection(ec, &selection) };
+    // SAFETY: the slot was initialized above and is dropped exactly once here.
+    unsafe { ManuallyDrop::drop(&mut selection[0].range) };
+    set
+}
+
+/// Ends an open composition while keeping its visible text.
+///
+/// The engine sees the boundary key first, so its word state follows the same
+/// rule as the host is about to apply: a space finalises the word, a caret
+/// key drops it, and a Ctrl shortcut forgets it. The TSF edit session then
+/// ends the composition and leaves the caret after the text that stays in the
+/// document, so the host action that follows acts on the committed text.
+///
+/// The edit session is synchronous, so the composition is closed before this
+/// function returns.
+fn commit_composition(
+    state: &Arc<Mutex<State>>,
+    context: &ITfContext,
+    id: usize,
+    tid: u32,
+    session: Session,
+    vk: u32,
+    keyboard: KeyboardState,
+) -> bool {
+    let mut session = session;
+    let event = key::event(vk, None, keyboard, Phase::Down);
+    let _ = session.key(event);
+    if !request_plan(state, context, tid, end_plan()) {
+        let mut state = lock(state);
+        state.reset_context(id);
+        return false;
+    }
+    store_context_session(state, id, session, None);
+    true
+}
+
+/// Removes the visible composition and forgets the word in progress.
+///
+/// The key that asked for the cancellation stays inside the text service: the
+/// host must not undo or delete text that the composition has already
+/// removed.
+fn cancel_composition(
+    state: &Arc<Mutex<State>>,
+    context: &ITfContext,
+    id: usize,
+    tid: u32,
+    session: Session,
+    composition: u32,
+) -> bool {
+    let mut session = session;
+    session.reset();
+    if !request_plan(state, context, tid, plan::clear(composition)) {
+        let mut state = lock(state);
+        state.reset_context(id);
+        return false;
+    }
+    store_context_session(state, id, session, None);
+    true
+}
+
 /// The UTF-16 buffer used for an empty range replacement.
 ///
 /// An empty Rust slice has the dangling non-null address `0x1`. Passing that
@@ -1120,15 +1241,23 @@ fn apply_plan(
             let _ = unsafe { composition.EndComposition(ec) };
             return Err(error);
         }
+        // The caret belongs after the text the composition now holds. The
+        // range the query-only insertion returned is the point *before* that
+        // text, so the composition's own range is the one the caret has to be
+        // collapsed from.
+        let caret_range = match unsafe { composition.GetRange() } {
+            Ok(range) => range,
+            Err(_) => composition_range,
+        };
         context_state.composition = Some(Apartment(composition));
         context_state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
-        range
+        caret_range
     } else {
         let range = match context_state.composition.as_ref() {
             Some(composition) => {
                 // SAFETY: the composition belongs to this context and edit cookie.
                 let range = unsafe { composition.GetRange() }?;
-                if plan.composition == CompositionAction::End {
+                if matches!(plan.composition, CompositionAction::End) {
                     // Ending a composition may invalidate the range it owns. Keep
                     // an independent, collapsed range for terminal text and the
                     // caret before that happens.
@@ -1157,7 +1286,7 @@ fn apply_plan(
                 // text already committed in this context.
                 // SAFETY: the cookie is valid inside this edit session.
                 unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
-                if plan.composition == CompositionAction::End {
+                if matches!(plan.composition, CompositionAction::End) {
                     // There is no composition to invalidate this range, but the
                     // terminal text still needs an independent range after the
                     // end action.
@@ -1176,7 +1305,7 @@ fn apply_plan(
             }
         }
 
-        if plan.replaces_text() && plan.composition != CompositionAction::End {
+        if plan.replaces_text() && !matches!(plan.composition, CompositionAction::End) {
             // A delete-only edit has empty replacement text, but it still has to
             // replace the shifted range. Skipping SetText leaves the visible text
             // in place while the engine and composition length move forward.
@@ -1187,6 +1316,16 @@ fn apply_plan(
 
     match plan.composition {
         CompositionAction::Start => {}
+        CompositionAction::Clear => {
+            // The replacement above erased the tracked composition range.
+            // End the now-empty composition and forget its length.
+            context_state.composition_units = 0;
+            if let Some(composition) = context_state.composition.take() {
+                // SAFETY: the cookie is the edit session's and the
+                // composition was started by this shell in this document.
+                let _ = unsafe { composition.EndComposition(ec) };
+            }
+        }
         CompositionAction::Update => {
             context_state.composition_units = context_state
                 .composition_units
@@ -1224,6 +1363,11 @@ fn apply_plan(
                     .ok_or_else(|| Error::from(E_FAIL))?;
                 set_range_text(after, ec, &text)?;
             }
+            if let Some(after) = range_after_composition.as_ref() {
+                // The caret belongs after the text the composition left
+                // behind.
+                set_selection(context, ec, after)?;
+            }
         }
         CompositionAction::None => {}
     }
@@ -1239,7 +1383,7 @@ fn apply_plan(
     let mut selection = [TF_SELECTION {
         range: ManuallyDrop::new(Some(caret)),
         style: TF_SELECTIONSTYLE {
-            ase: TF_AE_END,
+            ase: TF_AE_NONE,
             ..TF_SELECTIONSTYLE::default()
         },
     }];
