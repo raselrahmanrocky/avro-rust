@@ -11,7 +11,7 @@ use avro_core::{Phase, Session};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Foundation::{E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
     KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
@@ -19,23 +19,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIP_KEYBOARD, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfCompartmentMgr,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_TFCAT_TIP_KEYBOARD, ITfCompartmentMgr,
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
-    ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
     ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
-    ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfProperty,
-    ITfRange, ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
-    ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    TF_AE_NONE, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
+    ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange,
+    ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
+    ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
+    TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
 
-use super::display;
-use super::registration::category_manager;
 use super::{CLSID, PROFILE};
 use crate::key::{self, KeyboardState};
 use crate::plan::{self, CompositionAction, RangePlan};
@@ -173,10 +169,6 @@ struct State {
     profile_manager: Option<Apartment<ITfInputProcessorProfileMgr>>,
     /// The key this shell took from the host and still owes it.
     replay: Option<Replay>,
-    /// The category-manager atom of the composition attribute, registered at
-    /// activation. Hosts render a composition range from this value; without
-    /// it an open word has no preedit style of its own.
-    display_atom: Option<u32>,
 }
 
 impl State {
@@ -260,14 +252,7 @@ const fn end_plan() -> RangePlan {
 }
 
 /// The TSF text input processor.
-///
-/// The same object is the display attribute provider: a host that draws a
-/// composition asks the class for the attribute the service put on the range.
-#[implement(
-    ITfTextInputProcessorEx,
-    ITfTextInputProcessor,
-    ITfDisplayAttributeProvider
-)]
+#[implement(ITfTextInputProcessorEx, ITfTextInputProcessor)]
 pub(crate) struct TextService {
     state: Arc<Mutex<State>>,
     lifecycle: Mutex<Lifecycle>,
@@ -283,7 +268,6 @@ impl TextService {
                 thread_mgr: None,
                 profile_manager: None,
                 replay: None,
-                display_atom: None,
             })),
             lifecycle: Mutex::new(Lifecycle::default()),
         }
@@ -348,17 +332,6 @@ impl TextService {
             state.tid = tid;
             state.thread_mgr = Some(Apartment(thread_mgr.clone()));
             state.profile_manager = Some(Apartment(profile_manager));
-            state.display_atom = match category_manager() {
-                Ok(categories) => {
-                    register_attribute_provider(&categories);
-                    // SAFETY: the attribute id is a constant in this module.
-                    match display_attribute_available(&categories) {
-                        true => unsafe { categories.RegisterGUID(&display::ATTRIBUTE) }.ok(),
-                        false => None,
-                    }
-                }
-                Err(_) => None,
-            };
 
             life.active = true;
             life.tid = tid;
@@ -454,7 +427,6 @@ impl TextService {
         state.tid = 0;
         state.thread_mgr = None;
         state.profile_manager = None;
-        state.display_atom = None;
         state.reset_typing();
         state.contexts.clear();
         Ok(())
@@ -523,24 +495,6 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         // TF_TMF_IMMERSIVEMODE is 0x40000000.
         let read_only = flags & 0x4000_0000 != 0;
         self.activate(ptim, tid, read_only)
-    }
-}
-
-impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
-    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
-        Ok(display::AttributeEnumerator::new().into())
-    }
-
-    fn GetDisplayAttributeInfo(&self, guid: *const GUID) -> Result<ITfDisplayAttributeInfo> {
-        if guid.is_null() {
-            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
-        }
-        // SAFETY: the caller supplied a readable attribute id, as the
-        // interface contract requires.
-        if unsafe { *guid } != display::ATTRIBUTE {
-            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
-        }
-        Ok(display::AttributeInfo.into())
     }
 }
 
@@ -1152,84 +1106,6 @@ fn set_selection(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<()> 
     set
 }
 
-/// Announces the attribute provider to the framework again.
-///
-/// The category entry is written by the installer, but the framework also
-/// caches the providers it knows. Registering the category here repeats the
-/// announcement in this process, which is what makes a fresh install visible
-/// without signing out. A failure only means the install has to be redone; the
-/// composition then keeps the style the host draws by itself.
-fn register_attribute_provider(categories: &ITfCategoryMgr) {
-    // SAFETY: the class and the category ids are constants in this module.
-    let _ = unsafe {
-        categories.RegisterCategory(&CLSID, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, &CLSID)
-    };
-}
-
-/// Whether the framework can find the attribute provider for this class.
-///
-/// The category manager lists only machine-wide providers, so a text service
-/// registered for the current user alone is invisible to it. A host then
-/// cannot resolve the atom the composition carries and draws no composition
-/// style at all, which loses the underline the host draws by itself. The
-/// attribute is therefore only published when the provider is registered for
-/// every user, which leaves a per-user install visually unchanged.
-fn display_attribute_available(categories: &ITfCategoryMgr) -> bool {
-    // SAFETY: the category id is a constant in this module.
-    let Ok(items) =
-        (unsafe { categories.EnumItemsInCategory(&GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER) })
-    else {
-        return false;
-    };
-    loop {
-        let mut found = [GUID::zeroed(); 8];
-        let mut fetched = 0u32;
-        // SAFETY: the array has room for the eight entries the enumerator
-        // writes and the count is written beside it.
-        let result = unsafe { items.Next(&mut found, Some(&mut fetched)) };
-        if result.is_err() || fetched == 0 {
-            return false;
-        }
-        if found[..fetched as usize].contains(&CLSID) {
-            return true;
-        }
-    }
-}
-
-/// Marks an open composition as uncommitted input.
-///
-/// The host draws the preedit from this value; the atom names the display
-/// attribute the service registered at activation. A host that does not draw
-/// compositions ignores the value, so a failure here never changes the text.
-fn mark_composition(context: &ITfContext, ec: u32, range: &ITfRange, atom: u32) -> Result<()> {
-    // SAFETY: the property id is a constant and the cookie is valid inside the
-    // edit session that owns this range.
-    let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
-    let mut value = VARIANT::default();
-    // SAFETY: the union member is written together with its type tag.
-    unsafe {
-        let inner = &mut *value.Anonymous.Anonymous;
-        inner.vt = VT_I4;
-        inner.Anonymous.lVal = atom as i32;
-    }
-    // SAFETY: the range belongs to the context and the variant is live.
-    unsafe { property.SetValue(ec, range, &value) }
-}
-
-/// Removes the preedit style before the composition ends.
-///
-/// A composition's range outlives the composition as committed text, so
-/// leaving the value in place would leave the squiggle under committed words.
-fn unmark_composition(context: &ITfContext, ec: u32, composition: &ITfComposition) {
-    if let Ok(property) = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE) } {
-        // SAFETY: the composition belongs to this context and edit cookie.
-        if let Ok(range) = unsafe { composition.GetRange() } {
-            // SAFETY: the range belongs to the context and the cookie is valid.
-            let _ = unsafe { property.Clear(ec, &range) };
-        }
-    }
-}
-
 /// Ends an open composition while keeping its visible text.
 ///
 /// The engine sees the boundary key first, so its word state follows the same
@@ -1443,7 +1319,6 @@ fn apply_plan(
     ec: u32,
     plan: &RangePlan,
 ) -> Result<()> {
-    let atom = state.display_atom;
     let context_state = state
         .contexts
         .get_mut(&id)
@@ -1577,7 +1452,6 @@ fn apply_plan(
             // End the now-empty composition and forget its length.
             context_state.composition_units = 0;
             if let Some(composition) = context_state.composition.take() {
-                unmark_composition(context, ec, &composition);
                 // SAFETY: the cookie is the edit session's and the
                 // composition was started by this shell in this document.
                 let _ = unsafe { composition.EndComposition(ec) };
@@ -1597,7 +1471,6 @@ fn apply_plan(
                 unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
                 range_after_composition = Some(caret);
                 if let Some(composition) = context_state.composition.take() {
-                    unmark_composition(context, ec, &composition);
                     // SAFETY: the cookie is the edit session's and the
                     // composition was started by this shell in this document.
                     let _ = unsafe { composition.EndComposition(ec) };
@@ -1606,7 +1479,6 @@ fn apply_plan(
         }
         CompositionAction::End => {
             if let Some(composition) = context_state.composition.take() {
-                unmark_composition(context, ec, &composition);
                 // SAFETY: the cookie is the edit session's and the composition
                 // was started by this shell in this document.
                 let _ = unsafe { composition.EndComposition(ec) };
@@ -1629,17 +1501,6 @@ fn apply_plan(
             }
         }
         CompositionAction::None => {}
-    }
-
-    // A host draws an open composition as preedit from the attribute value on
-    // its range. The edit above replaced the text inside that range, so the
-    // value is applied again after every update; a composition that ended
-    // above is gone, and its committed text keeps no style.
-    if let (Some(atom), Some(composition)) = (atom, context_state.composition.as_ref()) {
-        // SAFETY: the composition belongs to this context and edit cookie.
-        if let Ok(range) = unsafe { composition.GetRange() } {
-            let _ = mark_composition(context, ec, &range, atom);
-        }
     }
 
     // Keep the caret after the text just written. The range is cloned because
