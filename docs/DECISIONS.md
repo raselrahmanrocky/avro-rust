@@ -1219,8 +1219,9 @@ classification lives in `key::composition_boundary` and is separate from
 `key::wants_key`, which only says whether the shell may type at all.
 
 * `CommitAndPass`: `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Left`, `Right`,
-  `Home`, `End`, `Delete` and `Tab`. The shell commits the word in progress
-  and releases the key, so the application acts on committed text.
+  `Home`, `End`, `Delete` and `Tab`. The shell commits the word in progress,
+  takes the key, and sends it back once the host has processed the end of the
+  composition, so the application acts on committed text.
 * `Cancel`: `Ctrl+Z` and `Ctrl+Backspace`. The shell removes the visible
   composition, resets the engine buffer, ends the composition and consumes
   the key, so the application cannot undo or delete text the composition has
@@ -1230,12 +1231,17 @@ classification lives in `key::composition_boundary` and is separate from
 
 The commit runs in `OnTestKeyDown`, inside one synchronous
 (`TF_ES_SYNC | TF_ES_READWRITE`) edit session, and the callback returns
-`FALSE` so the original key reaches the host exactly once. `OnKeyDown` keeps
-the same classification as a fallback for a host that calls it directly. A
-cancel returns `TRUE`, because a key the host also handles would undo or
-delete the text the composition has just cleared. `OnKeyUp` does nothing: the
-service owns every key it handles in the key-down phase, and no key is ever
-re-dispatched to the host.
+`TRUE`: the shell takes the key and sends it back once the host has
+processed the end of the composition (`arm_replay`, `send_key`). The copy is
+a synthesized key press carrying the modifiers the original was pressed with,
+and `replay_answer` recognises it in both key callbacks, so the original
+event is consumed and the copy reaches the host exactly once. A key that
+arrives within a few milliseconds of the commit is the original and is
+consumed; a later one is the copy and is passed on. `OnKeyDown` keeps the
+same classification as a fallback for a host that calls it directly. A cancel
+returns `TRUE` as well, but nothing is sent back, because a key the host
+also handles would undo or delete the text the composition has just cleared.
+`OnKeyUp` does nothing.
 
 **Why.** The sequence has to be commit first, key second. A host that
 receives `Ctrl+V` while a composition is still open pastes into the
@@ -1246,13 +1252,28 @@ The commit also has to leave the caret after the committed text, because the
 key the host handles next acts on that caret. The edit session sets the
 selection to the end of the text the composition leaves behind.
 
-Space is the one key the shell keeps. A host puts its caret back where the
-composition started and moves it only after it has processed the end of the
-composition, which happens after the key that ended it. A space left to the
-host would then land in front of the committed word. BornoTSF reaches the
-same result by leaving the composition open, so the space joins the
-composition text and is committed with it; the shell writes the space
-itself instead, which is the same document text in every host.
+Handing the key over in the same cycle is not enough. A host finishes the
+composition end after the callback that ended it, and until then RichEdit
+keeps its insertion point at the composition start. A `Ctrl+V`, `Tab`,
+`Home` or `Delete` passed on in that cycle therefore acts at the start of
+the word: the paste and the tab land in front of it, `Home` does not move,
+`Delete` deletes nothing. Windows 11 Notepad does exactly that, and BornoTSF
+is worse there: it leaves the composition open, so `Ctrl+V` replaces the
+whole word with the pasted text. The shell holds the key for
+`REPLAY_DELAY` (45 ms) and sends it once the host has caught up, which is
+the point where the same host applies it the way it applies any committed
+text. The copy presses the modifiers the original was pressed with; a
+modifier that is still held is left alone, and one the user has already
+released is pressed for the duration of the key so the shortcut does not turn
+into plain text. If the focus moved to another window
+in the meantime the key is dropped, because it would otherwise land in the
+wrong document.
+
+Space is the one key the shell keeps. The next letter usually follows within
+the replay delay, so a space sent back could land after it; the shell writes
+the space itself, immediately after the word, and consumes the key. BornoTSF
+reaches the same document text by leaving the composition open so the space
+joins the composition text and is committed with it.
 
 Cancelling is not the same as committing. `Ctrl+Z` must remove the word in
 progress and nothing else: the text committed before it must stay, which is
@@ -1268,14 +1289,14 @@ host has selected. The manual checklist in `crates/avro-tsf/README.md` carries
 the live cases, because the workspace tests reach the planners and not a live
 text framework.
 
-**What would change it.** A host that moves its caret while the composition
-ends needs no workaround; the shell already sets the selection after the
-committed text. Windows 11 Notepad does not, so the first key after a commit
-— a paste, `Tab`, `Home` — can act on the position where the composition
-started. Teaching the shell to paste, indent or move the caret on the
-application's behalf would trade one broken host for a shell that overrides
-application behaviour, so the shell does not do it. BornoTSF has the same
-limitation: it leaves those keys to the host without committing at all.
+**What would change it.** A host that processes the composition end inside
+the callback that ended it, and moves its caret while doing so, needs no
+delay and could take the key directly. A host that refuses synthesized input
+— a secure field, a game, a remote session — would never receive a boundary
+key; the shell would have to act on its own there, which trades one host's
+behaviour for the shell overriding every host's. Teaching the shell to paste,
+indent or move the caret itself was rejected for the same reason: it would
+have to reimplement clipboard formats, line breaking and selection.
 
 **Evidence.** `crates/avro-tsf/src/key.rs`, `crates/avro-tsf/src/plan.rs`,
 `crates/avro-tsf/src/windows/service.rs`, the live checks in

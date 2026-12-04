@@ -82,8 +82,13 @@ pub fn event(vk: u32, produced: Option<char>, state: KeyboardState, phase: Phase
 /// What the Windows shell must do at an open composition boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompositionBoundary {
-    /// End the composition while keeping its visible text, then let the
-    /// original key reach the host.
+    /// End the composition while keeping its visible text, then give the key
+    /// to the host.
+    ///
+    /// The shell takes the key and sends it back after the host has processed
+    /// the end of the composition: a host that processes the key in the cycle
+    /// that ended the composition still has its insertion point at the
+    /// composition start.
     CommitAndPass,
     /// Remove the visible composition, reset the engine buffer, and consume
     /// the key.

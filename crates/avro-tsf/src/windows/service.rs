@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use avro_core::dispatch::{self, KeyboardMode};
 use avro_core::layout::{Layout, LayoutId};
@@ -12,8 +13,9 @@ use windows::Win32::Foundation::{E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE,
-    VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
+    VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -27,6 +29,7 @@ use windows::Win32::UI::TextServices::{
     TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
     TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
 
 use super::{CLSID, PROFILE};
@@ -164,6 +167,8 @@ struct State {
     /// Used to verify that Avro is still the active profile before a key is
     /// claimed. Windows can switch the profile without deactivating the TIP.
     profile_manager: Option<Apartment<ITfInputProcessorProfileMgr>>,
+    /// The key this shell took from the host and still owes it.
+    replay: Option<Replay>,
 }
 
 impl State {
@@ -262,6 +267,7 @@ impl TextService {
                 active: false,
                 thread_mgr: None,
                 profile_manager: None,
+                replay: None,
             })),
             lifecycle: Mutex::new(Lifecycle::default()),
         }
@@ -550,6 +556,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
+        if let Some(answer) = replay_answer(&self.state, vk) {
+            return Ok(answer);
+        }
         let Some(context) = context.cloned() else {
             return Ok(FALSE);
         };
@@ -577,17 +586,13 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if composition > 0 {
             match key::composition_boundary(vk, keyboard) {
                 Some(key::CompositionBoundary::CommitAndPass) => {
-                    // Commit in the test phase and release the key to the
-                    // host. The commit runs before this callback returns, so
-                    // the host acts on the committed text, not on the open
-                    // composition. A key claimed here would never reach the
-                    // host, however the later key-down callback answered.
-                    //
-                    // The edit session is synchronous, so the composition is
-                    // already closed and the caret already sits after the
-                    // committed text when the host receives the key.
+                    // Commit in the test phase and take the key. The host
+                    // still has its insertion point at the composition start
+                    // while this event runs, so the key cannot be passed on
+                    // now: it is sent back once the host has processed the
+                    // end of the composition.
                     commit_composition(&self.state, &context, id, tid, candidate, vk, keyboard);
-                    return Ok(FALSE);
+                    return Ok(TRUE);
                 }
                 Some(key::CompositionBoundary::Cancel) => {
                     // Claim cancellation keys. OnKeyDown clears the visible
@@ -624,6 +629,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
+        if let Some(answer) = replay_answer(&self.state, vk) {
+            return Ok(answer);
+        }
         let scan = (lparam.0 as u32 >> 16) & 0xff;
         let Some((bytes, keyboard)) = read_keyboard() else {
             return Ok(FALSE);
@@ -667,12 +675,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             match boundary {
                 key::CompositionBoundary::CommitAndPass => {
                     // The test callback normally commits the composition and
-                    // leaves the key to the host, so this branch only runs
-                    // when the host called OnKeyDown on its own. Commit here
-                    // as well and still leave the key to the host: the
-                    // shortcut or navigation must act on the committed text.
+                    // takes the key, so this branch only runs when the host
+                    // called OnKeyDown on its own. Commit here as well, take
+                    // the key, and let the sender hand it to the host after
+                    // the composition end has been processed.
                     commit_composition(&self.state, &context, id, tid, candidate, vk, keyboard);
-                    return Ok(FALSE);
+                    return Ok(TRUE);
                 }
                 key::CompositionBoundary::Cancel => {
                     // The visible composition goes away, the engine forgets
@@ -1079,7 +1087,9 @@ fn store_context_session(
 
 /// Puts the host caret on a range.
 fn set_selection(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<()> {
-    let caret = range.clone();
+    // A COM clone keeps the caller's range intact; the Rust clone would share
+    // the same range object and collapsing it would move the original.
+    let caret = unsafe { range.Clone() }?;
     // SAFETY: the cookie is the edit session's.
     unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
     let mut selection = [TF_SELECTION {
@@ -1102,10 +1112,14 @@ fn set_selection(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<()> 
 /// rule as the host is about to apply: a space finalises the word, a caret
 /// key drops it, and a Ctrl shortcut forgets it. The TSF edit session then
 /// ends the composition and leaves the caret after the text that stays in the
-/// document, so the host action that follows acts on the committed text.
+/// document.
 ///
 /// The edit session is synchronous, so the composition is closed before this
-/// function returns.
+/// function returns. The host has not processed the end of the composition
+/// yet, though: RichEdit keeps its insertion point at the composition start
+/// until it does, so a key handed over in this same cycle would paste, tab or
+/// delete in front of the committed word. The key is therefore taken here and
+/// sent back once the host is done with this event.
 fn commit_composition(
     state: &Arc<Mutex<State>>,
     context: &ITfContext,
@@ -1124,7 +1138,124 @@ fn commit_composition(
         return false;
     }
     store_context_session(state, id, session, None);
+    arm_replay(state, vk, keyboard);
     true
+}
+
+/// How long the shell waits before it sends a key back to the host.
+///
+/// The host finishes the key event that ended the composition first; only then
+/// does it move its caret to the end of the committed text. The copy has to
+/// arrive after that bookkeeping and still while the user holds the modifiers.
+const REPLAY_DELAY: Duration = Duration::from_millis(45);
+
+/// A key that arrives sooner than this after a commit is the original key
+/// event, which the shell has to keep; a later one is the copy it sent back.
+const REPLAY_SETTLE: Duration = Duration::from_millis(20);
+
+/// A key the shell committed a composition for and now owes the host.
+struct Replay {
+    vk: u32,
+    keyboard: KeyboardState,
+    at: Instant,
+    /// The window that had the focus when the key was taken.
+    window: usize,
+}
+
+/// Remembers the key for the background sender.
+fn arm_replay(state: &Arc<Mutex<State>>, vk: u32, keyboard: KeyboardState) {
+    // SAFETY: the call takes no arguments and cannot fail.
+    let window = unsafe { GetForegroundWindow() };
+    let at = Instant::now();
+    {
+        let mut state = lock(state);
+        state.replay = Some(Replay {
+            vk,
+            keyboard,
+            at,
+            window: window.0 as usize,
+        });
+    }
+    let state = Arc::clone(state);
+    std::thread::spawn(move || {
+        std::thread::sleep(REPLAY_DELAY);
+        let pending = {
+            let state = lock(&state);
+            match state.replay.as_ref() {
+                Some(replay) if replay.vk == vk && replay.at == at && state.active => {
+                    Some((replay.keyboard, replay.window))
+                }
+                _ => None,
+            }
+        };
+        let Some((keyboard, window)) = pending else {
+            return;
+        };
+        // SAFETY: the call takes no arguments and cannot fail.
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground.0 as usize != window {
+            // The user moved on; the key belongs to the window that asked for
+            // it and would otherwise land in the wrong document.
+            return;
+        }
+        send_key(vk, keyboard);
+    });
+}
+
+/// Answers the key sink for a key that came back from the sender.
+///
+/// The original event is still arriving right after the commit, so the answer
+/// depends on time: the immediate one is kept, the delayed copy is passed to
+/// the host and clears the record.
+fn replay_answer(state: &Arc<Mutex<State>>, vk: u32) -> Option<BOOL> {
+    let mut state = lock(state);
+    let replay = state.replay.as_ref()?;
+    if replay.vk != vk {
+        return None;
+    }
+    if replay.at.elapsed() < REPLAY_SETTLE {
+        return Some(TRUE);
+    }
+    state.replay = None;
+    Some(FALSE)
+}
+
+/// Sends one key with the modifiers it was pressed with.
+fn send_key(vk: u32, keyboard: KeyboardState) {
+    let mut inputs = Vec::with_capacity(6);
+    let mut pressed = Vec::new();
+    for (modifier, wanted) in [(VK_SHIFT.0, keyboard.shift), (VK_CONTROL.0, keyboard.ctrl)] {
+        // A modifier the user has already released is pressed for the duration
+        // of the key so the host sees the same shortcut. One that is still
+        // held is left alone: pressing it again would unbalance its state.
+        // SAFETY: reads one virtual key's state.
+        if wanted && unsafe { GetAsyncKeyState(i32::from(modifier)) } >= 0 {
+            pressed.push(modifier);
+            inputs.push(key_input(modifier, 0));
+        }
+    }
+    inputs.push(key_input(vk as u16, 0));
+    inputs.push(key_input(vk as u16, KEYEVENTF_KEYUP.0));
+    for modifier in pressed {
+        inputs.push(key_input(modifier, KEYEVENTF_KEYUP.0));
+    }
+    // SAFETY: the slice owns every input and the size is the struct's.
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+fn key_input(vk: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: KEYBD_EVENT_FLAGS(flags),
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
 }
 
 /// Removes the visible composition and forgets the word in progress.

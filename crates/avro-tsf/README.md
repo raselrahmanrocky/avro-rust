@@ -56,11 +56,15 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
 * An open composition ends before the host acts on a shortcut or on a
   navigation key. `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Left`, `Right`,
   `Home`, `End`, `Delete` and `Tab` commit the word in progress and then
-  reach the application, so the application acts on committed text. `Ctrl+Z`
-  and `Ctrl+Backspace` cancel the composition instead: the visible word is
-  removed, the application never sees the key, and the text committed before
-  it stays untouched. Space commits the word and is written by the shell
-  right after it, so the space never lands in front of the word.
+  act on the committed text. The host keeps its insertion point at the
+  composition start until it has processed the end of the composition, so the
+  shell holds those keys back for a few milliseconds and hands them over once
+  that is done; the application then behaves exactly as it does after any
+  committed word. `Ctrl+Z` and `Ctrl+Backspace` cancel the composition
+  instead: the visible word is removed, the application never sees the key,
+  and the text committed before it stays untouched. Space commits the word and
+  is written by the shell right after it, so the space never lands in front of
+  the word.
 * Each TSF edit context keeps its own word and composition. Word's document
   body, header and other edit surfaces therefore do not share or overwrite one
   another's text.
@@ -121,13 +125,11 @@ browser:
 * The candidate list exists in `Session::suggestion`, but no candidate window
   draws it yet; Enter commits the transliteration.
 * Nothing is offered on a secure desktop.
-* Windows 11 Notepad moves its caret after it has processed the end of a
-  composition, and that happens after the key that ended it. The first key
-  after a commit — a paste, `Tab`, `Home` — can therefore act on the position
-  where the composition started. Hosts that move the caret while the
-  composition ends (WordPad, Word, Chromium) are not affected. BornoTSF has
-  the same behaviour: it leaves those keys to the host without committing, so
-  the composition is still open when the host acts.
+* The keys a commit hands back to the host are sent as synthesized input
+  after a short delay, because the host applies them to the right caret only
+  once it has processed the end of the composition. If the focus moves to
+  another window within that delay the key is dropped instead of being
+  delivered to the wrong document.
 
 ## Layout
 
