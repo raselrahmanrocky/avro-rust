@@ -65,6 +65,14 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   and the text committed before it stays untouched. Space commits the word and
   is written by the shell right after it, so the space never lands in front of
   the word.
+* The word in progress carries a display attribute: black squiggle, named as
+  uncommitted input, so a host that draws preedit shows the underline under the
+  word until it is committed. The attribute is announced only when the
+  provider is registered machine-wide, which is what the installer does; a
+  per-user registration is invisible to the category manager, and an atom a
+  host cannot resolve would leave the composition with no style at all.
+  Windows caches the provider list per session, so the underline appears from
+  the first sign-in after the installer ran.
 * Each TSF edit context keeps its own word and composition. Word's document
   body, header and other edit surfaces therefore do not share or overwrite one
   another's text.

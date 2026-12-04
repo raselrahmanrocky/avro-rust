@@ -3,6 +3,7 @@
 //! Only this module may contain platform code. `key` and `plan` stay free of
 //! Windows types so they can be tested on any host.
 
+mod display;
 mod registration;
 mod service;
 #[cfg(test)]

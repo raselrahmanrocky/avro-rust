@@ -1303,3 +1303,51 @@ have to reimplement clipboard formats, line breaking and selection.
 `crates/avro-tsf/README.md`, and the BornoTSF sources
 (`composition/KeyEventSink.cpp`, `composition/KeyHandler.cpp`,
 `composition/EndComposition.cpp`).
+
+## R-D34: The word in progress carries a display attribute
+
+**Decision.** While a composition is open the service writes
+`GUID_PROP_ATTRIBUTE` on the composition range. The value is the atom
+`ITfCategoryMgr::RegisterGUID` returns for the attribute GUID the service
+lists under `GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER`
+(`crates/avro-tsf/src/windows/display.rs`). The attribute names uncommitted
+input (`TF_ATTR_INPUT`) and a black `TF_LS_SQUIGGLE` line. The value is
+cleared from the range before `EndComposition`, so committed text keeps no
+underline.
+
+**Why.** A composition shows the text but not whether it is committed; the
+underline is that signal, and a host draws only the style the attribute names.
+BornoTSF does the same in `_SetCompositionDisplayAttributes` and
+`_ClearCompositionDisplayAttributes`, and the black squiggle is the look it
+gives: colourless text and background, a black line, no bold line.
+
+**What it binds.** The property must be written inside the edit session that
+owns the composition, because both the range and the cookie are only valid
+there, and it must be cleared before the composition ends: the range outlives
+the composition as committed text, so a value left in place would keep the
+squiggle under a committed word. The shell therefore marks the range after
+each edit and clears it on the way out.
+
+The category matters as much as the code. `ITfCategoryMgr` lists only
+machine-wide registrations, so a text service registered for the current user
+alone never appears in the display attribute category. A host that receives an
+atom it cannot resolve draws no composition style at all, which is worse than
+sending nothing: Windows 11 Notepad loses the dotted underline it draws by
+itself. The service therefore publishes no attribute unless its class is in
+that category, which keeps a per-user install visually unchanged. Windows
+builds the provider list once per session, so a first machine install shows
+the underline from the next sign-in; re-registering the category at activation
+is a no-op that does not shorten the wait.
+
+**What would change it.** A host that resolves attributes without the category
+manager would let the check go, and a style that has to follow the system
+theme would read the line colour from the host instead of a constant.
+
+**Evidence.** `crates/avro-tsf/src/windows/display.rs`,
+`crates/avro-tsf/src/windows/service.rs` (`mark_composition`,
+`unmark_composition`, `display_attribute_available`,
+`register_attribute_provider`), the provider and category code in
+`crates/avro-tsf/src/windows/registration.rs`, and BornoTSF's
+`display/DisplayAttribute.cpp`, `display/DisplayAttributeInfo.cpp` and
+`display/DisplayAttributeProvider.cpp`.
+
