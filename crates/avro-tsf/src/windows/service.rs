@@ -20,12 +20,12 @@ use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_TFCAT_TIP_KEYBOARD, ITfCompartmentMgr,
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
     ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
-    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfSource,
-    ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
+    ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange,
+    ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
     ITfTextInputProcessorEx_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
     ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TF_AE_END, TF_ANCHOR_END,
-    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_INPUTPROCESSORPROFILE,
-    TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
+    TF_INPUTPROCESSORPROFILE, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
 
@@ -1072,79 +1072,121 @@ fn apply_plan(
         .get_mut(&id)
         .ok_or_else(|| Error::from(E_FAIL))?;
     let mut range_after_composition = None;
-    let range = match context_state.composition.as_ref() {
-        Some(composition) => {
-            // SAFETY: the composition belongs to this context and edit cookie.
-            let range = unsafe { composition.GetRange() }?;
-            if plan.composition == CompositionAction::End {
-                // Ending a composition may invalidate the range it owns. Keep
-                // an independent, collapsed range for terminal text and the
-                // caret before that happens.
-                let after = unsafe { range.Clone() }?;
-                unsafe { after.Collapse(ec, TF_ANCHOR_END)? };
-                range_after_composition = Some(after);
-            }
-            // SAFETY: the cookie is valid inside this edit session.
-            unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
-            range
+    let text: Vec<u16> = plan.insert.encode_utf16().collect();
+    let range = if plan.composition == CompositionAction::Start {
+        // Firefox/Gecko needs the composition to exist before its first text
+        // notification. Inserting the text first and then starting a
+        // composition over it leaves the first character invisible until the
+        // next key refreshes the composition.
+        //
+        // Query the range as if the text were inserted, start the composition
+        // over that range, and only then insert the text into the composition's
+        // own range. Query-only mode does not change the document. Passing the
+        // actual text also makes the interface return the range that would
+        // replace a non-empty host selection.
+        let insertion: ITfInsertAtSelection = context.cast()?;
+        // SAFETY: the edit cookie is valid inside this edit session. Query-only
+        // mode does not modify the document, and the text buffer owns its UTF-16
+        // data for the call.
+        let range = unsafe { insertion.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &text)? };
+        let composition_context: ITfContextComposition = context.cast()?;
+        let sink: ITfCompositionSink = CompositionSink {
+            state: state_arc.clone(),
+            context_id: id,
         }
-        None => {
-            let mut selection = [TF_SELECTION::default()];
-            let mut fetched = 0u32;
-            // SAFETY: one selection slot is provided and fetched is writable.
-            unsafe { context.GetSelection(ec, 0, &mut selection, &mut fetched)? };
-            if fetched == 0 {
-                return Err(Error::from(E_FAIL));
+        .into();
+        // SAFETY: the range is the insertion point and the sink is live for
+        // the duration of the call.
+        let composition = unsafe { composition_context.StartComposition(ec, &range, &sink)? };
+        // Use the composition's range for the first text update. Firefox's
+        // text store associates that text with the composition immediately.
+        // SAFETY: the composition belongs to this context and edit cookie.
+        let composition_range = match unsafe { composition.GetRange() } {
+            Ok(range) => range,
+            Err(error) => {
+                // End the empty composition in this edit session. The
+                // query-only insertion did not change the document, so ending
+                // the composition keeps the engine and host from retaining
+                // different composition states.
+                let _ = unsafe { composition.EndComposition(ec) };
+                return Err(error);
             }
-            // SAFETY: the slot was filled by GetSelection and is taken once;
-            // the array is not used afterwards, so it will not double-drop.
-            let range = unsafe { ManuallyDrop::take(&mut selection[0].range) }
-                .ok_or_else(|| Error::from(E_FAIL))?;
-            // Typing replaces a selected range, then leaves the caret at the
-            // end of that replacement. Collapsing to START would insert before
-            // text already committed in this context.
-            // SAFETY: the cookie is valid inside this edit session.
-            unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
-            if plan.composition == CompositionAction::End {
-                // There is no composition to invalidate this range, but the
-                // terminal text still needs an independent range after the
-                // end action.
-                range_after_composition = Some(unsafe { range.Clone() }?);
-            }
-            range
+        };
+        if let Err(error) = set_range_text(&composition_range, ec, &text) {
+            // End the empty composition in this edit session. The query-only
+            // insertion did not change the document, so a failed SetText leaves
+            // no Bengali text to remove; ending the composition keeps the
+            // engine and host from retaining different composition states.
+            let _ = unsafe { composition.EndComposition(ec) };
+            return Err(error);
         }
+        context_state.composition = Some(Apartment(composition));
+        context_state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        range
+    } else {
+        let range = match context_state.composition.as_ref() {
+            Some(composition) => {
+                // SAFETY: the composition belongs to this context and edit cookie.
+                let range = unsafe { composition.GetRange() }?;
+                if plan.composition == CompositionAction::End {
+                    // Ending a composition may invalidate the range it owns. Keep
+                    // an independent, collapsed range for terminal text and the
+                    // caret before that happens.
+                    let after = unsafe { range.Clone() }?;
+                    unsafe { after.Collapse(ec, TF_ANCHOR_END)? };
+                    range_after_composition = Some(after);
+                }
+                // SAFETY: the cookie is valid inside this edit session.
+                unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
+                range
+            }
+            None => {
+                let mut selection = [TF_SELECTION::default()];
+                let mut fetched = 0u32;
+                // SAFETY: one selection slot is provided and fetched is writable.
+                unsafe { context.GetSelection(ec, 0, &mut selection, &mut fetched)? };
+                if fetched == 0 {
+                    return Err(Error::from(E_FAIL));
+                }
+                // SAFETY: the slot was filled by GetSelection and is taken once;
+                // the array is not used afterwards, so it will not double-drop.
+                let range = unsafe { ManuallyDrop::take(&mut selection[0].range) }
+                    .ok_or_else(|| Error::from(E_FAIL))?;
+                // Typing replaces a selected range, then leaves the caret at the
+                // end of that replacement. Collapsing to START would insert before
+                // text already committed in this context.
+                // SAFETY: the cookie is valid inside this edit session.
+                unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
+                if plan.composition == CompositionAction::End {
+                    // There is no composition to invalidate this range, but the
+                    // terminal text still needs an independent range after the
+                    // end action.
+                    range_after_composition = Some(unsafe { range.Clone() }?);
+                }
+                range
+            }
+        };
+
+        if plan.erase > 0 {
+            let mut shifted = 0i32;
+            // SAFETY: the erase count is bounded by the composition length checked
+            // by the plan, and a null halt condition means "stop at the range end".
+            unsafe {
+                range.ShiftStart(ec, -(plan.erase as i32), &mut shifted, std::ptr::null())?;
+            }
+        }
+
+        if plan.replaces_text() && plan.composition != CompositionAction::End {
+            // A delete-only edit has empty replacement text, but it still has to
+            // replace the shifted range. Skipping SetText leaves the visible text
+            // in place while the engine and composition length move forward.
+            set_range_text(&range, ec, &text)?;
+        }
+        range
     };
 
-    if plan.erase > 0 {
-        let mut shifted = 0i32;
-        // SAFETY: the erase count is bounded by the composition length checked
-        // by the plan, and a null halt condition means "stop at the range end".
-        unsafe {
-            range.ShiftStart(ec, -(plan.erase as i32), &mut shifted, std::ptr::null())?;
-        }
-    }
-
-    let text: Vec<u16> = plan.insert.encode_utf16().collect();
-    if plan.replaces_text() && plan.composition != CompositionAction::End {
-        // A delete-only edit has empty replacement text, but it still has to
-        // replace the shifted range. Skipping SetText leaves the visible text
-        // in place while the engine and composition length move forward.
-        set_range_text(&range, ec, &text)?;
-    }
-
     match plan.composition {
-        CompositionAction::Start => {
-            let composition_context: ITfContextComposition = context.cast()?;
-            let sink: ITfCompositionSink = CompositionSink {
-                state: state_arc.clone(),
-                context_id: id,
-            }
-            .into();
-            // SAFETY: the range holds the text to compose and the sink is live.
-            let composition = unsafe { composition_context.StartComposition(ec, &range, &sink)? };
-            context_state.composition = Some(Apartment(composition));
-            context_state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
-        }
+        CompositionAction::Start => {}
         CompositionAction::Update => {
             context_state.composition_units = context_state
                 .composition_units
