@@ -65,6 +65,15 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   and the text committed before it stays untouched. Space commits the word and
   is written by the shell right after it, so the space never lands in front of
   the word.
+* The word in progress carries a display attribute: a dotted underline named
+  as uncommitted input. Word draws it under the open word and drops it when
+  Space commits the word; the text, font, size and colour of the document stay
+  untouched, and the line takes the text colour, so it works in a light and a
+  dark theme. The Windows 11 Notepad draws no display attribute for a
+  third-party service, so there the word appears without the line. The value is
+  written whenever a composition is open; the process's display attribute
+  manager answers `E_FAIL` on this machine even for Microsoft's own attribute,
+  so probing it is not a test of what a host will draw (R-D34).
 * Each TSF edit context keeps its own word and composition. Word's document
   body, header and other edit surfaces therefore do not share or overwrite one
   another's text.
@@ -101,19 +110,24 @@ browser:
    same text as a 64-bit one.
 9. In Word, type in the document body, move into the header, and type again.
    Both words must remain intact and independent.
-10. Type two words separated by Space, then press Backspace twice. The second
+10. Start Word with another input language active, switch to Avro in the
+    taskbar, then type `amar`. Word draws a dotted underline under the open
+    word and Space removes it; Notepad shows the same Bengali word without a
+    line. Word paints a filled block over the composition instead when the
+    document starts with the Bengali method already active (see Known limits).
+11. Type two words separated by Space, then press Backspace twice. The second
     word and its Space must be deleted by the host without losing the first.
     Inside an open word, one Backspace must remove exactly one visible
     character. After deleting it, type another letter and verify that the
     deleted character does not return.
-11. Press Win+Space from Avro Bengali to English, type `ami` (literal ASCII),
+12. Press Win+Space from Avro Bengali to English, type `ami` (literal ASCII),
     then Win+Space back to Avro and type `ami` (Bengali).
-12. Type `bangla` and press Space: the space follows the word, never in front
+13. Type `bangla` and press Space: the space follows the word, never in front
     of it. Repeat the same check in Word and in a Chromium browser.
-13. Type `bangla` and press `Ctrl+V`: the pasted text follows the committed
+14. Type `bangla` and press `Ctrl+V`: the pasted text follows the committed
     word. Type `bangla`, press `Left`, and check that the caret sits after
     the committed word.
-14. Type `bangla` and press `Ctrl+Z`: the visible word disappears and the
+15. Type `bangla` and press `Ctrl+Z`: the visible word disappears and the
     text committed before it stays. The same with `Ctrl+Backspace`.
 
 ## Known limits
@@ -124,6 +138,15 @@ browser:
   uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate list exists in `Session::suggestion`, but no candidate window
   draws it yet; Enter commits the transliteration.
+* The Windows 11 Notepad draws no composition style for a third-party text
+  service, so the open word there has no dotted line; Word draws it.
+* Word paints a filled block over the composition when the document is opened
+  with the Bengali input method already active. Selecting Avro in the taskbar,
+  or switching to English and back once, makes Word draw the dotted underline
+  for the rest of the session, and Space still commits the word normally.
+  BornoTSF's line appears from the first word in the same situation, so the
+  difference is how Word resolves this attribute when it loads the service at
+  startup, not the range or the text.
 * Nothing is offered on a secure desktop.
 * The keys a commit hands back to the host are sent as synthesized input
   after a short delay, because the host applies them to the right caret only
@@ -138,6 +161,7 @@ browser:
 | `src/key.rs` | `KeyEvent` from a Win32 virtual key, character and modifier state |
 | `src/plan.rs` | `Edit` and the open composition → the exact TSF range operations |
 | `src/windows/service.rs` | `ITfTextInputProcessorEx`, the key sink and the edit session |
+| `src/windows/display.rs` | The `TF_ATTR_INPUT` style the open composition carries |
 | `src/windows/registration.rs` | COM class, categories and language profile, machine or per-user |
 | `scripts/install.ps1` | Build, copy, register, add to the keyboard list |
 

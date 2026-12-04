@@ -1149,9 +1149,9 @@ reach the planners and the platform helpers, not a live text framework.
   whether the shell works.
 
 **What would change it.** A host that delivers keys on a different thread would
-replace `Apartment` with a marshalled queue; a service that needs a candidate
-window or a display attribute provider would add those interfaces to
-`TextService` and their categories to `CATEGORIES`. A Windows build that
+replace `Apartment` with a marshalled queue; a candidate window would add its
+interface to `TextService` and its category to `CATEGORIES`, the shape the
+display attribute provider already has (R-D34). A Windows build that
 accepts a per-user TIP in the input list would let the fallback skip the
 elevation.
 
@@ -1303,3 +1303,88 @@ have to reimplement clipboard formats, line breaking and selection.
 `crates/avro-tsf/README.md`, and the BornoTSF sources
 (`composition/KeyEventSink.cpp`, `composition/KeyHandler.cpp`,
 `composition/EndComposition.cpp`).
+
+## R-D34: The word in progress carries a display attribute
+
+**Decision.** While a composition is open the service writes
+`GUID_PROP_ATTRIBUTE` on the composition range. The value is the atom
+`ITfCategoryMgr::RegisterGUID` returns for the attribute GUID the service
+provides through `ITfDisplayAttributeProvider` and lists under
+`GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER`
+(`crates/avro-tsf/src/windows/display.rs`). The attribute names uncommitted
+input (`TF_ATTR_INPUT`) and draws a `TF_LS_DOT` line. Text, background and
+line colour are left to the host (`TF_CT_NONE`), so the word keeps the font,
+size and colour of the document and the underline follows the text colour in a
+light and a dark theme. The value is cleared from the range before
+`EndComposition`, so committed text keeps no underline.
+
+**Where the style comes from.** A host asks the display attribute manager for
+the attribute the value names; the manager asks the text service object for
+`ITfDisplayAttributeProvider`, and the object answers with
+`display::AttributeInfo`. The service therefore implements the provider on
+`TextService` itself, registers the attribute GUID with `ITfCategoryMgr` at
+activation and lists the class under `GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER` at
+install time. That is the shape `windows-chewing-tsf` uses; its source notes
+that the manager queries the text service object directly, whatever the
+documented `CoCreateInstance` path says. The atom is written as the `VT_I4`
+value a `TfGuidAtom` is.
+
+**Measured in the host.** In Word the open word carries a dotted line under it,
+and the line is gone once Space commits the word. In the Windows 11 Notepad
+the word is drawn without a line. Earlier builds wrote the value only when
+`ITfDisplayAttributeMgr::GetDisplayAttributeInfo` resolved it, and that call
+answers `E_FAIL` on this machine for this attribute, for BornoTSF's and for
+Microsoft's own input attribute, even while a host draws the line for another
+service. The probe is therefore not a test of what a host can resolve, and
+gating on it silently turned the style off everywhere; it is not used, and the
+value is written whenever a composition is open.
+
+Word's startup path is not a switch made in a running document: when Word
+starts with the Bengali method already active it paints a filled block over the
+composition, and selecting Avro in the taskbar, or switching to English and
+back once, makes it draw the dotted underline for the rest of the session; the
+committed word is never affected. BornoTSF's own attribute is drawn from the
+first word in the same startup situation, so the difference is how Word
+resolves this attribute when the service is loaded at startup, not the range or
+the style. The manual checklist starts Word with another language active for
+that reason.
+
+**Why.** A composition shows the text but not whether it is committed; the
+underline is that signal, and a host draws only the style the attribute names.
+A dotted line is the look of the Windows input methods and of the reference
+text service the user pointed at, and it survives the light and the dark theme
+because the line takes the text colour. No reference code is copied: both
+BornoTSF and `windows-chewing-tsf` are GPL-3.0, and this implementation is
+written against the TSF contract they follow.
+
+**What it binds.** The property must be written inside the edit session that
+owns the composition, because both the range and the cookie are only valid
+there, and it must be cleared before the composition ends: the range outlives
+the composition as committed text, so a value left in place would keep the
+underline under a committed word. The shell therefore marks the range after
+each edit, clears it on the way out, and also clears it in
+`OnCompositionTerminated` when a host ends the composition itself.
+
+The category matters as much as the code. `ITfCategoryMgr` lists only
+machine-wide registrations, so a per-user install never appears in the display
+attribute category and a host cannot resolve the atom. The installer therefore
+registers the class in that category and writes `Category` and `Item` for both
+hives, and the service publishes the atom whenever it can. No provider probe
+decides whether the value is written: the manager answers `E_FAIL` on this
+machine even for providers whose hosts draw the line, so the value goes on the
+range whenever a composition is open. A host that draws no display attribute
+(the Windows 11 Notepad does not) shows the word without the line; the text is
+unaffected.
+
+**What would change it.** A host that resolves attributes without the category
+manager would let the installer registration go; a user setting for the line
+style would add a compartment and a second attribute.
+
+**Evidence.** `crates/avro-tsf/src/windows/display.rs`,
+`crates/avro-tsf/src/windows/service.rs` (`mark_composition`,
+`unmark_composition`, the activate-time `RegisterGUID` and the provider
+implementation), the provider and category code in
+`crates/avro-tsf/src/windows/registration.rs`, the platform tests in
+`crates/avro-tsf/src/windows/tests.rs`, and the manual checklist in
+`crates/avro-tsf/README.md` for the live hosts.
+

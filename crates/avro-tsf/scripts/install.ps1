@@ -163,8 +163,30 @@ foreach ($pair in @($x64, $x86)) {
     }
 }
 
-Copy-Item -Force $x64 (Join-Path $system64 'avro_tsf.dll')
-Copy-Item -Force $x86 (Join-Path $system32 'avro_tsf.dll')
+# A text service is loaded into every host that has taken focus, so the DLL
+# in the system directory is usually open while its replacement is copied.
+# Windows lets a loaded image be renamed even though it cannot be overwritten,
+# so the old file is moved aside and the new one takes its name; running
+# applications keep the old image until they restart, and every host started
+# afterwards loads this build.
+function Install-Dll {
+    param([string]$Source, [string]$Destination)
+
+    try {
+        Copy-Item -Force $Source $Destination -ErrorAction Stop
+        return
+    } catch {
+        $folder = Split-Path -Parent $Destination
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($Destination)
+        $backup = Join-Path $folder "$name.previous.$(Get-Date -Format yyyyMMddHHmmss).dll"
+        Move-Item -Force $Destination $backup -ErrorAction Stop
+        Copy-Item -Force $Source $Destination -ErrorAction Stop
+        Write-Host "The previous DLL was in use and is kept as $backup."
+    }
+}
+
+Install-Dll -Source $x64 -Destination (Join-Path $system64 'avro_tsf.dll')
+Install-Dll -Source $x86 -Destination (Join-Path $system32 'avro_tsf.dll')
 # Older installations used an external icon file. The profile now uses the
 # Windows built-in Bengali indicator, so remove those stale files.
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $system64 'avro_tsf.ico'), (Join-Path $system32 'avro_tsf.ico')

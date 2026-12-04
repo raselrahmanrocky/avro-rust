@@ -40,10 +40,10 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_NOTELLSHELL, LoadKeyboardLayoutW};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
-    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, ITfCategoryMgr, ITfInputProcessorProfileMgr,
-    ITfInputProcessorProfiles,
+    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, ITfCategoryMgr,
+    ITfInputProcessorProfileMgr, ITfInputProcessorProfiles,
 };
 use windows::core::{Error, GUID, HRESULT, IUnknown, PCWSTR, Result, w};
 
@@ -68,8 +68,13 @@ const US_LAYOUT: PCWSTR = w!("00000409");
 /// text service. `GUID_TFCAT_TIP_KEYBOARD` is the one that matters; the
 /// capabilities are what the service honours. Secure mode is deliberately not
 /// claimed: the service does nothing on a secure desktop.
-const CATEGORIES: [GUID; 4] = [
+///
+/// The display-attribute category is how a host finds the style of an open
+/// composition: it enumerates the providers that claim it and asks each one
+/// for the attribute the range names.
+const CATEGORIES: [GUID; 5] = [
     GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
@@ -382,7 +387,7 @@ fn profile_manager() -> Result<ITfInputProcessorProfileMgr> {
     }
 }
 
-fn category_manager() -> Result<ITfCategoryMgr> {
+pub(super) fn category_manager() -> Result<ITfCategoryMgr> {
     // SAFETY: the class id names the platform category manager.
     unsafe {
         CoCreateInstance(

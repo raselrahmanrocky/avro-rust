@@ -1,8 +1,13 @@
-//! Tests for the platform layer that never touch a COM object.
+//! Tests for the platform layer that need no live text framework.
 //!
-//! The interfaces themselves need a live text framework; everything here is
-//! the judgement the service makes before it calls one, so a wrong answer is a
-//! test failure instead of a dead key in a document.
+//! The interfaces themselves need a document; everything here is the judgement
+//! the service makes before it calls one, so a wrong answer is a test failure
+//! instead of a dead key in a document. The one COM object built directly is
+//! the display attribute provider, whose style is decided before any host.
+//!
+//! The service itself is registered by the installer, so the tests that create
+//! it from `CLSID` are the live ones; the provider test builds the object
+//! without the registry.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_F1, VK_LEFT, VK_LWIN, VK_MENU, VK_OEM_1,
@@ -12,10 +17,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use windows::core::Interface;
 
+use super::display;
 use super::service::{
-    empty_replacement_buffer, is_dead_key_position, modifier_bits, shortcut_allowed,
+    TextService, empty_replacement_buffer, is_dead_key_position, modifier_bits, shortcut_allowed,
 };
-use super::{CLSID, ClassFactory, DllCanUnloadNow};
+use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
 
 #[test]
@@ -170,6 +176,33 @@ fn created_service() -> windows::core::IUnknown {
 }
 
 #[test]
+fn the_service_provides_the_composition_attribute() {
+    use windows::Win32::UI::TextServices::{
+        ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, TF_ATTR_INPUT, TF_DISPLAYATTRIBUTE,
+        TF_LS_DOT,
+    };
+
+    let service: windows::core::IUnknown = TextService::new().into();
+    let provider: ITfDisplayAttributeProvider = service
+        .cast()
+        .expect("a host asks the class for the preedit style");
+    // SAFETY: the attribute id is a constant and the interface is live.
+    let info: ITfDisplayAttributeInfo =
+        unsafe { provider.GetDisplayAttributeInfo(&display::ATTRIBUTE) }
+            .expect("the service answers for the attribute it registers");
+    let mut style = TF_DISPLAYATTRIBUTE::default();
+    // SAFETY: the interface is live and the structure is writable.
+    unsafe { info.GetAttributeInfo(&mut style) }.expect("the style is readable");
+    assert_eq!(style.lsStyle, TF_LS_DOT);
+    assert_eq!(style.bAttr, TF_ATTR_INPUT);
+
+    // A GUID the service does not provide must not be answered with a style.
+    let unknown = windows::core::GUID::from_u128(0);
+    // SAFETY: the pointer names a live GUID and the interface is live.
+    assert!(unsafe { provider.GetDisplayAttributeInfo(&unknown) }.is_err());
+}
+
+#[test]
 fn the_service_is_an_input_processor() {
     use windows::Win32::UI::TextServices::ITfTextInputProcessor;
 
@@ -199,4 +232,38 @@ fn the_service_refuses_to_activate_outside_a_host() {
         activated.is_err(),
         "a text service cannot join a thread that no host owns"
     );
+}
+
+#[test]
+fn the_class_factory_hands_out_the_display_provider() {
+    use std::ffi::c_void;
+    use std::ptr;
+    use windows::Win32::System::Com::IClassFactory;
+    use windows::Win32::UI::TextServices::{ITfDisplayAttributeProvider, TF_DISPLAYATTRIBUTE};
+    use windows::core::Interface;
+
+    let _thread = thread_manager();
+
+    // The in-process entry point, not the registered class: a test build is not
+    // installed, and a registry lookup would hand out whichever DLL the machine
+    // last installed instead of the code under test.
+    let mut factory_raw: *mut c_void = ptr::null_mut();
+    let created = DllGetClassObject(&CLSID, &IClassFactory::IID, &mut factory_raw);
+    assert!(created.is_ok(), "the factory comes from the class id alone");
+    // SAFETY: the call above returned a live factory with that reference.
+    let factory = unsafe { IClassFactory::from_raw(factory_raw) };
+
+    // SAFETY: the factory creates a fresh object for this call.
+    let created: windows::core::IUnknown =
+        unsafe { factory.CreateInstance(None) }.expect("the factory hands out the text service");
+    let provider: ITfDisplayAttributeProvider = created
+        .cast()
+        .expect("the text service is a display attribute provider");
+
+    let mut style = TF_DISPLAYATTRIBUTE::default();
+    // SAFETY: the attribute id is a constant and the structure is writable.
+    let info = unsafe { provider.GetDisplayAttributeInfo(&display::ATTRIBUTE) }
+        .expect("the provider answers for its attribute");
+    unsafe { info.GetAttributeInfo(&mut style) }.unwrap();
+    assert_eq!(style.lsStyle, windows::Win32::UI::TextServices::TF_LS_DOT);
 }
