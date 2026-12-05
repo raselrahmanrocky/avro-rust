@@ -106,8 +106,10 @@ browser:
 6. Alt+Tab and Win+Space still work; no shortcut is swallowed.
 7. Caps Lock, Shift+letter, the numpad and `Ctrl+A`/`Ctrl+V` behave as in any
    other IME.
-8. A 32-bit host (for example `C:\Windows\SysWOW64\notepad.exe`) types the
-   same text as a 64-bit one.
+8. A 32-bit text service host (a 32-bit WPF text box is one) types the same
+   text as a 64-bit one and draws the same composition style. Testing through
+   `C:\Windows\SysWOW64\notepad.exe` does not exercise the 32-bit build: on
+   Windows 11 that file only launches the packaged 64-bit Notepad.
 9. In Word, type in the document body, move into the header, and type again.
    Both words must remain intact and independent.
 10. Type `amar` in Word, once after switching to Avro in the taskbar and once
