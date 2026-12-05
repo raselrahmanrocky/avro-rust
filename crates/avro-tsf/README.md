@@ -115,7 +115,7 @@ browser:
 10. Type `amar` in Word, once after switching to Avro in the taskbar and once
     with Word started while Avro was already the active method. Word draws a
     dotted underline under the open word in both cases and Space removes it;
-    Notepad shows the same Bengali word without a line.
+    Notepad draws the same line.
 11. Type two words separated by Space, then press Backspace twice. The second
     word and its Space must be deleted by the host without losing the first.
     Inside an open word, one Backspace must remove exactly one visible
@@ -139,8 +139,11 @@ browser:
   uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate list exists in `Session::suggestion`, but no candidate window
   draws it yet; Enter commits the transliteration.
-* The Windows 11 Notepad draws no composition style for a third-party text
-  service, so the open word there has no dotted line; Word draws it.
+* A host that is not text service aware gets the word through the IMM32
+  compatibility layer: the composition still becomes text and still commits,
+  but the control draws it itself, so the dotted style does not appear. A
+  WinForms text box is such a host. Word, a WPF text box and Notepad draw the
+  style.
 * On a secure desktop the framework reports the state through the activation
   flag and the service publishes it through
   `GUID_COMPARTMENT_KEYBOARD_DISABLED`; Word answers `E_UNEXPECTED` for that
