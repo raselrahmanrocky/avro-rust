@@ -2,19 +2,20 @@
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use avro_core::dispatch::{self, KeyboardMode};
 use avro_core::layout::{Layout, LayoutId};
-use avro_core::{Phase, Session};
+use avro_core::{Phase, Session, SuggestionOptions};
 use windows::Win32::Foundation::{E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
     KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
-    VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -27,12 +28,13 @@ use windows::Win32::UI::TextServices::{
     ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
     ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
     ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    TF_ES_ASYNCDONTCARE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE,
+    TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
 
+use super::candidates;
 use super::display;
 use super::registration::category_manager;
 use super::{CLSID, PROFILE};
@@ -155,11 +157,14 @@ struct ContextState {
     composition_units: u32,
     /// A canonical punctuation sequence waiting for its partner key.
     pending_punctuation: Option<key::PendingPunctuation>,
+    /// The candidate list for the word being typed, kept between keys so the
+    /// arrow keys move inside one list instead of rebuilding it.
+    suggestion: Option<avro_core::Suggestion>,
 }
 
 /// Everything one activation owns. Guarded by a single mutex; the text service,
 /// the key sink and the edit sessions all reach it through a shared pointer.
-struct State {
+pub(crate) struct State {
     /// Context state keyed by the identity of the TSF context.
     contexts: HashMap<usize, ContextState>,
     tid: u32,
@@ -176,6 +181,8 @@ struct State {
     /// activation. Hosts render a composition range from this value; without
     /// it an open word has no preedit style of its own.
     display_atom: Option<u32>,
+    /// The popup that lists the candidates next to the caret.
+    candidates: candidates::SuggestionWindow,
 }
 
 impl State {
@@ -183,6 +190,7 @@ impl State {
         if let Some(mut context) = self.contexts.remove(&id) {
             context.session.reset();
         }
+        self.candidates.hide();
     }
 
     fn reset_typing(&mut self) {
@@ -191,7 +199,9 @@ impl State {
             context.composition = None;
             context.composition_units = 0;
             context.pending_punctuation = None;
+            context.suggestion = None;
         }
+        self.candidates.hide();
     }
 }
 
@@ -283,6 +293,7 @@ impl TextService {
                 profile_manager: None,
                 replay: None,
                 display_atom: None,
+                candidates: candidates::SuggestionWindow::new(),
             })),
             lifecycle: Mutex::new(Lifecycle::default()),
         }
@@ -430,7 +441,10 @@ impl TextService {
         // finish rather than leaving a range that no service owns. The state
         // lock must be released before a synchronous edit session asks for it.
         let (stale, tid) = {
-            let state = lock(&self.state);
+            let mut state = lock(&self.state);
+            // The popup belongs to this activation: the window is destroyed on
+            // the thread that made it while that thread still owns the state.
+            state.candidates.destroy();
             let stale = state
                 .contexts
                 .values()
@@ -594,6 +608,171 @@ impl EventSink {
     }
 }
 
+impl EventSink {
+    /// Whether the popup is listing candidates for this context.
+    fn list_shown(&self, id: usize) -> bool {
+        let state = lock(&self.state);
+        state
+            .contexts
+            .get(&id)
+            .is_some_and(|context| context.suggestion.is_some())
+    }
+
+    /// Moves the highlight inside the list and repaints the popup.
+    fn move_in_list(&self, id: usize, delta: isize) -> bool {
+        let mut state = lock(&self.state);
+        let Some(context) = state.contexts.get_mut(&id) else {
+            return false;
+        };
+        let Some(suggestion) = context.suggestion.as_mut() else {
+            return false;
+        };
+        let len = suggestion.candidates().len();
+        if len < 2 {
+            return false;
+        }
+        let next = candidates::stepped(suggestion.selected(), delta, len);
+        suggestion.select(next);
+        state.candidates.set_selected(next);
+        true
+    }
+
+    /// Replaces the word in progress with the highlighted candidate.
+    fn commit_candidate(&self, context: &ITfContext, id: usize, tid: u32) -> bool {
+        let selected = {
+            let state = lock(&self.state);
+            state
+                .contexts
+                .get(&id)
+                .and_then(|context| context.suggestion.as_ref())
+                .and_then(|suggestion| suggestion.selected_text().map(str::to_owned))
+        };
+        let Some(text) = selected else {
+            return false;
+        };
+        commit_candidate_text(&self.state, id, text, tid, context)
+    }
+
+    /// Drops every list without touching the composition.
+    fn clear_candidates(&self) {
+        clear_candidates(&self.state);
+    }
+
+    /// Cancels an open composition when Escape arrives.
+    ///
+    /// Escape is not one of the keys the key sink claims in the test phase, so
+    /// this only runs once the host has already decided to keep the key for
+    /// itself. A cancelled composition is still the right answer for it,
+    /// because the word is not committed until a boundary key arrives.
+    fn escape_answer(
+        &self,
+        context: &ITfContext,
+        vk: u32,
+        keyboard: &crate::key::KeyboardState,
+    ) -> Option<BOOL> {
+        if vk != VK_ESCAPE.0 as u32 || keyboard.ctrl || keyboard.alt || keyboard.win {
+            return None;
+        }
+        let (id, tid, candidate, composition) = {
+            let mut state = lock(&self.state);
+            if !state.active || !avro_profile_is_active(&state) {
+                return None;
+            }
+            let id = context_id(context);
+            let tid = state.tid;
+            let context_state = state.contexts.get_mut(&id)?;
+            (
+                id,
+                tid,
+                context_state.session.clone(),
+                context_state.composition_units,
+            )
+        };
+        if composition == 0 {
+            return None;
+        }
+        let mut candidate = candidate;
+        candidate.reset();
+        let session: ITfEditSession = EditSession {
+            state: self.state.clone(),
+            context: Apartment(context.clone()),
+            plan: end_plan(),
+        }
+        .into();
+        if request_edit(context, tid, &session).is_err() {
+            return Some(FALSE);
+        }
+        let mut state = lock(&self.state);
+        if let Some(context_state) = state.contexts.get_mut(&id) {
+            context_state.session = candidate;
+            context_state.suggestion = None;
+        }
+        state.candidates.hide();
+        Some(TRUE)
+    }
+
+    /// Rebuilds the list after an edit and keeps the popup under the caret.
+    ///
+    /// The anchor is probed before the state lock is taken: the probe is an
+    /// edit session and the host may hand control back to this thread.
+    fn refresh_candidates(&self, context: &ITfContext, id: usize, tid: u32) {
+        let (suggestion, previous) = {
+            let state = lock(&self.state);
+            let context = state.contexts.get(&id);
+            let suggestion = context.and_then(|context| {
+                if context.composition_units == 0 {
+                    return None;
+                }
+                context.session.suggestion(&SuggestionOptions {
+                    limit: 9,
+                    include_emoji: true,
+                    ..SuggestionOptions::default()
+                })
+            });
+            let previous = context.and_then(|context| context.suggestion.clone());
+            (suggestion, previous)
+        };
+        let Some(mut suggestion) =
+            suggestion.filter(|suggestion| suggestion.candidates().len() > 1)
+        else {
+            self.clear_candidates();
+            return;
+        };
+        // The arrow keys moved inside the list the user is looking at. A refresh
+        // that rebuilt the same list keeps that row; only a different list, which
+        // means the typed word changed, starts again from the first candidate.
+        if let Some(previous) = previous {
+            let same = previous.candidates().len() == suggestion.candidates().len()
+                && previous
+                    .candidates()
+                    .iter()
+                    .zip(suggestion.candidates())
+                    .all(|(old, new)| old.text() == new.text());
+            if same {
+                suggestion.select(previous.selected());
+            }
+        }
+        // The anchor is probed before the state lock: the probe is an edit
+        // session and the host may hand control back to this thread.
+        let Some(anchor) = candidates::probe_anchor(context, tid) else {
+            self.clear_candidates();
+            return;
+        };
+        let items: Vec<String> = suggestion
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.text().to_owned())
+            .collect();
+        let mut state = lock(&self.state);
+        if let Some(context) = state.contexts.get_mut(&id) {
+            context.suggestion = Some(suggestion);
+        }
+        state
+            .candidates
+            .show(&self.state, id, &items, anchor, context, tid);
+    }
+}
+
 impl ITfKeyEventSink_Impl for EventSink_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         if !foreground.as_bool() {
@@ -638,6 +817,14 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.composition_units,
             )
         };
+
+        if composition > 0
+            && self.list_shown(id)
+            && (vk == VK_UP.0 as u32 || vk == VK_DOWN.0 as u32 || vk == VK_RETURN.0 as u32)
+        {
+            // The list, not the host, owns these keys while it is open.
+            return Ok(TRUE);
+        }
 
         if composition > 0 {
             match key::composition_boundary(vk, keyboard) {
@@ -698,6 +885,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if keyboard.ctrl && keyboard.alt && vk == u32::from(b'B') {
             return Ok(FALSE);
         }
+        if let Some(answer) = self.escape_answer(&context, vk, &keyboard) {
+            return Ok(answer);
+        }
 
         let id = context_id(&context);
         let (mut candidate, mut composition, tid, pending_punctuation) = {
@@ -712,6 +902,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 composition: None,
                 composition_units: 0,
                 pending_punctuation: None,
+                suggestion: None,
             });
             context_state
                 .session
@@ -723,6 +914,21 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.pending_punctuation,
             )
         };
+        if self.list_shown(id) {
+            if vk == VK_UP.0 as u32 {
+                self.move_in_list(id, -1);
+                return Ok(TRUE);
+            }
+            if vk == VK_DOWN.0 as u32 {
+                self.move_in_list(id, 1);
+                return Ok(TRUE);
+            }
+            if vk == VK_RETURN.0 as u32 {
+                self.commit_candidate(&context, id, tid);
+                return Ok(TRUE);
+            }
+        }
+
         if let Some(boundary) = key::composition_boundary(vk, keyboard) {
             if composition == 0 {
                 return Ok(FALSE);
@@ -760,25 +966,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         }
 
-        if modifiers & 0x0002 == 0 && vk == VK_ESCAPE.0 as u32 && composition > 0 {
-            candidate.reset();
-            let session: ITfEditSession = EditSession {
-                state: self.state.clone(),
-                context: Apartment(context.clone()),
-                plan: end_plan(),
-            }
-            .into();
-            let result = request_edit(&context, tid, &session);
-            if result.is_ok() {
-                let mut state = lock(&self.state);
-                if let Some(context_state) = state.contexts.get_mut(&id) {
-                    context_state.session = candidate;
-                }
-                return Ok(TRUE);
-            }
-            return Ok(FALSE);
-        }
-
         let character = produced(vk, scan, &bytes);
         if is_dead_key_position(vk, keyboard) && character.is_none() {
             // Nothing to compose: keep the accent dead. Letting the
@@ -810,6 +997,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                         return Ok(FALSE);
                     }
                     store_context_session(&self.state, id, candidate, Some(next));
+                    self.refresh_candidates(&context, id, tid);
                     return Ok(TRUE);
                 }
                 Some(key::PendingTransition::Complete(next)) => {
@@ -836,6 +1024,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                         candidate.finish_word();
                     }
                     store_context_session(&self.state, id, candidate, next);
+                    self.refresh_candidates(&context, id, tid);
                     return Ok(TRUE);
                 }
                 Some(key::PendingTransition::Continue) => {
@@ -854,6 +1043,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                         return Ok(FALSE);
                     }
                     store_context_session(&self.state, id, candidate, None);
+                    self.refresh_candidates(&context, id, tid);
                     return Ok(TRUE);
                 }
                 None => {}
@@ -882,6 +1072,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                     .as_deref()
                     .and_then(key::pending_from_keys);
                 store_context_session(&self.state, id, candidate, pending);
+                self.refresh_candidates(&context, id, tid);
                 return Ok(TRUE);
             }
 
@@ -911,6 +1102,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                     return Ok(FALSE);
                 }
                 store_context_session(&self.state, id, candidate, None);
+                self.clear_candidates();
                 return Ok(BOOL::from(!pass_to_host));
             }
 
@@ -930,6 +1122,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 }
                 candidate.finish_word();
                 store_context_session(&self.state, id, candidate.clone(), None);
+                self.clear_candidates();
                 composition = 0;
             }
         }
@@ -982,6 +1175,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             candidate.finish_word();
         }
         store_context_session(&self.state, id, candidate, starts_pending);
+        self.refresh_candidates(&context, id, tid);
         Ok(BOOL::from(!pass_to_host))
     }
 
@@ -1037,6 +1231,7 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
         if let Some(context) = context.as_ref() {
             state.contexts.remove(&context_id(context));
         }
+        state.candidates.hide();
         Ok(())
     }
 }
@@ -1083,8 +1278,10 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
             context.composition = None;
             context.composition_units = 0;
             context.pending_punctuation = None;
+            context.suggestion = None;
             context.session.reset();
         }
+        state.candidates.hide();
         Ok(())
     }
 }
@@ -1117,6 +1314,21 @@ fn request_edit(context: &ITfContext, tid: u32, session: &ITfEditSession) -> Res
     unsafe { context.RequestEditSession(tid, session, flags) }
 }
 
+/// Queues one edit session instead of waiting for it.
+///
+/// `TF_ES_ASYNCDONTCARE` lets the framework pick the next moment the host is
+/// ready for a write, which is the only moment some hosts accept one that
+/// comes from a window procedure rather than from a key callback.
+fn request_edit_queued(
+    context: &ITfContext,
+    tid: u32,
+    session: &ITfEditSession,
+) -> Result<HRESULT> {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_ASYNCDONTCARE.0 | TF_ES_READWRITE.0);
+    // SAFETY: the context and the edit session are both live for the call.
+    unsafe { context.RequestEditSession(tid, session, flags) }
+}
+
 /// Applies one range plan in a synchronous TSF edit session.
 fn request_plan(
     state: &Arc<Mutex<State>>,
@@ -1131,6 +1343,25 @@ fn request_plan(
     }
     .into();
     matches!(request_edit(context, tid, &session), Ok(hr) if hr.0 >= 0)
+}
+/// Applies one range plan in a queued TSF edit session.
+///
+/// The framework runs it at the host's next opportunity, which is the only
+/// way to edit a document while the host is handling a mouse message: Word
+/// answers a synchronous request from there with a failure.
+fn request_plan_queued(
+    state: &Arc<Mutex<State>>,
+    context: &ITfContext,
+    tid: u32,
+    plan: RangePlan,
+) -> bool {
+    let session: ITfEditSession = EditSession {
+        state: state.clone(),
+        context: Apartment(context.clone()),
+        plan,
+    }
+    .into();
+    matches!(request_edit_queued(context, tid, &session), Ok(hr) if hr.0 >= 0)
 }
 
 /// Stores the engine state for one context after a successful edit.
@@ -1234,6 +1465,7 @@ fn commit_composition(
         return false;
     }
     store_context_session(state, id, session, None);
+    clear_candidates(state);
     arm_replay(state, vk, keyboard);
     true
 }
@@ -1375,7 +1607,102 @@ fn cancel_composition(
         return false;
     }
     store_context_session(state, id, session, None);
+    clear_candidates(state);
     true
+}
+
+/// Drops every candidate list and hides the popup.
+fn clear_candidates(state: &Arc<Mutex<State>>) {
+    let mut state = lock(state);
+    for context in state.contexts.values_mut() {
+        context.suggestion = None;
+    }
+    state.candidates.hide();
+}
+
+/// Replaces the open composition with a chosen candidate and ends it.
+///
+/// The replacement runs as a normal update first, so the host sees one text
+/// edit inside the composition; ending it is the same second edit session the
+/// punctuation boundary already uses.
+fn commit_candidate_text(
+    state: &Arc<Mutex<State>>,
+    id: usize,
+    text: String,
+    tid: u32,
+    context: &ITfContext,
+) -> bool {
+    let units = {
+        let state = lock(state);
+        state
+            .contexts
+            .get(&id)
+            .map_or(0, |context| context.composition_units)
+    };
+    if units == 0 {
+        return false;
+    }
+    let update = RangePlan {
+        erase: units,
+        insert: text,
+        composition: CompositionAction::Update,
+        pass_to_host: false,
+    };
+    let queued = if request_plan(state, context, tid, update.clone()) {
+        false
+    } else if request_plan_queued(state, context, tid, update) {
+        true
+    } else {
+        let mut state = lock(state);
+        state.reset_context(id);
+        return false;
+    };
+    let end: ITfEditSession = EditSession {
+        state: state.clone(),
+        context: Apartment(context.clone()),
+        plan: end_plan(),
+    }
+    .into();
+    if queued {
+        let _ = request_edit_queued(context, tid, &end);
+    } else {
+        let _ = request_edit(context, tid, &end);
+    }
+    let mut state = lock(state);
+    if let Some(context) = state.contexts.get_mut(&id) {
+        context.session.reset();
+        context.suggestion = None;
+    }
+    state.candidates.hide();
+    true
+}
+
+/// Commits the row the user clicked in the popup.
+///
+/// The click is handled on the popup's thread, which is the apartment thread,
+/// but inside a window procedure rather than a key callback; the commit tries
+/// the synchronous session first and queues it when the host refuses (R-D35).
+pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: usize) {
+    let Some(state) = service.upgrade() else {
+        return;
+    };
+    let (text, tid, context) = {
+        let mut guard = lock(&state);
+        let tid = guard.tid;
+        let Some(context_state) = guard.contexts.get_mut(&id) else {
+            return;
+        };
+        let Some(suggestion) = context_state.suggestion.as_mut() else {
+            return;
+        };
+        if index >= suggestion.candidates().len() {
+            return;
+        }
+        suggestion.select(index);
+        let text = suggestion.candidates()[index].text().to_owned();
+        (text, tid, context_state.context.0.clone())
+    };
+    let _ = commit_candidate_text(&state, id, text, tid, &context);
 }
 
 /// The UTF-16 buffer used for an empty range replacement.

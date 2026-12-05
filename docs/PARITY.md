@@ -294,9 +294,12 @@ Deviations worth naming while the oracle has no phonetic mode:
   but it is not the Pascal's: it ranks `upodesh`'s words by distance from the
   transliteration, adds `emojicon`'s emoji for the keys and those words,
   attaches `riti`'s endings to a base word, and offers the autocorrect and
-  English entries the shell hands it. The preview
-  window, the picks it shows and the file it writes stay the shell's;
-  `keys()` and `preview()` are what such a window reads.
+  English entries the shell hands it. The preview window, the picks it shows and
+  the file it writes stay the shell's; `keys()` and `preview()` are what such a
+  window reads. The TSF shell draws one (R-D35) from `Session::suggestion`, but
+  it passes no autocorrect table and writes no picks file yet, so a word the
+  user picks is not remembered and Space keeps committing the plain
+  transliteration.
 - `ProcessEnter` commits like a space, but the Pascal trims `CommittedBanglaT`
   to 500 characters only in `ProcessSpace`; this engine trims on both. Nothing
   past 500 characters is ever read back, so the difference is bounded memory,

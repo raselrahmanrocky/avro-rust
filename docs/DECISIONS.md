@@ -1,4 +1,184 @@
-d `TypingStyle` live in `avro-layout` and are re-exported by
+# Standing decisions — avro-rust
+
+What is decided, why, and what would change it. Entries marked **provisional**
+have not been answered by the maintainer yet; they are recorded so that a later
+session inherits a decision it can argue with instead of an assumption it
+cannot see.
+
+| # | Decision | Status |
+| --- | --- | --- |
+| R-D1 | A separate repository (`avro-rust`), MPL-2.0 | in force |
+| R-D2 | Windows TSF first; macOS and Linux after parity | provisional |
+| R-D3 | Unicode-first; ANSI/Bijoy in v1.1 | provisional |
+| R-D4 | Slint Top Bar, Tauri Settings/Converter — Phase 3 | provisional |
+| R-D5 | The Delphi oracle corpus is the parity gate, built by the maintainer | provisional (binding) |
+| R-D6 | `resolver = "2"` although edition 2024 defaults to resolver 3 | in force |
+| R-D7 | The engine's dependencies are declared before they are used | in force |
+| R-D8 | Deviations from the plan's literal signatures | in force |
+| R-D9 | WP 1.1 ports `BanglaChars` only; `uBufferTransform` is the DRM unit | in force |
+| R-D10 | The key-name port keeps the Delphi prefix quirk and the legacy names | in force |
+| R-D11 | `quick-xml` reads the `.avrolayout` files | in force |
+| R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
+| R-D13 | The modern engine ports the Unicode half first | superseded |
+| R-D14 | `DeadKey` is not ported into the modern engine | in force |
+| R-D15 | `Edit` says whether the key is consumed (`swallow`) | in force |
+| R-D16 | Modern and old style both stay first-class | in force |
+| R-D17 | OpenBangla's own Rust crates are the dependency, not a second port | in force |
+| R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
+| R-D19 | ANSI/Bijoy output is captured and now ported | in force |
+| R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
+| R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
+| R-D22 | CI runs the gate, and the corpus job is the parity gate | in force |
+| R-D23 | A shell holds a `Session`; the `Engine` trait stays a key interface | in force |
+| R-D24 | The C ABI carries text and values, never ownership | in force |
+| R-D25 | The phonetic engine is a grammar over the typed keys, and its corpus is not parity evidence | in force |
+| R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
+| R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
+| R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
+| R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
+| R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
+
+---
+
+## R-D1: A separate repository, MPL-2.0
+
+**Decision.** The rewrite lives in its own repository, `avro-rust`, licensed
+MPL-2.0. The Delphi project and its private `Avro-Dev` repository are not
+modified, not read for code, and not published from here.
+
+**Why.** The rewrite replaces the codebase rather than living beside it in the
+same tree, and two independent release flows in one repository would make the
+existing publish gates (which assert over the whole tree) ambiguous. MPL-2.0
+matches Avro and `riti`, and keeps file-level copyleft rather than the
+project-wide copyleft a GPL dependency would impose.
+
+**What it binds.** No file of this repository may be added to the Delphi tree
+without a decision here. `keys/`, `Secrets/`, `AvroEncoEngine/` and the
+maintainer tooling never appear in this repository.
+
+**What would change it.** A decision to fold the engine back into `Avro-Dev`
+(for example to share the dictionary assets directly).
+
+**Evidence.** Plan §2.1; the maintainer's answer of 2026-11-29.
+
+---
+
+## R-D2: Windows TSF first (provisional)
+
+**Decision.** The first shell is a TSF text service; the macOS IMK bundle and
+the Linux IBus/Fcitx5 engines follow once the corpus shows parity.
+
+**Why.** TSF removes the class of bug that started the rewrite — the edit is a
+range replacement inside an edit session, so a host application never sees a
+backspace (plan §0, §6.7). Windows is also where the current user base is.
+
+**What it binds.** No macOS/Linux shell work before Phase 4. The `avro-tsf`
+crate stays a stub until Phase 2.
+
+**What would change it.** A maintainer decision to prioritise macOS, which
+would also move the signing/notarisation prerequisite earlier.
+
+---
+
+## R-D3: Unicode-first, ANSI in v1.1 (provisional)
+
+**Decision.** v1 ships Unicode output only. The ANSI/Bijoy path (mapping plus
+stateful reorder and `EraseCount`) ships in v1.1.
+
+**Why.** ANSI is only meaningful with a legacy font and cannot be previewed
+while composing; shipping it half-tested would put the visual-order engine in
+the critical path of a first release. The corpus needs ANSI cases eventually
+(Appendix C), so the crates exist from Phase 0.
+
+**What it binds.** `OutputMode::Ansi` is not reachable from a shell in v1. The
+engine half landed ahead of v1.1 as R-D19, and `tests/corpus` now carries the
+block-11 ANSI cases: the schedule above is about exposing it in a shell, not
+about whether the engine can produce it.
+
+**What would change it.** User demand for Bijoy output at v1, or a maintainer
+decision to match the Delphi feature set exactly at first release.
+
+---
+
+## R-D4: Slint Top Bar, Tauri Settings (provisional)
+
+**Decision.** Slint for the always-on-top Top Bar; Tauri v2 for Settings and
+the Converter.
+
+**Why.** The Top Bar is small, always resident and must not drag a webview into
+a host-adjacent surface; the settings trees are form-heavy and benefit from a
+web UI. Both are revisitable because Phase 3 owns them.
+
+**What it binds.** Nothing yet — `avro-ui` is a stub. Deciding this before
+Phase 3 would freeze a choice with no code behind it.
+
+---
+
+## R-D5: The Delphi oracle corpus is the parity gate (binding)
+
+**Decision.** A behaviour counts as ported only when the Rust engine matches
+the Delphi engine's edit stream on a corpus the Delphi harness produced
+(`"source": "delphi"`). Hand-written expectations are scaffolding, not parity.
+
+**Why.** The plan's §5.5 rule: any mismatch is a Rust bug until proven
+otherwise. Hand-written cases encode what we *believe* the Delphi engine does,
+which is exactly the assumption a rewrite must not be graded against.
+
+**What it binds.** `corpus run` exits non-zero while any case mismatches. The
+hand scaffolding now runs through the real fixed-layout engines and can be
+gated without `--report-only`, but that is still not parity: Phase 1 cannot be
+declared done without the oracle, and `--compare delphi` refuses to run until a
+`"source": "delphi"` case exists.
+
+**What would change it.** Nothing — this is the mechanism that makes the port
+safe. Only the harness itself can change.
+
+**Blocker.** The Delphi harness needs a Delphi build on Windows
+(`HANDOFF_FOR_AI.md` §6); the maintainer owns it.
+
+---
+
+## R-D6: `resolver = "2"` although edition 2024 defaults to resolver 3
+
+**Decision.** The workspace keeps `resolver = "2"` as plan §3.1 specifies,
+rather than the resolver 3 that edition 2024 crates default to.
+
+**Why.** The plan is the contract here, and resolver 3's practical difference
+is MSRV-aware version selection — which matters once there is a dependency
+graph to select versions in. Pinning it now would decide a policy (what MSRV we
+honour) that nobody has stated.
+
+**What it binds.** Nothing until dependencies land. Revisit at the first
+non-path dependency, together with an MSRV statement.
+
+**What would change it.** A stated MSRV policy for the project.
+
+---
+
+## R-D7: The engine's dependencies are declared before they are used
+
+**Decision.** `avro-core` declares `avro-layout`, `avro-ansi`,
+`avro-phonetic` and `avro-dict` in Phase 0 even though most of them are stubs.
+
+**Why.** The dependency rules of plan §3.2 are a property of the graph, not of
+the current code. Hiding a planned edge until it is used makes a forbidden edge
+(layout depending on the OS, core depending on async) easy to introduce by
+accident and hard to review.
+
+**What it binds.** `cargo deny` reviews the graph, not the call sites.
+`avro-core` must never gain `windows`, `objc2`, `glib`, `tokio` or an I/O crate.
+
+**What would change it.** Nothing.
+
+---
+
+## R-D8: Deviations from the plan's literal signatures
+
+**Decision.** Two small deviations, both recorded here rather than silently:
+
+1. `State::last_char` is `Option<char>` rather than the plan's `char`, so
+   "no character yet" is explicit instead of a `'\0'` sentinel.
+2. `LayoutId` and `TypingStyle` live in `avro-layout` and are re-exported by
    `avro-core`, because §3.2 makes `avro-core` depend on `avro-layout` and the
    reverse edge would be a cycle.
 
@@ -1399,4 +1579,69 @@ implementation), the provider and category code in
 `crates/avro-tsf/src/windows/registration.rs`, the platform tests in
 `crates/avro-tsf/src/windows/tests.rs`, and the manual checklist in
 `crates/avro-tsf/README.md` for the live hosts.
+
+---
+
+## R-D35: The candidate window is a non-activating popup under the caret
+
+**Decision.** While a composition is open and `Session::suggestion` returns more
+than one candidate, the service shows that list in a popup window of its own
+class (`crates/avro-tsf/src/windows/candidates.rs`). Up and Down move the
+highlight and wrap at both ends, Enter commits the highlighted word, a click on
+a row commits that row, and Escape cancels the composition without committing.
+Space keeps committing the plain transliteration, because the shell passes no
+autocorrect table and writes no picks file: the engine's `Origin::AutoCorrect`
+and `picks` inputs stay unused until a shell supplies them. The list hides on
+every commit, on Escape, on focus loss and in `OnCompositionTerminated`, which
+is what a host that ends the composition itself (a click into another
+paragraph) needs.
+
+**Why.** The reference text service shows the words the dictionary has for the
+typed keys under the composition, and the user asked for that behaviour in
+every application, not only in a window this shell draws. The list is the
+engine's answer, ranked by distance from the transliteration over `upodesh`'s
+words, so the ranking stays testable in `avro-core` and the window only draws
+it.
+
+**Where the caret comes from.** `ITfContextView::GetTextExt` inside a
+`TF_ES_READ | TF_ES_SYNC` edit session is the contract and stays the fallback.
+A synchronous edit session costs a host like Word tens of milliseconds, which
+is too much on every key, so the window manager's caret (`GetGUIThreadInfo` +
+`MapWindowPoints`) is asked first; a WPF text box draws no caret window and
+takes the session path. The anchor is re-probed on every keystroke and by a
+200 ms `WM_TIMER`, so the list follows the caret while the word grows and stays
+under it when the document scrolls.
+
+**What it binds.** The popup is `WS_POPUP` with `WS_EX_TOOLWINDOW |
+WS_EX_NOACTIVATE | WS_EX_TOPMOST` and answers `WM_MOUSEACTIVATE` with
+`MA_NOACTIVATE`, so it never takes focus: keys keep reaching the host through
+the key sink, and the click that picks a row is read from the popup's own
+window procedure. The window owns no COM pointer of its own; the service keeps
+the context handle, and the candidate list is copied out of the session before
+the window is asked to draw. `Escape` is claimed in `OnKeyDown` only: it is not
+in `key::composition_boundary`, because a host may keep the key for itself, and
+a WPF text box does exactly that, which is why there the list waits for a
+boundary key (the README checklist records the host difference).
+
+**How a commit started from the popup reaches the document.** A click arrives
+in the popup's window procedure, and Word refuses a synchronous
+`RequestEditSession` from there; the queued path
+(`TF_ES_ASYNCDONTCARE | TF_ES_READWRITE`, which answers `TF_S_ASYNC`) is the
+one that commits. The service tries the synchronous session first and falls
+back to the queued one, so Notepad and a WinForms box keep the shorter path. The
+list itself is rebuilt from the session on every key and the chosen row is kept
+when the rebuilt list holds the same words, so a refresh cannot move the
+highlight back to the first row while the user is choosing another one.
+
+**Measured in the host.** Word (64-bit), the Windows 11 Notepad, a WPF text box
+in a 64-bit and in a 32-bit PowerShell host, and a WinForms text box all show
+the list directly under the caret; Up/Down wrap, Enter and a click commit the
+highlighted word (a click in Word commits through the queued session), Escape in
+Notepad and Word drops the word, and the popup never takes the focus. Typing 27 keys in Word costs the same with the list as
+without it, which is why the caret probe had to avoid the synchronous session.
+
+**Evidence.** `crates/avro-tsf/src/windows/candidates.rs`, the candidate
+helpers in `crates/avro-tsf/src/windows/service.rs`, the platform tests for
+`stepped` and `place` in `crates/avro-tsf/src/windows/tests.rs`, and the manual
+checklist in `crates/avro-tsf/README.md`.
 

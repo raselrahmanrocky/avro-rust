@@ -18,6 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use windows::core::Interface;
 
+use super::candidates;
 use super::display;
 use super::service::{
     TextService, empty_replacement_buffer, is_dead_key_position, modifier_bits, shortcut_allowed,
@@ -25,6 +26,43 @@ use super::service::{
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
+
+#[test]
+fn the_candidate_highlight_wraps_at_both_ends() {
+    assert_eq!(candidates::stepped(0, -1, 3), 2);
+    assert_eq!(candidates::stepped(2, 1, 3), 0);
+    assert_eq!(candidates::stepped(1, 1, 3), 2);
+    assert_eq!(candidates::stepped(0, 1, 0), 0);
+}
+
+#[test]
+fn the_popup_stays_inside_the_work_area() {
+    let work = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 1024,
+    };
+    let caret = windows::Win32::Foundation::RECT {
+        left: 1200,
+        top: 500,
+        right: 1210,
+        bottom: 520,
+    };
+    let (x, y) = candidates::place(&caret, (200, 120), &work);
+    assert_eq!(x, 1280 - 200);
+    assert_eq!(y, 524);
+
+    // No room below the caret: the list sits above the line instead.
+    let low = windows::Win32::Foundation::RECT {
+        left: 100,
+        top: 950,
+        right: 110,
+        bottom: 990,
+    };
+    let (_, y) = candidates::place(&low, (200, 120), &work);
+    assert_eq!(y, 950 - 120 - 4);
+}
 
 #[test]
 fn the_class_factory_hands_out_the_class_as_itself() {
