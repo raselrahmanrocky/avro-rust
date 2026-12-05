@@ -202,6 +202,20 @@ impl Session {
         }
     }
 
+    /// The text the engine would put on screen for the word in progress.
+    ///
+    /// The open composition ends with this text: earlier words can share the
+    /// same composition, so a replacement has to erase exactly these units
+    /// rather than the whole composition. Only the phonetic engine renders a
+    /// word ahead of the keys; a fixed layout types straight from its table.
+    #[must_use]
+    pub fn preview(&self) -> Option<String> {
+        match &self.engine {
+            ActiveEngine::Phonetic(engine) => Some(engine.preview()),
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+        }
+    }
+
     /// The candidate list for the word being typed.
     ///
     /// Only the phonetic engine has one: a fixed layout types what its layout

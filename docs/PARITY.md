@@ -296,10 +296,11 @@ Deviations worth naming while the oracle has no phonetic mode:
   attaches `riti`'s endings to a base word, and offers the autocorrect and
   English entries the shell hands it. The preview window, the picks it shows and
   the file it writes stay the shell's; `keys()` and `preview()` are what such a
-  window reads. The TSF shell draws one (R-D35) from `Session::suggestion`, but
-  it passes no autocorrect table and writes no picks file yet, so a word the
-  user picks is not remembered and Space keeps committing the plain
-  transliteration.
+  window reads. The TSF shell draws one (R-D35) from `Session::suggestion` and
+  feeds it the two tables R-D26 left to the shell: `%APPDATA%\Avro\autocorrect.json`
+  is read at activation and `picks.json` is written when a row is committed
+  (R-D36). The tables are the shell's files, not a Pascal ledger: no corpus case
+  reads them, because the engine already ranks their entries in `avro-core`.
 - `ProcessEnter` commits like a space, but the Pascal trims `CommittedBanglaT`
   to 500 characters only in `ProcessSpace`; this engine trims on both. Nothing
   past 500 characters is ever read back, so the difference is bounded memory,

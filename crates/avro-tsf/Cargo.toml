@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 avro-core.workspace = true
 avro-ffi.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

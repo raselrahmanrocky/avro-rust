@@ -12,6 +12,7 @@
 
 pub mod key;
 pub mod plan;
+pub mod store;
 
 #[cfg(windows)]
 mod windows;

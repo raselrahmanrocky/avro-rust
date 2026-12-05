@@ -1589,9 +1589,10 @@ than one candidate, the service shows that list in a popup window of its own
 class (`crates/avro-tsf/src/windows/candidates.rs`). Up and Down move the
 highlight and wrap at both ends, Enter commits the highlighted word, a click on
 a row commits that row, and Escape cancels the composition without committing.
-Space keeps committing the plain transliteration, because the shell passes no
-autocorrect table and writes no picks file: the engine's `Origin::AutoCorrect`
-and `picks` inputs stay unused until a shell supplies them. The list hides on
+Space commits the plain transliteration, because this record left the shell
+without an autocorrect table and without a picks file: the engine's
+`Origin::AutoCorrect` and `picks` inputs stayed unused until R-D36 supplied
+both. The list hides on
 every commit, on Escape, on focus loss and in `OnCompositionTerminated`, which
 is what a host that ends the composition itself (a click into another
 paragraph) needs.
@@ -1644,4 +1645,60 @@ without it, which is why the caret probe had to avoid the synchronous session.
 helpers in `crates/avro-tsf/src/windows/service.rs`, the platform tests for
 `stepped` and `place` in `crates/avro-tsf/src/windows/tests.rs`, and the manual
 checklist in `crates/avro-tsf/README.md`.
+
+---
+
+## R-D36: The shell keeps the autocorrect table and the words the user picked
+
+**Decision.** The service owns the two key-to-word tables the engine consumes
+(`crates/avro-tsf/src/store.rs`). `%APPDATA%\Avro\autocorrect.json` is the user's
+own table and is only read; `%APPDATA%\Avro\picks.json` is read at activation
+and written when the user commits a candidate row. Both are JSON objects of
+ASCII keys to Bengali words. `Store::word_for` answers the autocorrect entry
+first and the last pick second, so a table entry always wins and a pick brings
+the row the user chose back as the highlighted one. Space commits that word
+instead of the transliteration, through the same update-then-end pair a
+candidate commit uses; Enter through the key sink does the same, and `Tab` and
+the navigation keys keep the transliteration.
+
+**Why.** R-D26 left the tables with the shell and R-D35 shipped the candidate
+window without them, so a pick was forgotten and no entry could replace the
+plain word on Space. The Pascal Avro keeps its data in the same folder
+(`%APPDATA%\Avro`), so an existing `autocorrect.json` is read as it is and the
+user does not write the table twice.
+
+**Why files and not a registry key.** The Pascal build stores them as files in
+the profile, any editor can change an autocorrect table, and the format is the
+JSON object the engine already reads as `BTreeMap<String, String>`. A missing
+folder, a missing file and a file of the wrong shape each read as an empty
+table: the tables can never stop the user from typing.
+
+**What it binds.** The tables are read once per activation and never on the
+typing path, where a keystroke only takes a read lock over memory. A pick is
+written with the state lock released (`Arc<Store>` owns its own `RwLock`), and
+only when the word differs from what the tables already give for those keys, so
+choosing the same word twice writes nothing and an autocorrect entry is never
+copied into the picks file. The write goes to `picks.json.tmp` and is renamed
+over the target, so a crash cannot leave half a table behind. Both files are per
+user and never machine-wide: `%APPDATA%` is the roaming profile the Pascal build
+reads too.
+
+**Why only Space and Enter.** They are the keys that finish a word. `Tab` and
+the navigation keys end the composition without a word boundary in the engine,
+and the punctuation boundary keeps its own text, so both keep the
+transliteration rather than a table entry.
+
+**Measured in the host.** In a WinForms text box (64-bit and through the 32-bit
+host), Word and the Windows 11 Notepad: `bhalo` with the entry `{"bhalo":
+"ভালো"}` commits `ভালো` where the transliteration is `ভাল`; `amar` with
+`{"amar": "অ্যাম্বার"}` in the picks file commits `অ্যাম্বার` on Space, starts
+with that row highlighted, and Enter commits the same word; Down moves the
+highlight to `আমার` and Enter rewrites the pick to it; a word with no entry
+keeps its transliteration.
+
+**Evidence.** `crates/avro-tsf/src/store.rs` and its tests,
+`crates/avro-tsf/src/windows/service.rs` (`table_word`, `table_word_units`,
+the pick after a candidate commit and the two-step commit in `OnKeyDown`),
+`Session::preview` in `crates/avro-core/src/session.rs`, and the manual checklist
+in `crates/avro-tsf/README.md`.
 

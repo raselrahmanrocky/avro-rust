@@ -40,6 +40,7 @@ use super::registration::category_manager;
 use super::{CLSID, PROFILE};
 use crate::key::{self, KeyboardState};
 use crate::plan::{self, CompositionAction, RangePlan};
+use crate::store;
 
 const PHONETIC_ID: &str = dispatch::PHONETIC_LAYOUT_ID;
 
@@ -183,6 +184,9 @@ pub(crate) struct State {
     display_atom: Option<u32>,
     /// The popup that lists the candidates next to the caret.
     candidates: candidates::SuggestionWindow,
+    /// The autocorrect entries and the words the user picked (R-D36). Shared
+    /// with the commit paths so a pick is written without this lock.
+    store: Arc<store::Store>,
 }
 
 impl State {
@@ -294,6 +298,7 @@ impl TextService {
                 replay: None,
                 display_atom: None,
                 candidates: candidates::SuggestionWindow::new(),
+                store: Arc::new(store::Store::default()),
             })),
             lifecycle: Mutex::new(Lifecycle::default()),
         }
@@ -358,6 +363,9 @@ impl TextService {
             state.tid = tid;
             state.thread_mgr = Some(Apartment(thread_mgr.clone()));
             state.profile_manager = Some(Apartment(profile_manager));
+            // The user's tables are read once per activation, so a file edited
+            // while the service sat idle is honoured on the next one.
+            state.store.reload(store::default_dir());
             // The host reads this atom from GUID_PROP_ATTRIBUTE and asks the
             // display attribute manager for the style it names. The atom is
             // only valid in this process, which is the host's own: a TSF text
@@ -639,18 +647,28 @@ impl EventSink {
 
     /// Replaces the word in progress with the highlighted candidate.
     fn commit_candidate(&self, context: &ITfContext, id: usize, tid: u32) -> bool {
-        let selected = {
+        let (selected, keys) = {
             let state = lock(&self.state);
-            state
-                .contexts
-                .get(&id)
+            let context_state = state.contexts.get(&id);
+            let selected = context_state
                 .and_then(|context| context.suggestion.as_ref())
-                .and_then(|suggestion| suggestion.selected_text().map(str::to_owned))
+                .and_then(|suggestion| suggestion.selected_text().map(str::to_owned));
+            let keys = context_state.and_then(|context| context.session.keys().map(str::to_owned));
+            (selected, keys)
         };
         let Some(text) = selected else {
             return false;
         };
-        commit_candidate_text(&self.state, id, text, tid, context)
+        let committed = commit_candidate_text(&self.state, id, text.clone(), tid, context);
+        if committed {
+            if let Some(keys) = keys {
+                // The row the user chose is what these keys mean from now on
+                // (R-D36); the write happens after the state lock is released.
+                let store = lock(&self.state).store.clone();
+                store.record_pick(&keys, &text);
+            }
+        }
+        committed
     }
 
     /// Drops every list without touching the composition.
@@ -719,6 +737,7 @@ impl EventSink {
         let (suggestion, previous) = {
             let state = lock(&self.state);
             let context = state.contexts.get(&id);
+            let tables = state.store.tables();
             let suggestion = context.and_then(|context| {
                 if context.composition_units == 0 {
                     return None;
@@ -726,6 +745,8 @@ impl EventSink {
                 context.session.suggestion(&SuggestionOptions {
                     limit: 9,
                     include_emoji: true,
+                    autocorrect: Some(tables.autocorrect()),
+                    picks: Some(tables.picks()),
                     ..SuggestionOptions::default()
                 })
             });
@@ -1079,7 +1100,8 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             if vk == VK_SPACE.0 as u32 || vk == VK_RETURN.0 as u32 {
                 // The engine commits the word including the pending
                 // punctuation and forgets the word. Space is inserted by the
-                // shell below; Enter continues to the host.
+                // shell below; Enter continues to the host. The keys here are
+                // a punctuation sequence, so no table entry applies.
                 let mut edit = candidate.key(event);
                 edit.commit = true;
                 edit.composing = false;
@@ -1127,6 +1149,18 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             }
         }
 
+        // Space and Enter finish the word, so the tables decide its text
+        // (R-D36). Both are read before the engine clears the word: the keys
+        // name the entry and the preview says how many units of the
+        // composition the word occupies.
+        let (chosen, word_units) = if vk == VK_SPACE.0 as u32 || vk == VK_RETURN.0 as u32 {
+            (
+                table_word(&self.state, &candidate),
+                table_word_units(&candidate),
+            )
+        } else {
+            (None, 0)
+        };
         let mut edit = candidate.key(event);
         let starts_pending = key::starts_pending_punctuation(vk, character, keyboard);
         if key::is_punctuation(vk) && starts_pending.is_none() {
@@ -1148,6 +1182,40 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(FALSE);
             }
         };
+        if let Some(word) = chosen {
+            // An ending plan only appends after the composition, so the word
+            // from the tables is swapped in first as an update, exactly like a
+            // candidate choice (R-D36). Only the word's own units go, because
+            // the composition can still hold the words typed before it.
+            if word_units > 0 && word_units <= composition {
+                let update = RangePlan {
+                    erase: word_units,
+                    insert: word,
+                    composition: CompositionAction::Update,
+                    pass_to_host: false,
+                };
+                let end = RangePlan {
+                    insert: if vk == VK_SPACE.0 as u32 {
+                        " ".to_owned()
+                    } else {
+                        String::new()
+                    },
+                    pass_to_host: vk != VK_SPACE.0 as u32,
+                    ..end_plan()
+                };
+                let pass_to_host = end.pass_to_host;
+                if !request_plan(&self.state, &context, tid, update)
+                    || !request_plan(&self.state, &context, tid, end)
+                {
+                    let mut state = lock(&self.state);
+                    state.reset_context(id);
+                    return Ok(FALSE);
+                }
+                store_context_session(&self.state, id, candidate, starts_pending);
+                self.refresh_candidates(&context, id, tid);
+                return Ok(BOOL::from(!pass_to_host));
+            }
+        }
         if vk == VK_SPACE.0 as u32 {
             // Some TSF hosts do not synthesize the space after the key sink
             // returns FALSE. Insert it in the same edit range and consume the
@@ -1456,6 +1524,40 @@ fn commit_composition(
     vk: u32,
     keyboard: KeyboardState,
 ) -> bool {
+    if vk == VK_RETURN.0 as u32 {
+        // Enter finishes a word like Space does, so the tables decide its
+        // text (R-D36). The plan erases the word itself rather than the whole
+        // composition, which can still hold the words typed before it.
+        if let Some(word) = table_word(state, &session) {
+            let total = {
+                let state = lock(state);
+                state
+                    .contexts
+                    .get(&id)
+                    .map_or(0, |context| context.composition_units)
+            };
+            let units = table_word_units(&session);
+            if units > 0 && units <= total {
+                let update = RangePlan {
+                    erase: units,
+                    insert: word,
+                    composition: CompositionAction::Update,
+                    pass_to_host: false,
+                };
+                if request_plan(state, context, tid, update)
+                    && request_plan(state, context, tid, end_plan())
+                {
+                    let mut session = session;
+                    let event = key::event(vk, None, keyboard, Phase::Down);
+                    let _ = session.key(event);
+                    store_context_session(state, id, session, None);
+                    clear_candidates(state);
+                    arm_replay(state, vk, keyboard);
+                    return true;
+                }
+            }
+        }
+    }
     let mut session = session;
     let event = key::event(vk, None, keyboard, Phase::Down);
     let _ = session.key(event);
@@ -1611,6 +1713,25 @@ fn cancel_composition(
     true
 }
 
+/// The word the shell's tables give for the keys typed so far.
+///
+/// The autocorrect table wins over a pick (R-D36). The store is cloned out of
+/// the state before it is asked, so the lookup never writes a file under the
+/// state lock.
+fn table_word(state: &Arc<Mutex<State>>, candidate: &Session) -> Option<String> {
+    let keys = candidate.keys().map(str::to_owned)?;
+    let store = lock(state).store.clone();
+    store.word_for(&keys)
+}
+
+/// The UTF-16 units the word in progress occupies at the end of the
+/// composition, or `0` when the engine renders no preview.
+fn table_word_units(candidate: &Session) -> u32 {
+    candidate.preview().map_or(0, |text| {
+        u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+    })
+}
+
 /// Drops every candidate list and hides the popup.
 fn clear_candidates(state: &Arc<Mutex<State>>) {
     let mut state = lock(state);
@@ -1686,7 +1807,7 @@ pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: us
     let Some(state) = service.upgrade() else {
         return;
     };
-    let (text, tid, context) = {
+    let (text, keys, tid, context) = {
         let mut guard = lock(&state);
         let tid = guard.tid;
         let Some(context_state) = guard.contexts.get_mut(&id) else {
@@ -1700,9 +1821,15 @@ pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: us
         }
         suggestion.select(index);
         let text = suggestion.candidates()[index].text().to_owned();
-        (text, tid, context_state.context.0.clone())
+        let keys = context_state.session.keys().map(str::to_owned);
+        (text, keys, tid, context_state.context.0.clone())
     };
-    let _ = commit_candidate_text(&state, id, text, tid, &context);
+    if commit_candidate_text(&state, id, text.clone(), tid, &context) {
+        if let Some(keys) = keys {
+            let store = lock(&state).store.clone();
+            store.record_pick(&keys, &text);
+        }
+    }
 }
 
 /// The UTF-16 buffer used for an empty range replacement.

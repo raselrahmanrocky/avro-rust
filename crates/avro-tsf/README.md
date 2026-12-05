@@ -89,6 +89,25 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   Bengali is active leaves the accent pending for the next key instead of
   swallowing it.
 
+## The word tables
+
+Two JSON objects in `%APPDATA%\Avro` map ASCII keys to a Bengali word:
+
+```json
+{"bhalo": "ভালো", "amar": "অ্যাম্বার"}
+```
+
+* `autocorrect.json` is the user's own table. The service only reads it, so an
+  entry replaces the plain transliteration on Space and Enter and heads the
+  candidate list.
+* `picks.json` is written when a candidate row is committed. The word the user
+  chose comes back as the highlighted row and is what Space and Enter commit.
+
+Both files are optional, a broken file reads as an empty table, and the folder
+is the one the Pascal Avro keeps its data in, so an existing
+`autocorrect.json` works as it is (R-D36). The tables are read when the
+profile is activated; a pick is written straight away.
+
 ## Manual checklist
 
 The workspace tests cover the planners and the platform helpers, not a live
@@ -137,12 +156,21 @@ browser:
 17. In the same list press Down twice: the highlight moves and wraps to the
     first row, and typing a letter that keeps the same words keeps the chosen
     row. Enter commits the highlighted word and closes the list; Space commits
-    the plain transliteration. Clicking a row commits that row and the document
+    the word the tables give for the keys, or the plain transliteration when
+    they give none (item 19). Clicking a row commits that row and the document
     keeps the focus. In Word the click is handed to a queued edit session,
     because Word refuses a synchronous one from a window procedure.
 18. Press Escape with a word in progress: Notepad, Word and a WinForms box drop
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
+19. Put `{"bhalo": "ভালো"}` in `%APPDATA%\Avro\autocorrect.json`
+    and type `bhalo`: the list offers `ভালো` first and Space commits `ভালো `,
+    where the transliteration alone is `ভাল`. Type `amar`, click `অ্যাম্বার` in
+    the list: `%APPDATA%\Avro\picks.json` gains `"amar": "অ্যাম্বার"`, the
+    next `amar` starts with that row highlighted, and Space or Enter commits
+    it. `Tab` still commits the transliteration, and both tables are read when
+    the profile is activated, so a file edited while it is active applies to
+    the next activation.
 
 ## Known limits
 
@@ -151,11 +179,11 @@ browser:
 * No settings UI and no language-bar button. The taskbar language flyout
   uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate window draws what `Session::suggestion` returns: the
-  `upodesh` dictionary words for the typed keys, `emojicon`'s emoji and the
-  transliteration, ranked by distance from the transliteration. It does not
-  write a picks file and the service passes no autocorrect table, so a word the
-  user picks is not remembered and no dictionary entry replaces the plain word
-  on Space; the engine hands both to a shell that has them (R-D35).
+  `upodesh` dictionary words for the typed keys, `emojicon`'s emoji, the
+  user's autocorrect entry for the keys and the transliteration, ranked by
+  distance from the transliteration. The tables behind the autocorrect entry
+  and the picks are two files in the profile (R-D36); a word with no entry in
+  either commits the plain transliteration, and so does Tab.
 * A host that connects to neither TSF nor IMM (a custom-drawn editor, many
   games) receives no input from the text service at all, and nothing in the
   service can change that. Every host checked so far draws the open word with
@@ -178,6 +206,7 @@ browser:
 | --- | --- |
 | `src/key.rs` | `KeyEvent` from a Win32 virtual key, character and modifier state |
 | `src/plan.rs` | `Edit` and the open composition → the exact TSF range operations |
+| `src/store.rs` | The autocorrect table and the picks file in the user's profile |
 | `src/windows/service.rs` | `ITfTextInputProcessorEx`, the key sink and the edit session |
 | `src/windows/candidates.rs` | The candidate list popup and the caret it hangs from |
 | `src/windows/display.rs` | The `TF_ATTR_INPUT` style the open composition carries |

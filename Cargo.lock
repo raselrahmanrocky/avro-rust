@@ -83,6 +83,7 @@ version = "0.0.0"
 dependencies = [
  "avro-core",
  "avro-ffi",
+ "serde_json",
  "windows",
  "windows-core",
 ]
