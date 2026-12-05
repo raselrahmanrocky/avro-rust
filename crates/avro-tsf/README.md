@@ -139,11 +139,11 @@ browser:
   uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate list exists in `Session::suggestion`, but no candidate window
   draws it yet; Enter commits the transliteration.
-* A host that is not text service aware gets the word through the IMM32
-  compatibility layer: the composition still becomes text and still commits,
-  but the control draws it itself, so the dotted style does not appear. A
-  WinForms text box is such a host. Word, a WPF text box and Notepad draw the
-  style.
+* A host that connects to neither TSF nor IMM (a custom-drawn editor, many
+  games) receives no input from the text service at all, and nothing in the
+  service can change that. Every host checked so far draws the open word with
+  the dotted style: Word, a WPF text box, Notepad and a WinForms text box.
+  The exact look of that line is the host's choice, not the service's.
 * On a secure desktop the framework reports the state through the activation
   flag and the service publishes it through
   `GUID_COMPARTMENT_KEYBOARD_DISABLED`; Word answers `E_UNEXPECTED` for that
