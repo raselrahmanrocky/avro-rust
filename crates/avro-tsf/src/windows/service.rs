@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 use avro_core::dispatch::{self, KeyboardMode};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::{Phase, Session};
-use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Foundation::{E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
     KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
@@ -103,14 +102,14 @@ fn printable(vk: u32) -> bool {
     )
 }
 
-/// A VARIANT holding a boolean, the form every shell compartment uses.
-fn variant_from_bool(value: bool) -> VARIANT {
+/// A VARIANT holding a flag, the form the shell compartments accept.
+pub(crate) fn variant_from_flag(value: bool) -> VARIANT {
     let mut variant = VARIANT::default();
     // SAFETY: the union member is written together with its type tag.
     unsafe {
         let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = VT_BOOL;
-        inner.Anonymous.boolVal = VARIANT_BOOL(if value { -1 } else { 0 });
+        inner.vt = VT_I4;
+        inner.Anonymous.lVal = i32::from(value);
     }
     variant
 }
@@ -466,6 +465,15 @@ impl TextService {
     /// These are the values the framework and the language bar read: without
     /// them the service receives keys but the taskbar keeps claiming that no
     /// IME is running, and Alt+Shift / Ctrl+Space skip the profile.
+    ///
+    /// The open flag is also what a host consults before it styles a
+    /// composition. A document created while the compartment still held
+    /// "closed" keeps the placeholder it picked then — Word fills the range
+    /// with a solid block instead of the display attribute style — so the
+    /// value has to be published here, during activation. It has to be an
+    /// integer: Word answers E_INVALIDARG to a boolean VARIANT and the whole
+    /// activation then fails, which costs the host the very state it needs to
+    /// draw the composition with the style.
     fn publish_compartments(
         &self,
         thread_mgr: &ITfThreadMgr,
@@ -476,15 +484,18 @@ impl TextService {
         let open_close = unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) }?;
         let disabled = unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) }?;
 
-        let on = variant_from_bool(true);
+        let on = variant_from_flag(true);
         // A secure desktop is told that the ordinary keyboard is disabled, so
         // the framework does not offer the text service there.
-        let off = variant_from_bool(read_only);
-        // SAFETY: both compartments exist and the values are boolean VARIANTs
+        let off = variant_from_flag(read_only);
+        // SAFETY: both compartments exist and the values are flag VARIANTs
         // that stay alive for the calls.
         unsafe {
             open_close.SetValue(tid, &on)?;
-            disabled.SetValue(tid, &off)?;
+            // Word answers E_UNEXPECTED for this compartment whichever type
+            // the value carries. It only matters on a secure desktop, and
+            // letting the error escape would fail activation.
+            let _ = disabled.SetValue(tid, &off);
         }
         Ok(())
     }

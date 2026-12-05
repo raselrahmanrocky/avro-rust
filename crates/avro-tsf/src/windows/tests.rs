@@ -9,6 +9,7 @@
 //! it from `CLSID` are the live ones; the provider test builds the object
 //! without the registry.
 
+use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_F1, VK_LEFT, VK_LWIN, VK_MENU, VK_OEM_1,
     VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_PRIOR, VK_RWIN, VK_SHIFT,
@@ -20,6 +21,7 @@ use windows::core::Interface;
 use super::display;
 use super::service::{
     TextService, empty_replacement_buffer, is_dead_key_position, modifier_bits, shortcut_allowed,
+    variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
@@ -59,6 +61,24 @@ fn modifier_bits_follow_tsf_conventions() {
     assert_eq!(modifier_bits(false, false, true, false), 0x0004);
     assert_eq!(modifier_bits(false, false, false, true), 0x0008);
     assert_eq!(modifier_bits(true, true, true, true), 0x000f);
+}
+
+#[test]
+fn a_published_flag_is_an_integer_variant() {
+    // Word answers E_INVALIDARG to a boolean VARIANT for
+    // `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE`, and a document created while the
+    // compartment still held "closed" then keeps the placeholder the host
+    // picked instead of the composition style (R-D34).
+    for (value, expected) in [(true, 1), (false, 0)] {
+        let variant = variant_from_flag(value);
+        // SAFETY: the variant was just built by the function under test.
+        let (kind, flag) = unsafe {
+            let inner = &*variant.Anonymous.Anonymous;
+            (inner.vt, inner.Anonymous.lVal)
+        };
+        assert_eq!(kind, VT_I4, "{value}");
+        assert_eq!(flag, expected, "{value}");
+    }
 }
 
 #[test]

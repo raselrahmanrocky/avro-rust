@@ -110,11 +110,10 @@ browser:
    same text as a 64-bit one.
 9. In Word, type in the document body, move into the header, and type again.
    Both words must remain intact and independent.
-10. Start Word with another input language active, switch to Avro in the
-    taskbar, then type `amar`. Word draws a dotted underline under the open
-    word and Space removes it; Notepad shows the same Bengali word without a
-    line. Word paints a filled block over the composition instead when the
-    document starts with the Bengali method already active (see Known limits).
+10. Type `amar` in Word, once after switching to Avro in the taskbar and once
+    with Word started while Avro was already the active method. Word draws a
+    dotted underline under the open word in both cases and Space removes it;
+    Notepad shows the same Bengali word without a line.
 11. Type two words separated by Space, then press Backspace twice. The second
     word and its Space must be deleted by the host without losing the first.
     Inside an open word, one Backspace must remove exactly one visible
@@ -140,14 +139,11 @@ browser:
   draws it yet; Enter commits the transliteration.
 * The Windows 11 Notepad draws no composition style for a third-party text
   service, so the open word there has no dotted line; Word draws it.
-* Word paints a filled block over the composition when the document is opened
-  with the Bengali input method already active. Selecting Avro in the taskbar,
-  or switching to English and back once, makes Word draw the dotted underline
-  for the rest of the session, and Space still commits the word normally.
-  BornoTSF's line appears from the first word in the same situation, so the
-  difference is how Word resolves this attribute when it loads the service at
-  startup, not the range or the text.
-* Nothing is offered on a secure desktop.
+* On a secure desktop the framework reports the state through the activation
+  flag and the service publishes it through
+  `GUID_COMPARTMENT_KEYBOARD_DISABLED`; Word answers `E_UNEXPECTED` for that
+  compartment, so the write is best effort and the framework's own handling of
+  the flag is what keeps the service off that desktop.
 * The keys a commit hands back to the host are sent as synthesized input
   after a short delay, because the host applies them to the right caret only
   once it has processed the end of the composition. If the focus moves to

@@ -1339,15 +1339,27 @@ service. The probe is therefore not a test of what a host can resolve, and
 gating on it silently turned the style off everywhere; it is not used, and the
 value is written whenever a composition is open.
 
-Word's startup path is not a switch made in a running document: when Word
-starts with the Bengali method already active it paints a filled block over the
-composition, and selecting Avro in the taskbar, or switching to English and
-back once, makes it draw the dotted underline for the rest of the session; the
-committed word is never affected. BornoTSF's own attribute is drawn from the
-first word in the same startup situation, so the difference is how Word
-resolves this attribute when the service is loaded at startup, not the range or
-the style. The manual checklist starts Word with another language active for
-that reason.
+Word was the last host to draw the style: a document created while the
+Bengali method was already active kept a filled block over the composition, and
+the dotted line appeared only after a language switch. The attribute was never
+the problem. A host also reads the keyboard state the service publishes, and a
+document created while `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` still held
+"closed" keeps whatever placeholder the host picked at that moment. The service
+did publish that compartment during activation, but as a `VT_BOOL` value; Word
+answers `E_INVALIDARG` for that type, the error escaped `Activate` and the
+framework was left with a service that had failed to activate. The flag is a
+`VT_I4`, and with the type corrected the state reaches the host during
+activation: Word draws the dotted line from the first word, both when it is
+started with this method active and when the method is switched to later.
+Refreshing `ITfDisplayAttributeMgr` from inside the service, re-activating the
+profile and resolving the attribute on a worker thread were all tried first and
+changed nothing, which is what pointed at the compartment instead: reading it
+back showed the write failing.
+
+`GUID_COMPARTMENT_KEYBOARD_DISABLED` answers `E_UNEXPECTED` in Word for a
+`VT_I4` and `E_INVALIDARG` for a `VT_BOOL`. It only matters on a secure
+desktop, so it is written best effort and a failure there no longer fails
+activation, which is the state that costs a host the composition style.
 
 **Why.** A composition shows the text but not whether it is committed; the
 underline is that signal, and a host draws only the style the attribute names.
