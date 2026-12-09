@@ -155,11 +155,13 @@ browser:
     caret and grows with the word.
 17. In the same list press Down twice: the highlight moves and wraps to the
     first row, and typing a letter that keeps the same words keeps the chosen
-    row. Enter commits the highlighted word and closes the list; Space commits
-    the word the tables give for the keys, or the plain transliteration when
-    they give none (item 19). Clicking a row commits that row and the document
-    keeps the focus. In Word the click is handed to a queued edit session,
-    because Word refuses a synchronous one from a window procedure.
+    row. Enter commits the highlighted word, closes the list, and then reaches
+    the host, so a chat box sends the message and an editor starts the next
+    line; Space commits the word the tables give for the keys, or the plain
+    transliteration when they give none (item 19). Clicking a row commits that
+    row and the document keeps the focus. In Word the click is handed to a
+    queued edit session, because Word refuses a synchronous one from a window
+    procedure.
 18. Press Escape with a word in progress: Notepad, Word and a WinForms box drop
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
@@ -171,6 +173,9 @@ browser:
     it. `Tab` still commits the transliteration, and both tables are read when
     the profile is activated, so a file edited while it is active applies to
     the next activation.
+20. In Telegram Desktop or a browser chat box, type a word so the list is
+    open and press Enter once: the message is sent with the highlighted word.
+    In Notepad the same Enter starts a new line after the committed word.
 
 ## Known limits
 

@@ -1588,8 +1588,10 @@ implementation), the provider and category code in
 **Decision.** While a composition is open and `Session::suggestion` returns more
 than one candidate, the service shows that list in a popup window of its own
 class (`crates/avro-tsf/src/windows/candidates.rs`). Up and Down move the
-highlight and wrap at both ends, Enter commits the highlighted word, a click on
-a row commits that row, and Escape cancels the composition without committing.
+highlight and wrap at both ends, Enter commits the highlighted word and hands
+the key back to the host once the composition has ended, so a chat window sends
+the message, a click on a row commits that row, and Escape cancels the
+composition without committing.
 Space commits the plain transliteration, because this record left the shell
 without an autocorrect table and without a picks file: the engine's
 `Origin::AutoCorrect` and `picks` inputs stayed unused until R-D36 supplied
@@ -1638,8 +1640,9 @@ highlight back to the first row while the user is choosing another one.
 **Measured in the host.** Word (64-bit), the Windows 11 Notepad, a WPF text box
 in a 64-bit and in a 32-bit PowerShell host, and a WinForms text box all show
 the list directly under the caret; Up/Down wrap, Enter and a click commit the
-highlighted word (a click in Word commits through the queued session), Escape in
-Notepad and Word drops the word, and the popup never takes the focus. Typing 27 keys in Word costs the same with the list as
+highlighted word (a click in Word commits through the queued session), Enter
+then reaches the host, Escape in Notepad and Word drops the word, and the popup
+never takes the focus. Typing 27 keys in Word costs the same with the list as
 without it, which is why the caret probe had to avoid the synchronous session.
 
 **Evidence.** `crates/avro-tsf/src/windows/candidates.rs`, the candidate

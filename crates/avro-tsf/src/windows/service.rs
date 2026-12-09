@@ -945,7 +945,16 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(TRUE);
             }
             if vk == VK_RETURN.0 as u32 {
-                self.commit_candidate(&context, id, tid);
+                // Enter chooses the row the list is showing, but it is still
+                // the host's key: a chat window has to send the message and
+                // an editor has to start the next line. The composition ends
+                // inside this callback, so the key is handed back once the
+                // host has processed that end, the same way the boundary
+                // path does it.
+                if !self.commit_candidate(&context, id, tid) {
+                    return Ok(FALSE);
+                }
+                arm_replay(&self.state, vk, keyboard);
                 return Ok(TRUE);
             }
         }
