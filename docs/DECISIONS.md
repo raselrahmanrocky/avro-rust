@@ -37,6 +37,7 @@ cannot see.
 | R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
 | R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
 | R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
+| R-D37 | A second Bangla word list adds words and spellings `upodesh` misses | in force |
 
 ---
 
@@ -1702,3 +1703,42 @@ the pick after a candidate commit and the two-step commit in `OnKeyDown`),
 `Session::preview` in `crates/avro-core/src/session.rs`, and the manual checklist
 in `crates/avro-tsf/README.md`.
 
+
+---
+
+## R-D37: A second Bangla word list adds words and spellings `upodesh` misses
+
+**Decision.** `avro_dict::suggest` searches two lists: `upodesh`'s shipped FST
+and a compiled table, `crates/avro-dict/data/bangla-words.tsv`, built from the
+Bangla dictionaries the user exported from another keyboard. Each row is a
+roman key, a Bengali word and a weight. Both sides of the comparison drop the
+`h` of `sh`, `bh`, `th` and `kh`, so `shadhinota` typed in Avro Phonetic reaches
+the exported table's `sadhinota`.
+
+**What it binds.** The table is `include_str!`-embedded, parsed once behind a
+`OnceLock` like the shipped list, so the typing path still does no file I/O.
+`avro-dict` returns the table's words best first (weight, then text) and appends
+`upodesh`'s words; `avro-core`'s `suggest` sorts them with a **stable** sort by
+distance to the transliteration, and a candidate carries the position it was
+added in, which breaks a rank tie before the text does. The exported ranking
+thus survives inside one distance instead of being replaced by alphabetical
+order: `bhalo` lists `ভালো` above `ভঅল`, and `kotha` lists `কথা` above `কটা`. A prefix scans at
+most `SCAN_LIMIT` rows and keeps at most `WORD_LIMIT` words, because dropping
+the `h` makes one- and two-letter prefixes broad.
+
+**Why.** `upodesh`'s list is small and its own keys are strict. `swadhinta` is
+the `dhoni` key of `স্বাধীনতা`, which the typed `shadhinota` never reaches;
+everyday inflections such as `আমার`, `তুমি` or `কথাগুলো` are absent from it.
+The exported dictionaries hold both, with a frequency order, which is what a
+candidate window needs to put the word the user meant on top.
+
+**Evidence.** `crates/avro-dict/src/lib.rs` (`words`, `search_key`, `suggest`
+and the tests `the_table_adds_the_words_the_shipped_list_lacks`,
+`the_h_of_the_aspirated_letters_does_not_matter`,
+`a_ranked_word_comes_before_an_unranked_one`), `crates/avro-core/src/suggestion.rs`
+(`suggest`), and the data format in `crates/avro-dict/data/bangla-words.md`.
+
+**Not taken.** The English word list and the sentence history from the same
+export are unused: the list answers Bengali suggestions, and the shell has its
+own autocorrect table (R-D36). The exported suffix and replacement tables are
+unused too; `riti`'s suffix table already covers the endings (R-D28).

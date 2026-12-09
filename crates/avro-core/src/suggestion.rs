@@ -51,11 +51,20 @@ pub struct Candidate {
     /// is the edit distance to the transliteration, which is what makes `ভালো`
     /// beat `ভাল` for `bhalo`.
     rank: u16,
+    /// The position the candidate was added in. It breaks a rank tie, so the
+    /// dictionary's own order (common words first) survives: `kotha` keeps
+    /// `কথা` above `কটা` although both sit one edit from the transliteration.
+    order: usize,
 }
 
 impl Candidate {
-    fn new(text: String, origin: Origin, rank: u16) -> Self {
-        Self { text, origin, rank }
+    fn new(text: String, origin: Origin, rank: u16, order: usize) -> Self {
+        Self {
+            text,
+            origin,
+            rank,
+            order,
+        }
     }
 
     /// The text to insert if this candidate is chosen.
@@ -76,6 +85,7 @@ impl Ord for Candidate {
         self.origin
             .cmp(&other.origin)
             .then(self.rank.cmp(&other.rank))
+            .then(self.order.cmp(&other.order))
             .then_with(|| self.text.cmp(&other.text))
     }
 }
@@ -204,11 +214,13 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
         push(&mut candidates, word, Origin::AutoCorrect, 0);
     }
 
-    // `upodesh` returns an unordered match set; the distance to the
-    // transliteration is the only ordering that reflects what the user meant.
+    // The dictionary returns its words best first: the shipped list is
+    // alphabetical, and the compiled word list puts the common words first.
+    // A stable sort by distance keeps that order inside one distance, which is
+    // what makes a ranked word beat an unranked one the prefix spells as well.
     let mut words: Vec<String> = crate::dict::suggest(keys);
     let expands_suffix = words.is_empty();
-    words.sort_by_key(|word| (distance(word, &phonetic), word.clone()));
+    words.sort_by_key(|word| distance(word, &phonetic));
     for word in words {
         let rank = u16::try_from(distance(&word, &phonetic) * 10).unwrap_or(u16::MAX);
         push(&mut candidates, &word, Origin::Dictionary, rank);
@@ -360,7 +372,8 @@ fn push(candidates: &mut Vec<Candidate>, text: &str, origin: Origin, rank: u16) 
     if text.is_empty() || candidates.iter().any(|candidate| candidate.text == text) {
         return;
     }
-    candidates.push(Candidate::new(text.to_owned(), origin, rank));
+    let order = candidates.len();
+    candidates.push(Candidate::new(text.to_owned(), origin, rank, order));
 }
 
 /// Levenshtein distance over characters.
@@ -476,6 +489,17 @@ mod tests {
     }
 
     #[test]
+    fn a_rank_tie_keeps_the_dictionary_order() {
+        // `ভালো` and `ভঅল` are each one edit from the transliteration `ভাল`.
+        // The word list ranks `ভালো` as common, so it comes first.
+        let list = suggest("bhalo", &SuggestionOptions::default());
+        let texts: Vec<&str> = list.texts().collect();
+        let common = texts.iter().position(|text| *text == "ভালো").expect("ভালো");
+        let rare = texts.iter().position(|text| *text == "ভঅল").expect("ভঅল");
+        assert!(common < rare, "{texts:?}");
+    }
+
+    #[test]
     fn the_transliteration_is_always_a_candidate() {
         let list = suggest("shadhinota", &SuggestionOptions::default());
         assert!(list.texts().any(|text| text == "স্বাধীনতা"));
@@ -490,10 +514,20 @@ mod tests {
 
         let options = SuggestionOptions {
             include_english: true,
+            limit: 100,
             ..SuggestionOptions::default()
         };
         let list = suggest("bhalo", &options);
         assert_eq!(list.candidates().last().map(Candidate::text), Some("bhalo"));
+
+        // With the small window the list stops before the English entry: the
+        // dictionary words the prefix spells come first.
+        let options = SuggestionOptions {
+            include_english: true,
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        assert_eq!(list.len(), 10);
     }
 
     #[test]

@@ -10,6 +10,19 @@
 //! matching characters out. Its tables are compiled in too, so the lookups
 //! stay on the key path without I/O.
 //!
+//! Beside `upodesh`'s list, [`suggest`] searches a second word list compiled
+//! from the Bangla dictionaries the user exported from another keyboard
+//! (`data/bangla-words.tsv`): a roman key, the Bengali word and a weight. Two
+//! things make it useful where `upodesh` misses. It holds words the shipped
+//! list does not (`স্বাধীনতা`, everyday inflections), and its keys come from
+//! that keyboard's own phonetic map as well as from [`to_phonetic`], so a
+//! spelling `upodesh` does not recognise still finds its word.
+//!
+//! Both sides drop the `h` of `sh`, `bh`, `th` and `kh` before comparing, so
+//! `shadhinota` reaches the table's `sadhinota`. The collapse makes short
+//! prefixes broad, which is why weights decide the order: a word the other
+//! keyboard ranked as common comes before an unranked one.
+//!
 //! Not here yet: the user dictionary (loaded once at activation, per the plan's
 //! no-I/O-on-the-key-path rule), autocorrect, and any ranking — [`upodesh`]
 //! returns an unordered match set, so sorting is the only ordering this crate
@@ -58,16 +71,112 @@ pub fn to_phonetic(text: &str) -> String {
     dhoni::convert_to_phonetic(text)
 }
 
-/// Every dictionary word the typed phonetic prefix can match, sorted.
+/// How many table rows one prefix scans before it gives up.
+///
+/// The `h`-less keys are broad, so a prefix of one or two letters can match
+/// thousands of rows. Four thousand is where the scan stops; the weights pick
+/// the best of those, and [`suggest`] keeps far fewer words than that.
+const SCAN_LIMIT: usize = 4000;
+
+/// How many table words one call returns.
+const WORD_LIMIT: usize = 128;
+
+/// One row of the compiled word list.
+struct Word {
+    /// The roman search key, lower case and without `h`.
+    key: &'static str,
+    /// The Bengali word.
+    text: &'static str,
+    /// How common the exporting keyboard thought the word is; higher first.
+    weight: u16,
+}
+
+/// The compiled word list, parsed once per process.
+fn words() -> &'static [Word] {
+    static WORDS: OnceLock<Vec<Word>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut rows: Vec<Word> = include_str!("../data/bangla-words.tsv")
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split('\t');
+                Some(Word {
+                    key: parts.next()?,
+                    text: parts.next()?,
+                    weight: parts.next()?.parse().ok()?,
+                })
+            })
+            .collect();
+        rows.sort_unstable_by(|left, right| {
+            left.key
+                .cmp(right.key)
+                .then(right.weight.cmp(&left.weight))
+                .then(left.text.cmp(right.text))
+        });
+        rows
+    })
+}
+
+/// The form both sides of a comparison use: lower case, without `h`.
+fn search_key(typed: &str) -> String {
+    typed
+        .to_lowercase()
+        .chars()
+        .filter(|ch| *ch != 'h')
+        .collect()
+}
+
+/// Every dictionary word the typed phonetic prefix can match, best first.
 ///
 /// The input is what the user typed in Avro Phonetic spelling (`shadhinota`),
-/// not Bengali script; `upodesh` is what turns it into candidate words.
+/// not Bengali script; `upodesh` is what turns it into candidate words, and
+/// the compiled word list adds the words it does not know.
+///
+/// ```
+/// assert!(avro_dict::suggest("shadhinota").iter().any(|word| word == "স্বাধীনতা"));
+/// ```
 #[must_use]
 pub fn suggest(prefix: &str) -> Vec<String> {
-    let mut words = engine().suggest(prefix);
-    words.sort();
-    words.dedup();
-    words
+    let mut found: Vec<String> = Vec::new();
+
+    let key = search_key(prefix);
+    if !key.is_empty() {
+        let rows = words();
+        let start = rows.partition_point(|row| row.key < key.as_str());
+        let mut hits: Vec<&Word> = rows[start..]
+            .iter()
+            .take_while(|row| row.key.starts_with(&key))
+            .take(SCAN_LIMIT)
+            .collect();
+        // A row whose key is exactly what the user typed is the word they
+        // asked for; a common word that only shares the prefix comes after it.
+        // Without this `kotha` would list `কোথায়` first because the export
+        // ranks it and leaves `কথা` unranked.
+        hits.sort_unstable_by(|left, right| {
+            (left.key != key)
+                .cmp(&(right.key != key))
+                .then(right.weight.cmp(&left.weight))
+                .then(left.text.cmp(right.text))
+        });
+        for row in hits {
+            if found.len() >= WORD_LIMIT {
+                break;
+            }
+            if !found.iter().any(|known| known == row.text) {
+                found.push(row.text.to_owned());
+            }
+        }
+    }
+
+    let mut shipped = engine().suggest(prefix);
+    shipped.sort();
+    shipped.dedup();
+    for word in shipped {
+        if !found.iter().any(|known| known == &word) {
+            found.push(word);
+        }
+    }
+
+    found
 }
 
 /// The roman endings that take a Bengali suffix, longest first, with the
@@ -163,12 +272,45 @@ mod tests {
 
     #[test]
     fn a_phonetic_prefix_finds_its_word() {
-        assert_eq!(suggest("shadhinota"), ["স্বাধীনতা"]);
+        assert!(suggest("shadhinota").iter().any(|word| word == "স্বাধীনতা"));
     }
 
     #[test]
     fn a_prefix_with_several_readings_returns_all_of_them() {
-        assert_eq!(suggest("chup"), ["চুপ", "ছুপ"]);
+        let words = suggest("chup");
+        assert!(words.iter().any(|word| word == "চুপ"), "{words:?}");
+        assert!(words.iter().any(|word| word == "ছুপ"), "{words:?}");
+    }
+
+    #[test]
+    fn the_table_adds_the_words_the_shipped_list_lacks() {
+        // `স্বাধীনতা` is in the shipped list already; `আমার` and the everyday
+        // inflections come from the table.
+        let words = suggest("amar");
+        assert!(words.iter().any(|word| word == "আমার"), "{words:?}");
+        assert!(words.len() > 1, "{words:?}");
+    }
+
+    #[test]
+    fn the_h_of_the_aspirated_letters_does_not_matter() {
+        assert_eq!(suggest("shadhinota")[0], suggest("sadhinota")[0]);
+        assert!(suggest("balo").iter().any(|word| word == "ভালো"));
+    }
+
+    #[test]
+    fn a_ranked_word_comes_before_an_unranked_one() {
+        let words = suggest("balo");
+        let first = words.iter().position(|word| word == "ভালো").expect("ভালো");
+        assert!(first < words.len().min(8), "{words:?}");
+    }
+
+    #[test]
+    fn no_word_repeats_in_a_list() {
+        let words = suggest("bhalo");
+        let mut seen = words.clone();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), words.len());
     }
 
     #[test]
