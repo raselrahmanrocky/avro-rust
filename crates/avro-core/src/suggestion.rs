@@ -519,9 +519,11 @@ mod tests {
         let list = suggest("bhalo", &SuggestionOptions::default());
         assert!(!list.texts().any(|text| text == "bhalo"));
 
+        // The window has to be wide enough to hold every word the prefix
+        // spells, or the English entry is the one the cut removes.
         let options = SuggestionOptions {
             include_english: true,
-            limit: 100,
+            limit: 1_000,
             ..SuggestionOptions::default()
         };
         let list = suggest("bhalo", &options);

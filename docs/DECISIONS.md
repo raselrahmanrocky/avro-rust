@@ -1710,10 +1710,32 @@ in `crates/avro-tsf/README.md`.
 
 **Decision.** `avro_dict::suggest` searches two lists: `upodesh`'s shipped FST
 and a compiled table, `crates/avro-dict/data/bangla-words.tsv`, built from the
-Bangla dictionaries the user exported from another keyboard. Each row is a
-roman key, a Bengali word and a weight. Both sides of the comparison drop the
-`h` of `sh`, `bh`, `th` and `kh`, so `shadhinota` typed in Avro Phonetic reaches
-the exported table's `sadhinota`.
+Bangla dictionaries the user exported from another keyboard and from Avro
+Phonetic's own autocorrect database (`Database.db3`, 159,365 Bengali words),
+which added 41,706 rows of everyday inflections such as `পুঁছেছিলেন` and
+`জ্বলছিলাম`. A reachability test (below) passed 21,972 of them as they came;
+the other 19,734 kept their word and were given the spelling that produces it
+as their key, which brought 9,118 back, and the reph and conjunct rules of that
+search brought 379 more. The table holds 263,500 rows. Each row is a roman key, a Bengali word and a weight. Both sides
+of the comparison drop the `h` of `sh`, `bh`, `th` and `kh`, so `shadhinota`
+typed in Avro Phonetic reaches the exported table's `sadhinota`.
+
+The database contributes only words of three or more characters, in Bengali
+script, that the table does not already hold, and only rows whose key is three
+letters or longer: the `h`-less key of a loose cluster (`ভঁ` as `b`) is a
+letter or two and the exact-key rule would put it at the head of that prefix
+group. Each row must also be reachable: the key may only gain the `h` of `sh`,
+`bh`, `th`, `kh` and `হ` and the upper-case retroflex letters, and one spelling
+built that way must translate to the word, because otherwise no typist lands on
+the row. The usual reason a row fails is the inherent `o` of the exporter's key:
+`আবদ্ধতা` sat under `abddta` while the spelling that produces it is `aboddhta`.
+Such a row is not dropped while a spelling can be found: the search then runs
+from the word alone, and the spelling it finds is stored as the row's key
+(`aboddhta` → `aboddta`), so the word answers to what a typist writes. That
+search also writes the reph as `rr` or `r,,` and the hasanta of a conjunct as
+`,,`, which is how Avro types `কর্ম` and `ক্ক`.
+Avro's two `autodict*.dct` files in the same folder are its emoji autocorrect
+tables, an emoticon and its emoji, so no line of them is a word.
 
 **What it binds.** The table is `include_str!`-embedded, parsed once behind a
 `OnceLock` like the shipped list, so the typing path still does no file I/O.
@@ -1730,13 +1752,15 @@ Reading the whole group is what makes `k` reach `কয়েক`, whose key `ky
 near the end of the `k` group. An earlier version stopped after four thousand
 rows in key order, which dropped those words, and sorted what it kept with the
 text as the last comparison, which cost about 1.2 ms per keystroke; the
-select-then-sort gives 0.1 ms for `a` and 0.35 ms for `k` on the same machine.
+select-then-sort gives 0.14 ms for `a` and 0.39 ms for `k` on the same machine
+(0.1 ms and 0.35 ms before the database rows arrived).
 
 `avro-core` measures each word's distance to the transliteration once and then
 sorts the pairs; a distance inside the sort's key function ran a thousand times
 for a one-letter prefix and made the candidate list cost 0.9 ms instead of
-0.2 ms. The first call in a process still pays the one-time load: about 140 ms
-for the embedded word list (parse and sort) and 5 ms for `upodesh`'s pattern
+0.2 ms. The first call in a process still pays the one-time load: about 60 ms
+for the embedded word list (parse and sort) in three fresh processes with a warm
+disk cache, about 140 ms with a cold one, and 5 ms for `upodesh`'s pattern
 tables.
 
 **Why.** `upodesh`'s list is small and its own keys are strict. `swadhinta` is
@@ -1749,7 +1773,10 @@ candidate window needs to put the word the user meant on top.
 and the tests `the_table_adds_the_words_the_shipped_list_lacks`,
 `the_h_of_the_aspirated_letters_does_not_matter`,
 `a_ranked_word_comes_before_an_unranked_one`), `crates/avro-core/src/suggestion.rs`
-(`suggest`), and the data format in `crates/avro-dict/data/bangla-words.md`.
+(`suggest`), the data format and the rebuild steps in
+`crates/avro-dict/data/bangla-words.md`, and the build itself:
+`crates/avro-dict/scripts/build-words.py` with
+`crates/avro-core/examples/word_list_tool.rs`.
 
 **Not taken.** The English word list and the sentence history from the same
 export are unused: the list answers Bengali suggestions, and the shell has its
