@@ -32,7 +32,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use emojicon::{BengaliEmoji, Emojicon};
@@ -71,12 +72,14 @@ pub fn to_phonetic(text: &str) -> String {
     dhoni::convert_to_phonetic(text)
 }
 
-/// How many table rows one prefix scans before it gives up.
+/// How many matching rows one prefix keeps before it sorts them.
 ///
-/// The `h`-less keys are broad, so a prefix of one or two letters can match
-/// thousands of rows. Four thousand is where the scan stops; the weights pick
-/// the best of those, and [`suggest`] keeps far fewer words than that.
-const SCAN_LIMIT: usize = 4000;
+/// The `h`-less keys are broad, so a prefix of one letter can match more than
+/// twenty thousand rows. Every one of them is read, and the best by rank are
+/// selected before the sort: sorting them all, with the text as the last
+/// comparison, cost a millisecond on a one-letter prefix. The slack over
+/// [`WORD_LIMIT`] is for rows that repeat a word, which the dedup drops.
+const KEEP_LIMIT: usize = 512;
 
 /// How many table words one call returns.
 const WORD_LIMIT: usize = 128;
@@ -136,33 +139,36 @@ fn search_key(typed: &str) -> String {
 /// ```
 #[must_use]
 pub fn suggest(prefix: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
+    // A one-letter prefix matches thousands of rows, so the duplicate check is
+    // a hash set: a linear scan over the kept words made `a` cost a
+    // millisecond on its own.
+    let mut found: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
 
     let key = search_key(prefix);
     if !key.is_empty() {
         let rows = words();
         let start = rows.partition_point(|row| row.key < key.as_str());
-        let mut hits: Vec<&Word> = rows[start..]
-            .iter()
-            .take_while(|row| row.key.starts_with(&key))
-            .take(SCAN_LIMIT)
-            .collect();
         // A row whose key is exactly what the user typed is the word they
         // asked for; a common word that only shares the prefix comes after it.
         // Without this `kotha` would list `কোথায়` first because the export
         // ranks it and leaves `কথা` unranked.
-        hits.sort_unstable_by(|left, right| {
-            (left.key != key)
-                .cmp(&(right.key != key))
-                .then(right.weight.cmp(&left.weight))
-                .then(left.text.cmp(right.text))
-        });
+        let rank = |row: &&Word| (row.key != key, Reverse(row.weight));
+        let mut hits: Vec<&Word> = rows[start..]
+            .iter()
+            .take_while(|row| row.key.starts_with(&key))
+            .collect();
+        if hits.len() > KEEP_LIMIT {
+            hits.select_nth_unstable_by_key(KEEP_LIMIT, rank);
+            hits.truncate(KEEP_LIMIT);
+        }
+        hits.sort_unstable_by_key(rank);
         for row in hits {
             if found.len() >= WORD_LIMIT {
                 break;
             }
-            if !found.iter().any(|known| known == row.text) {
-                found.push(row.text.to_owned());
+            if seen.insert(row.text) {
+                found.push(row.text);
             }
         }
     }
@@ -170,13 +176,13 @@ pub fn suggest(prefix: &str) -> Vec<String> {
     let mut shipped = engine().suggest(prefix);
     shipped.sort();
     shipped.dedup();
-    for word in shipped {
-        if !found.iter().any(|known| known == &word) {
-            found.push(word);
+    for word in &shipped {
+        if seen.insert(word.as_str()) {
+            found.push(word.as_str());
         }
     }
 
-    found
+    found.into_iter().map(ToOwned::to_owned).collect()
 }
 
 /// The roman endings that take a Bengali suffix, longest first, with the
@@ -289,6 +295,15 @@ mod tests {
         let words = suggest("amar");
         assert!(words.iter().any(|word| word == "আমার"), "{words:?}");
         assert!(words.len() > 1, "{words:?}");
+    }
+
+    #[test]
+    fn a_one_letter_prefix_reads_the_whole_key_group() {
+        // `kyek` sits near the end of the `k` group, past the first four
+        // thousand rows an alphabetical cut would keep.
+        // The table writes the ya-phala as the precomposed U+09DF.
+        let words = suggest("k");
+        assert!(words.iter().any(|word| word == "ক\u{09df}েক"), "{words:?}");
     }
 
     #[test]

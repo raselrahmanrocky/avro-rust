@@ -218,11 +218,18 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
     // alphabetical, and the compiled word list puts the common words first.
     // A stable sort by distance keeps that order inside one distance, which is
     // what makes a ranked word beat an unranked one the prefix spells as well.
-    let mut words: Vec<String> = crate::dict::suggest(keys);
+    let words: Vec<String> = crate::dict::suggest(keys);
     let expands_suffix = words.is_empty();
-    words.sort_by_key(|word| distance(word, &phonetic));
-    for word in words {
-        let rank = u16::try_from(distance(&word, &phonetic) * 10).unwrap_or(u16::MAX);
+    // The distance is measured once per word. `sort_by_key` calls its key
+    // function on every comparison, so measuring there did the same work a
+    // thousand times for a one-letter prefix and cost most of a millisecond.
+    let mut ranked: Vec<(usize, String)> = words
+        .into_iter()
+        .map(|word| (distance(&word, &phonetic), word))
+        .collect();
+    ranked.sort_by_key(|(edits, _)| *edits);
+    for (edits, word) in ranked {
+        let rank = u16::try_from(edits * 10).unwrap_or(u16::MAX);
         push(&mut candidates, &word, Origin::Dictionary, rank);
     }
 

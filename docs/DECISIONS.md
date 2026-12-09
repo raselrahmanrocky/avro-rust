@@ -1721,10 +1721,23 @@ the exported table's `sadhinota`.
 `upodesh`'s words; `avro-core`'s `suggest` sorts them with a **stable** sort by
 distance to the transliteration, and a candidate carries the position it was
 added in, which breaks a rank tie before the text does. The exported ranking
-thus survives inside one distance instead of being replaced by alphabetical
-order: `bhalo` lists `ভালো` above `ভঅল`, and `kotha` lists `কথা` above `কটা`. A prefix scans at
-most `SCAN_LIMIT` rows and keeps at most `WORD_LIMIT` words, because dropping
-the `h` makes one- and two-letter prefixes broad.
+thus survives inside one distance instead of being replaced by alphabetical order: `bhalo` lists `ভালো` above `ভঅল`, and `kotha` lists `কথা` above `কটা`.
+
+A prefix reads **every** row it can spell — one letter matches more than
+twenty thousand, because dropping the `h` makes short keys broad — keeps the
+best `KEEP_LIMIT` of them by rank and returns at most `WORD_LIMIT` words.
+Reading the whole group is what makes `k` reach `কয়েক`, whose key `kyek` sits
+near the end of the `k` group. An earlier version stopped after four thousand
+rows in key order, which dropped those words, and sorted what it kept with the
+text as the last comparison, which cost about 1.2 ms per keystroke; the
+select-then-sort gives 0.1 ms for `a` and 0.35 ms for `k` on the same machine.
+
+`avro-core` measures each word's distance to the transliteration once and then
+sorts the pairs; a distance inside the sort's key function ran a thousand times
+for a one-letter prefix and made the candidate list cost 0.9 ms instead of
+0.2 ms. The first call in a process still pays the one-time load: about 140 ms
+for the embedded word list (parse and sort) and 5 ms for `upodesh`'s pattern
+tables.
 
 **Why.** `upodesh`'s list is small and its own keys are strict. `swadhinta` is
 the `dhoni` key of `স্বাধীনতা`, which the typed `shadhinota` never reaches;
