@@ -12,8 +12,13 @@ Windows only lists a text service that is registered machine-wide, so the
 installer needs one elevation prompt:
 
 ```powershell
-pwsh -File crates/avro-tsf/scripts/install.ps1
+powershell.exe -File crates/avro-tsf/scripts/install.ps1
 ```
+
+The script runs under Windows PowerShell: the `Get-WinUserLanguageList` and
+`Set-WinUserLanguageList` cmdlets fail in PowerShell 7, and a `pwsh` start
+hands the work over to Windows PowerShell by itself. Double-clicking
+`crates\avro-tsf\scripts\install.cmd` does the same.
 
 It builds the 64-bit and 32-bit DLLs, copies them into `System32` and
 `SysWOW64`, registers both, makes Avro the default Bengali profile, and adds
@@ -22,7 +27,7 @@ the profile to the Bengali (Bangladesh) keyboard list. Skip the build with
 Remove everything with:
 
 ```powershell
-pwsh -File crates/avro-tsf/scripts/install.ps1 -Uninstall
+powershell.exe -File crates/avro-tsf/scripts/install.ps1 -Uninstall
 ```
 
 Registering by hand, after the DLLs are in the system directories, is the

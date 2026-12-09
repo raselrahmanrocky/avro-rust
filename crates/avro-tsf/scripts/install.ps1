@@ -38,6 +38,19 @@ function Get-ScriptPath {
     return $MyInvocation.MyCommand.Path
 }
 
+# PowerShell 7 loads the International module but cannot marshal its
+# language-list calls ("Cannot marshal parameter #2"), so the install has to
+# run under Windows PowerShell. install.cmd selects it; this keeps a direct
+# `pwsh -File install.ps1` working as well.
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $forward = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Get-ScriptPath))
+    if ($Uninstall) { $forward += '-Uninstall' }
+    if ($SkipBuild) { $forward += '-SkipBuild' }
+    & $windowsPowerShell @forward
+    exit $LASTEXITCODE
+}
+
 function Get-RepoRoot {
     $script = Get-ScriptPath
     $here = Split-Path -Parent $script
@@ -118,6 +131,8 @@ if (-not (Test-Administrator)) {
     if ($SkipBuild) { $arguments = ($arguments + ' -SkipBuild').Trim() }
     $command = "& '$(Get-ScriptPath)' $arguments"
     Write-Host 'Asking Windows for administrator rights...'
+    Write-Host ('If no prompt appears, open Terminal as administrator and run:')
+    Write-Host ('  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f (Get-ScriptPath))
     # -NoExit keeps the elevated window open, so its last lines stay readable
     # after the work is done.
     Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
