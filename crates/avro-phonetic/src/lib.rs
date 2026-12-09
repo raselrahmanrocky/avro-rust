@@ -23,8 +23,15 @@ fn engine() -> &'static AvroPhonetic {
 
 /// Translates a logical phonetic key sequence into Bengali text.
 ///
+/// Backslash runs follow BornoTSF's split rule. A single backslash translates
+/// the left side and keeps one literal backslash; a double backslash leaves
+/// the left side raw and drops both. Longer runs keep half the backslashes,
+/// translating the left side when the run length is even and leaving it raw
+/// when the run length is odd.
+///
 /// ```
 /// assert_eq!(avro_phonetic::translate("rasT"), "রাস্ট");
+/// assert_eq!(avro_phonetic::translate("facebook\\\\-er"), "facebook-এর");
 /// ```
 #[must_use]
 pub fn translate(input: &str) -> String {
@@ -39,13 +46,47 @@ pub fn translate(input: &str) -> String {
         return input.to_owned();
     }
 
+    translate_escaped(input)
+}
+
+/// Applies the BornoTSF escaping split at the first backslash run.
+///
+/// The left side is translated only for a single backslash or an even run of
+/// four or more; every other run keeps the left side raw. A run of two has no
+/// literal backslash at all. The right side is parsed recursively, so later
+/// runs follow the same rule.
+fn translate_escaped(input: &str) -> String {
+    let Some(position) = input.find('\\') else {
+        return translate_plain(input);
+    };
+
+    let run = input[position..]
+        .bytes()
+        .take_while(|byte| *byte == b'\\')
+        .count();
+    let left = &input[..position];
+    let right = &input[position + run..];
+
+    let (mut output, slashes) = match run {
+        1 => (translate_plain(left), 1),
+        2 => (left.to_owned(), 0),
+        n if n % 2 == 1 => (left.to_owned(), (n - 1) / 2),
+        n => (translate_plain(left), n / 2),
+    };
+    output.push_str(&"\\".repeat(slashes));
+    output.push_str(&translate_escaped(right));
+    output
+}
+
+/// Translates one segment that contains no backslash.
+fn translate_plain(input: &str) -> String {
     let mut output = translate_special_sequences(input);
     apply_canonical_ya_rules(input, &mut output);
     output
 }
 
-/// Applies Borno's three hasanta punctuation tokens around the ordinary Avro
-/// grammar.
+/// Applies Borno's punctuation, symbol and diacritic tokens around the
+/// ordinary Avro grammar.
 ///
 /// The upstream grammar knows only `,,`, and renders it as hasanta followed by
 /// ZWNJ. Borno instead has three distinct tokens: `,,` is plain hasanta,
@@ -55,16 +96,26 @@ pub fn translate(input: &str) -> String {
 /// Colon runs are handled here too. Each colon is a visarga, except that the
 /// colon immediately before a backtick becomes an ASCII colon. One optional
 /// invisible joiner between the run and the backtick is accepted and ignored.
+///
+/// The Borno symbol tokens, the nukta token, the literal double backtick and
+/// the official `km` conjunct are matched longest-first. The pending ordinary
+/// segment is flushed before a fixed token is emitted, so the token is not
+/// fed to `rupantor`.
 fn translate_special_sequences(input: &str) -> String {
     const HASANTA: &str = "\u{09CD}";
     const ZWNJ: &str = "\u{200C}";
     const ZWJ: &str = "\u{200D}";
     const VISARGA: &str = "\u{0983}";
+    const KHANDA_TA: &str = "\u{09CE}";
+    const CHANDRABINDU: &str = "\u{0981}";
+    const NUKTA: &str = "\u{09BC}";
+    const BENGALI_KA: &str = "\u{0995}";
 
     let bytes = input.as_bytes();
     let mut output = String::with_capacity(input.len() * 3);
     let mut ordinary = String::new();
     let mut after_hasanta = false;
+    let mut after_km = false;
     let mut index = 0;
 
     while index < bytes.len() {
@@ -80,8 +131,9 @@ fn translate_special_sequences(input: &str) -> String {
             };
 
             if let Some((length, hasanta, joiner)) = special {
-                flush_ordinary(&mut output, &mut ordinary, after_hasanta);
+                flush_ordinary(&mut output, &mut ordinary, after_hasanta, after_km);
                 output.push_str(hasanta);
+                after_km = false;
                 output.push_str(joiner);
                 after_hasanta = true;
                 index += length;
@@ -108,8 +160,9 @@ fn translate_special_sequences(input: &str) -> String {
                 backtick += joiner_length;
             }
 
-            flush_ordinary(&mut output, &mut ordinary, after_hasanta);
+            flush_ordinary(&mut output, &mut ordinary, after_hasanta, after_km);
             after_hasanta = false;
+            after_km = false;
             if bytes.get(backtick) == Some(&b'`') {
                 for _ in 1..count {
                     output.push_str(VISARGA);
@@ -125,6 +178,103 @@ fn translate_special_sequences(input: &str) -> String {
             continue;
         }
 
+        // Borno symbols. The khanda-ta forms and the literal backtick pair
+        // are checked in this order so `t``` is not split into `t` plus the
+        // generic double-backtick token.
+        if bytes[index..].starts_with(b"t``") {
+            emit_token(
+                &mut output,
+                &mut ordinary,
+                &mut after_hasanta,
+                &mut after_km,
+                KHANDA_TA,
+            );
+            index += 3;
+            continue;
+        }
+
+        if bytes[index..].starts_with(b"TH") {
+            emit_token(
+                &mut output,
+                &mut ordinary,
+                &mut after_hasanta,
+                &mut after_km,
+                KHANDA_TA,
+            );
+            index += 2;
+            continue;
+        }
+
+        if bytes[index] == b'X' {
+            emit_token(
+                &mut output,
+                &mut ordinary,
+                &mut after_hasanta,
+                &mut after_km,
+                KHANDA_TA,
+            );
+            index += 1;
+            continue;
+        }
+
+        if bytes[index..].starts_with(b"xx") {
+            emit_token(
+                &mut output,
+                &mut ordinary,
+                &mut after_hasanta,
+                &mut after_km,
+                CHANDRABINDU,
+            );
+            index += 2;
+            continue;
+        }
+
+        if bytes[index..].starts_with(b"./") {
+            emit_token(
+                &mut output,
+                &mut ordinary,
+                &mut after_hasanta,
+                &mut after_km,
+                NUKTA,
+            );
+            index += 2;
+            continue;
+        }
+
+        // The official old engine emits a fixed `ক্ম` for `km`, but the
+        // following key still participates in normal parsing. Keep the `m`
+        // in the ordinary stream; its converted `ম` completes the fixed
+        // `ক` + hasanta, and flush_after_km removes only an unwanted hasanta.
+        //
+        // A preceding k, l, n or s already consumed this k in the official
+        // grammar (`kk`, `lk`, `nk`, `sk`), so leave the pair for the
+        // ordinary parser instead.
+        let km_consumed = ordinary
+            .as_bytes()
+            .last()
+            .is_some_and(|byte| matches!(*byte, b'k' | b'l' | b'n' | b's'));
+        if !km_consumed && bytes[index..].starts_with(b"km") {
+            flush_ordinary(&mut output, &mut ordinary, after_hasanta, after_km);
+            output.push_str(BENGALI_KA);
+            output.push_str(HASANTA);
+            after_hasanta = true;
+            after_km = true;
+            index += 1;
+            continue;
+        }
+
+        if bytes[index..].starts_with(b"``") {
+            emit_token(
+                &mut output,
+                &mut ordinary,
+                &mut after_hasanta,
+                &mut after_km,
+                "`",
+            );
+            index += 2;
+            continue;
+        }
+
         // Copy one complete UTF-8 scalar. The only non-ASCII characters that
         // reach this function are the optional invisible joiners handled
         // above; they are preserved if they occur elsewhere.
@@ -133,7 +283,7 @@ fn translate_special_sequences(input: &str) -> String {
         index += width;
     }
 
-    flush_ordinary(&mut output, &mut ordinary, after_hasanta);
+    flush_ordinary(&mut output, &mut ordinary, after_hasanta, after_km);
     output
 }
 
@@ -144,11 +294,15 @@ fn translate_special_sequences(input: &str) -> String {
 /// dependent vowel sign in Borno, while the unchanged Avro grammar renders it
 /// as an independent vowel. Only that leading-vowel difference is adjusted;
 /// the rest of the segment keeps the ordinary Avro rules.
-fn flush_ordinary(output: &mut String, ordinary: &mut String, after_hasanta: bool) {
+fn flush_ordinary(output: &mut String, ordinary: &mut String, after_hasanta: bool, after_km: bool) {
     if ordinary.is_empty() {
         return;
     }
     if ordinary.is_ascii() {
+        if after_km {
+            flush_after_km(output, ordinary);
+            return;
+        }
         if after_hasanta {
             if let Some((vowel, rest)) = leading_dependent_vowel(ordinary) {
                 if vowel != 0 {
@@ -168,6 +322,51 @@ fn flush_ordinary(output: &mut String, ordinary: &mut String, after_hasanta: boo
         output.push_str(ordinary);
     }
     ordinary.clear();
+}
+
+/// Converts the ordinary tail after `km`.
+///
+/// The ordinary stream still starts with the `m`; its Bengali `ম` is what
+/// completes the emitted `ক` + hasanta. The official engine treats a
+/// following vowel as a sign and most consonants as independent. A hasanta
+/// before `r`, `w`, `y` or `z` is a phala/conjunct form and stays; elsewhere
+/// it is removed so the consonant is independent.
+fn flush_after_km(output: &mut String, ordinary: &mut String) {
+    debug_assert!(ordinary.starts_with('m'));
+    let converted = engine().convert(ordinary);
+    let next = ordinary.as_bytes().get(1).copied();
+    let keep_hasanta = matches!(next, Some(b'w' | b'r' | b'y' | b'z' | b'Y' | b'Z'));
+
+    if keep_hasanta {
+        output.push_str(&converted);
+    } else if let Some(after_m) = converted.strip_prefix('ম') {
+        if let Some(after_hasanta) = after_m.strip_prefix('\u{09CD}') {
+            output.push('ম');
+            output.push_str(after_hasanta);
+        } else {
+            output.push_str(&converted);
+        }
+    } else {
+        output.push_str(&converted);
+    }
+    ordinary.clear();
+}
+
+/// Flushes the pending ordinary segment and appends one fixed Borno token.
+///
+/// A symbol or diacritic token ends any hasanta context: a vowel after it is
+/// independent, not a dependent sign.
+fn emit_token(
+    output: &mut String,
+    ordinary: &mut String,
+    after_hasanta: &mut bool,
+    after_km: &mut bool,
+    text: &str,
+) {
+    flush_ordinary(output, ordinary, *after_hasanta, *after_km);
+    output.push_str(text);
+    *after_hasanta = false;
+    *after_km = false;
 }
 
 /// The leading vowel sign Borno uses after a consonant, plus the remaining
@@ -294,6 +493,46 @@ mod tests {
         assert_eq!(translate("::`"), "\u{0983}:");
         assert_eq!(translate(":::`"), "\u{0983}\u{0983}:");
         assert_eq!(translate(":::\u{200D}`"), "\u{0983}\u{0983}:");
+    }
+
+    #[test]
+    fn borno_escaping_follows_the_original_split() {
+        assert_eq!(translate("facebook\\\\-er"), "facebook-এর");
+        assert_eq!(translate("a\\b"), "আ\\ব");
+        assert_eq!(translate("a\\\\b"), "aব");
+        assert_eq!(translate("a\\\\\\b"), "a\\ব");
+        assert_eq!(translate("a\\\\\\\\b"), "আ\\\\ব");
+        assert_eq!(translate("k\\"), "ক\\");
+        assert_eq!(translate("k\\\\"), "k");
+        assert_eq!(translate("k\\\\\\"), "k\\");
+        assert_eq!(translate("k\\\\\\\\"), "ক\\\\");
+        assert_eq!(translate(r"a\\\\\b"), "a\\\\ব");
+        assert_eq!(translate(r"a\\\\\\b"), "আ\\\\\\ব");
+    }
+
+    #[test]
+    fn borno_symbols_and_diacritics_match_borno() {
+        assert_eq!(translate("t``"), "ৎ");
+        assert_eq!(translate("t``a"), "ৎআ");
+        assert_eq!(translate("k`t"), "কত");
+        assert_eq!(translate("THa"), "ৎআ");
+        assert_eq!(translate("Xa"), "ৎআ");
+        assert_eq!(translate("xxa"), "ঁআ");
+        assert_eq!(translate("k./"), "ক\u{09BC}");
+        assert_eq!(translate("k./a"), "ক\u{09BC}আ");
+        assert_eq!(translate("./"), "\u{09BC}");
+        assert_eq!(translate("``"), "`");
+        assert_eq!(translate("t```"), "ৎ");
+        assert_eq!(translate("t````"), "ৎ`");
+    }
+
+    #[test]
+    fn the_official_km_conjunct_keeps_its_context() {
+        assert_eq!(translate("km"), "ক্ম");
+        assert_eq!(translate("kma"), "ক্মা");
+        assert_eq!(translate("kmk"), "ক্মক");
+        assert_eq!(translate("kmr"), "ক্ম্র");
+        assert_eq!(translate("kmT"), "ক্মট");
     }
 
     #[test]

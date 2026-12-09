@@ -220,6 +220,7 @@ Add-LanguageProfile
 Write-Host 'Avro Bengali is installed.'
 Write-Host 'Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Bengali.'
 Write-Host 'The selected Windows profile controls whether typing is Bengali or English.'
+Write-Host 'Restart any application that was already open so it loads this build; a running app keeps the previous DLL.'
 
 
 

@@ -170,6 +170,9 @@ pub enum PendingPunctuation {
     HasantaZwnj,
     /// `,..`: hasanta plus ZWJ.
     HasantaZwj,
+    /// One unshifted period. A following slash forms the nukta token `./`;
+    /// any other key completes the period as a danda.
+    Dot,
 }
 
 /// What a key does to a pending punctuation sequence.
@@ -191,9 +194,13 @@ pub enum PendingTransition {
 /// current composition instead of extending it. The numpad decimal is a
 /// punctuation boundary too, even though its canonical text is an ASCII full
 /// stop rather than a danda.
+///
+/// The backtick and backslash are phonetic keys, not punctuation boundaries:
+/// they must stay in the composition so escaping and conjunct control reach
+/// the engine.
 #[must_use]
 pub fn is_punctuation(vk: u32) -> bool {
-    matches!(vk, 0x6E | 0xBA..=0xC0 | 0xDB..=0xDE)
+    matches!(vk, 0x6E | 0xBA..=0xBF | 0xDB | 0xDD | 0xDE)
 }
 
 /// Whether this key starts a pending canonical punctuation sequence.
@@ -206,6 +213,7 @@ pub fn starts_pending_punctuation(
     match (vk, produced, state.shift) {
         (0xBA, Some(':'), true) => Some(PendingPunctuation::Colon { count: 1 }),
         (0xBC, Some(','), false) => Some(PendingPunctuation::Comma),
+        (0xBE, Some('.'), false) => Some(PendingPunctuation::Dot),
         _ => None,
     }
 }
@@ -261,6 +269,13 @@ pub fn transition_pending_punctuation(
             }
         }
         PendingPunctuation::HasantaZwj => ordinary_key(vk).then_some(PendingTransition::Continue),
+        PendingPunctuation::Dot => {
+            if vk == 0xBF && produced == Some('/') && !state.shift {
+                Some(PendingTransition::Complete(None))
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -289,6 +304,9 @@ pub fn pending_from_keys(keys: &str) -> Option<PendingPunctuation> {
     }
     if keys.ends_with(',') {
         return Some(PendingPunctuation::Comma);
+    }
+    if keys.ends_with('.') {
+        return Some(PendingPunctuation::Dot);
     }
 
     let count = keys.chars().rev().take_while(|ch| *ch == ':').count();
@@ -331,6 +349,7 @@ pub fn wants_key(vk: u32, state: KeyboardState) -> bool {
             | 0x60..=0x6F // Numpad
             | 0xBA..=0xC0 // OEM punctuation and tilde
             | 0xDB..=0xDE // Brackets, backslash and quotes
+            | 0xE2 // ISO extra key; backslash on many European layouts
     )
 }
 
@@ -397,6 +416,9 @@ mod tests {
         assert!(is_punctuation(0xBC));
         assert!(is_punctuation(0xDE));
         assert!(is_punctuation(0x6E));
+        assert!(is_punctuation(0xBF));
+        assert!(!is_punctuation(0xC0));
+        assert!(!is_punctuation(0xDC));
         assert!(!is_punctuation(u32::from(b'A')));
         assert!(!is_punctuation(0x20));
     }
@@ -414,6 +436,10 @@ mod tests {
         assert_eq!(
             starts_pending_punctuation(0xBC, Some(','), KeyboardState::default()),
             Some(PendingPunctuation::Comma)
+        );
+        assert_eq!(
+            starts_pending_punctuation(0xBE, Some('.'), KeyboardState::default()),
+            Some(PendingPunctuation::Dot)
         );
     }
 
@@ -494,6 +520,28 @@ mod tests {
     }
 
     #[test]
+    fn a_period_waits_for_the_nukta_slash() {
+        let plain = KeyboardState::default();
+        let shifted = KeyboardState {
+            shift: true,
+            ..plain
+        };
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Dot, 0xBF, Some('/'), plain),
+            Some(PendingTransition::Complete(None))
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Dot, 0xBF, Some('/'), shifted),
+            None
+        );
+        assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Dot, 0x20, Some(' '), plain),
+            None
+        );
+        assert_eq!(pending_from_keys("k."), Some(PendingPunctuation::Dot));
+    }
+
+    #[test]
     fn backspace_restores_the_pending_state_from_the_remaining_keys() {
         assert_eq!(pending_from_keys("k,,"), Some(PendingPunctuation::Hasanta));
         assert_eq!(
@@ -545,6 +593,9 @@ mod tests {
         let state = KeyboardState::default();
         assert!(wants_key(0x41, state));
         assert!(wants_key(0x08, state));
+        assert!(wants_key(0xC0, state));
+        assert!(wants_key(0xDC, state));
+        assert!(wants_key(0xE2, state));
         assert!(!wants_key(0x09, state));
         assert!(!wants_key(0x25, state));
         assert!(!wants_key(0x70, state));

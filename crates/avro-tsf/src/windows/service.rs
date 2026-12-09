@@ -1137,8 +1137,8 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(BOOL::from(!pass_to_host));
             }
 
-            // An ordinary letter after a pending colon or comma starts a
-            // fresh Bengali grammar word, but it still belongs to the same
+            // An ordinary letter after a pending punctuation sequence starts
+            // a fresh Bengali grammar word, but it still belongs to the same
             // visible TSF composition. Keep that composition open and append
             // the new word to it; ending and restarting a composition in two
             // synchronous edit sessions in one key callback is rejected by
@@ -1176,7 +1176,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             // The engine chooses the punctuation text (the phonetic converter
             // maps a period to the Bengali danda), but the shell owns the
             // composition boundary: ordinary punctuation ends it. A canonical
-            // two-key sequence stays open until its partner arrives.
+            // two-key sequence stays open until its partner arrives. A period
+            // also stays open for `./`; backtick and backslash are engine keys
+            // and never end the composition.
             edit.commit = true;
             edit.composing = false;
         }

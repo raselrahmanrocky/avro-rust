@@ -425,7 +425,7 @@ impl Engine for PhoneticEngine {
 /// counts); `shift` is the true one, which punctuation and digits use.
 fn char_for(vk: u32, shift: bool, letters: bool) -> Option<char> {
     const DIGITS_SHIFTED: [char; 10] = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
-    const PUNCTUATION: [(u32, char, char); 11] = [
+    const PUNCTUATION: [(u32, char, char); 12] = [
         (0xBA, ';', ':'),
         (0xBB, '=', '+'),
         (0xBC, ',', '<'),
@@ -437,6 +437,7 @@ fn char_for(vk: u32, shift: bool, letters: bool) -> Option<char> {
         (0xDC, '\\', '|'),
         (0xDD, ']', '}'),
         (0xDE, '\'', '"'),
+        (0xE2, '\\', '|'),
     ];
 
     match vk {
@@ -540,6 +541,12 @@ mod tests {
         let mut period = engine();
         let edits = type_keys(&mut period, ".");
         assert_eq!(document(&edits), "।");
+    }
+
+    #[test]
+    fn the_iso_extra_key_types_backslash() {
+        assert_eq!(char_for(0xE2, false, false), Some('\\'));
+        assert_eq!(char_for(0xE2, true, false), Some('|'));
     }
 
     #[test]
