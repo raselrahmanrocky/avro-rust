@@ -29,6 +29,10 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# serde_derive 1.0.230 parses with syn 3 while the windows and phf macros use
+# syn 2; both majors are current and cannot be unified, so the pair is not a
+# duplicate-version signal.
+skip = [{ name = "syn" }]
 
 [sources]
 unknown-registry = "deny"
