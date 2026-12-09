@@ -161,6 +161,10 @@ struct ContextState {
     /// The candidate list for the word being typed, kept between keys so the
     /// arrow keys move inside one list instead of rebuilding it.
     suggestion: Option<avro_core::Suggestion>,
+    /// Whether the user moved the highlight with the arrow keys. Space takes
+    /// the highlighted row only after an explicit move; otherwise the tables
+    /// and the engine preview keep deciding the committed word.
+    suggestion_moved: bool,
 }
 
 /// Everything one activation owns. Guarded by a single mutex; the text service,
@@ -204,6 +208,7 @@ impl State {
             context.composition_units = 0;
             context.pending_punctuation = None;
             context.suggestion = None;
+            context.suggestion_moved = false;
         }
         self.candidates.hide();
     }
@@ -626,6 +631,23 @@ impl EventSink {
             .is_some_and(|context| context.suggestion.is_some())
     }
 
+    /// The row the user explicitly moved to, which Space commits.
+    ///
+    /// Without an arrow move the tables still decide the word, so a fresh
+    /// list does not silently replace the transliteration the user typed.
+    fn highlighted_space_word(&self, id: usize) -> Option<String> {
+        let state = lock(&self.state);
+        let context = state.contexts.get(&id)?;
+        if !context.suggestion_moved {
+            return None;
+        }
+        context
+            .suggestion
+            .as_ref()?
+            .selected_text()
+            .map(str::to_owned)
+    }
+
     /// Moves the highlight inside the list and repaints the popup.
     fn move_in_list(&self, id: usize, delta: isize) -> bool {
         let mut state = lock(&self.state);
@@ -641,19 +663,45 @@ impl EventSink {
         }
         let next = candidates::stepped(suggestion.selected(), delta, len);
         suggestion.select(next);
+        context.suggestion_moved = true;
         state.candidates.set_selected(next);
         true
     }
 
     /// Replaces the word in progress with the highlighted candidate.
     fn commit_candidate(&self, context: &ITfContext, id: usize, tid: u32) -> bool {
+        self.commit_candidate_row(context, id, tid, None)
+    }
+
+    /// Commits one row of the list, optionally choosing it first.
+    ///
+    /// A number-row shortcut passes `Some(index)`; Enter and a click pass
+    /// `None` because they already moved the highlight.
+    fn commit_candidate_row(
+        &self,
+        context: &ITfContext,
+        id: usize,
+        tid: u32,
+        index: Option<usize>,
+    ) -> bool {
         let (selected, keys) = {
-            let state = lock(&self.state);
-            let context_state = state.contexts.get(&id);
-            let selected = context_state
-                .and_then(|context| context.suggestion.as_ref())
-                .and_then(|suggestion| suggestion.selected_text().map(str::to_owned));
-            let keys = context_state.and_then(|context| context.session.keys().map(str::to_owned));
+            let mut state = lock(&self.state);
+            let Some(context_state) = state.contexts.get_mut(&id) else {
+                return false;
+            };
+            let selected = {
+                let Some(suggestion) = context_state.suggestion.as_mut() else {
+                    return false;
+                };
+                if let Some(index) = index {
+                    if index >= suggestion.candidates().len() {
+                        return false;
+                    }
+                    suggestion.select(index);
+                }
+                suggestion.selected_text().map(str::to_owned)
+            };
+            let keys = context_state.session.keys().map(str::to_owned);
             (selected, keys)
         };
         let Some(text) = selected else {
@@ -724,6 +772,7 @@ impl EventSink {
         if let Some(context_state) = state.contexts.get_mut(&id) {
             context_state.session = candidate;
             context_state.suggestion = None;
+            context_state.suggestion_moved = false;
         }
         state.candidates.hide();
         Some(TRUE)
@@ -734,7 +783,7 @@ impl EventSink {
     /// The anchor is probed before the state lock is taken: the probe is an
     /// edit session and the host may hand control back to this thread.
     fn refresh_candidates(&self, context: &ITfContext, id: usize, tid: u32) {
-        let (suggestion, previous) = {
+        let (suggestion, previous, previous_moved) = {
             let state = lock(&self.state);
             let context = state.contexts.get(&id);
             let tables = state.store.tables();
@@ -751,7 +800,8 @@ impl EventSink {
                 })
             });
             let previous = context.and_then(|context| context.suggestion.clone());
-            (suggestion, previous)
+            let previous_moved = context.is_some_and(|context| context.suggestion_moved);
+            (suggestion, previous, previous_moved)
         };
         let Some(mut suggestion) =
             suggestion.filter(|suggestion| suggestion.candidates().len() > 1)
@@ -762,6 +812,7 @@ impl EventSink {
         // The arrow keys moved inside the list the user is looking at. A refresh
         // that rebuilt the same list keeps that row; only a different list, which
         // means the typed word changed, starts again from the first candidate.
+        let mut moved = false;
         if let Some(previous) = previous {
             let same = previous.candidates().len() == suggestion.candidates().len()
                 && previous
@@ -771,6 +822,7 @@ impl EventSink {
                     .all(|(old, new)| old.text() == new.text());
             if same {
                 suggestion.select(previous.selected());
+                moved = previous_moved;
             }
         }
         // The anchor is probed before the state lock: the probe is an edit
@@ -787,6 +839,7 @@ impl EventSink {
         let mut state = lock(&self.state);
         if let Some(context) = state.contexts.get_mut(&id) {
             context.suggestion = Some(suggestion);
+            context.suggestion_moved = moved;
         }
         state
             .candidates
@@ -924,6 +977,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 composition_units: 0,
                 pending_punctuation: None,
                 suggestion: None,
+                suggestion_moved: false,
             });
             context_state
                 .session
@@ -956,6 +1010,15 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 }
                 arm_replay(&self.state, vk, keyboard);
                 return Ok(TRUE);
+            }
+            if let Some(index) = crate::key::candidate_index(vk, keyboard) {
+                // A plain number-row key picks the row with that number. The
+                // digit is a shortcut only while the list is open; it must not
+                // also enter text. A number past the end falls through and is
+                // typed normally.
+                if self.commit_candidate_row(&context, id, tid, Some(index)) {
+                    return Ok(TRUE);
+                }
             }
         }
 
@@ -1163,8 +1226,14 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         // name the entry and the preview says how many units of the
         // composition the word occupies.
         let (chosen, word_units) = if vk == VK_SPACE.0 as u32 || vk == VK_RETURN.0 as u32 {
+            let table = table_word(&self.state, &candidate);
+            let highlighted = if vk == VK_SPACE.0 as u32 {
+                self.highlighted_space_word(id)
+            } else {
+                None
+            };
             (
-                table_word(&self.state, &candidate),
+                chosen_space_word(table, highlighted),
                 table_word_units(&candidate),
             )
         } else {
@@ -1358,6 +1427,7 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
             context.composition_units = 0;
             context.pending_punctuation = None;
             context.suggestion = None;
+            context.suggestion_moved = false;
             context.session.reset();
         }
         state.candidates.hide();
@@ -1735,6 +1805,17 @@ fn table_word(state: &Arc<Mutex<State>>, candidate: &Session) -> Option<String> 
     store.word_for(&keys)
 }
 
+/// Chooses the word Space commits.
+///
+/// An explicit arrow move owns the choice. Otherwise the autocorrect/pick
+/// table keeps its old precedence and the engine preview stays the fallback.
+pub(super) fn chosen_space_word(
+    table: Option<String>,
+    highlighted: Option<String>,
+) -> Option<String> {
+    highlighted.or(table)
+}
+
 /// The UTF-16 units the word in progress occupies at the end of the
 /// composition, or `0` when the engine renders no preview.
 fn table_word_units(candidate: &Session) -> u32 {
@@ -1748,6 +1829,7 @@ fn clear_candidates(state: &Arc<Mutex<State>>) {
     let mut state = lock(state);
     for context in state.contexts.values_mut() {
         context.suggestion = None;
+        context.suggestion_moved = false;
     }
     state.candidates.hide();
 }
@@ -1804,6 +1886,7 @@ fn commit_candidate_text(
     if let Some(context) = state.contexts.get_mut(&id) {
         context.session.reset();
         context.suggestion = None;
+        context.suggestion_moved = false;
     }
     state.candidates.hide();
     true

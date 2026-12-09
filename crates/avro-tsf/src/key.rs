@@ -319,6 +319,21 @@ pub fn pending_from_keys(keys: &str) -> Option<PendingPunctuation> {
     }
 }
 
+/// The zero-based candidate a plain number-row key selects.
+///
+/// Only the digits above the letters count: the numpad is data entry, and
+/// Shift turns the number row into punctuation rather than a shortcut.
+#[must_use]
+pub fn candidate_index(vk: u32, state: KeyboardState) -> Option<usize> {
+    if state.shift || state.ctrl || state.alt || state.win {
+        return None;
+    }
+    match vk {
+        0x31..=0x39 => Some((vk - 0x31) as usize),
+        _ => None,
+    }
+}
+
 /// Whether OnTestKeyDown should claim a key for the engine.
 ///
 /// The test callback must not call `ToUnicodeEx`: that call is stateful (a dead
@@ -356,6 +371,23 @@ pub fn wants_key(vk: u32, state: KeyboardState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_row_picks_candidates_but_numpad_and_shift_do_not() {
+        let plain = KeyboardState::default();
+        assert_eq!(candidate_index(0x31, plain), Some(0));
+        assert_eq!(candidate_index(0x34, plain), Some(3));
+        assert_eq!(candidate_index(0x39, plain), Some(8));
+        assert_eq!(candidate_index(0x30, plain), None);
+        assert_eq!(candidate_index(0x61, plain), None);
+        assert_eq!(candidate_index(0x69, plain), None);
+
+        let shifted = KeyboardState {
+            shift: true,
+            ..KeyboardState::default()
+        };
+        assert_eq!(candidate_index(0x31, shifted), None);
+    }
 
     #[test]
     fn every_modifier_reaches_the_engine() {

@@ -21,8 +21,8 @@ use windows::core::Interface;
 use super::candidates;
 use super::display;
 use super::service::{
-    TextService, empty_replacement_buffer, is_dead_key_position, modifier_bits, shortcut_allowed,
-    variant_from_flag,
+    TextService, chosen_space_word, empty_replacement_buffer, is_dead_key_position, modifier_bits,
+    shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
@@ -33,6 +33,21 @@ fn the_candidate_highlight_wraps_at_both_ends() {
     assert_eq!(candidates::stepped(2, 1, 3), 0);
     assert_eq!(candidates::stepped(1, 1, 3), 2);
     assert_eq!(candidates::stepped(0, 1, 0), 0);
+}
+
+#[test]
+fn an_arrow_chosen_candidate_wins_over_the_table_word() {
+    // Moving the highlight and pressing Space must commit the row the user
+    // sees, not the word the tables would have chosen without navigation.
+    assert_eq!(
+        chosen_space_word(Some("table".to_owned()), Some("highlighted".to_owned())),
+        Some("highlighted".to_owned())
+    );
+    assert_eq!(
+        chosen_space_word(Some("table".to_owned()), None),
+        Some("table".to_owned())
+    );
+    assert_eq!(chosen_space_word(None, None), None);
 }
 
 #[test]
