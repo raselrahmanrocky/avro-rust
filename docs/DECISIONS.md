@@ -1597,9 +1597,13 @@ Space commits the plain transliteration, because this record left the shell
 without an autocorrect table and without a picks file: the engine's
 `Origin::AutoCorrect` and `picks` inputs stayed unused until R-D36 supplied
 both. The list hides on
-every commit, on Escape, on focus loss and in `OnCompositionTerminated`, which
-is what a host that ends the composition itself (a click into another
-paragraph) needs.
+every commit, on Escape and on thread focus loss. `OnCompositionTerminated`
+and `OnPopContext` what a host ends for one context hide the card only when
+that context is the one the card is showing: Word raises both notifications for
+contexts the user is not typing in, and an unconditional hide made the list
+vanish in the middle of a word. A keystroke whose caret probe fails keeps the
+anchor the card already has, and the 200 ms timer shows the card again if
+something hid the window under it.
 
 **Why.** The reference text service shows the words the dictionary has for the
 typed keys under the composition, and the user asked for that behaviour in

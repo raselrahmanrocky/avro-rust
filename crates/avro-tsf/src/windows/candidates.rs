@@ -45,10 +45,10 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW,
-    KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SetTimer,
-    SetWindowLongPtrW, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassExW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
+    WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, implement, w};
 
@@ -572,6 +572,15 @@ unsafe fn follow_caret(hwnd: HWND, data: *mut WindowData) {
         data.anchor = anchor;
     }
     data.paint(hwnd);
+    // A host that paints over its own client area, or another topmost window,
+    // must not cost the user the list: the timer is the one place that knows
+    // the card is still meant to be on screen.
+    // SAFETY: the window is live and this is its owner thread.
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        // SAFETY: as above; showing without activation keeps the caret in the
+        // host document.
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    }
 }
 
 /// The window procedure: paint, reposition, and report clicks.
@@ -849,6 +858,24 @@ impl SuggestionWindow {
     /// shown, which is what a number-row key names.
     pub(crate) fn global_for_slot(&self, slot: usize) -> Option<usize> {
         self.block()?.view.global_for_slot(slot)
+    }
+
+    /// The caret rectangle the list is anchored to, while it is showing a
+    /// list. A caller whose probe failed keeps the list where it is.
+    pub(crate) fn anchor(&self) -> Option<RECT> {
+        let data = self.block()?;
+        (!data.view.is_empty() && data.context.is_some()).then_some(data.anchor)
+    }
+
+    /// Hides the list only when it belongs to the context `id`.
+    ///
+    /// A host with several contexts raises `OnPopContext` and
+    /// `OnCompositionTerminated` for contexts the user is not typing in; those
+    /// must not take the card away from the one that is.
+    pub(crate) fn hide_for(&mut self, id: usize) {
+        if self.block().is_some_and(|data| data.id == id) {
+            self.hide();
+        }
     }
 
     /// Hides the list and stops the timer.

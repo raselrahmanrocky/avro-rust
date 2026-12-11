@@ -204,7 +204,8 @@ impl State {
         if let Some(mut context) = self.contexts.remove(&id) {
             context.session.reset();
         }
-        self.candidates.hide();
+        // Only this context's card: another document may still be typing.
+        self.candidates.hide_for(id);
     }
 
     fn reset_typing(&mut self) {
@@ -981,8 +982,18 @@ impl EventSink {
             }
         }
         // The anchor is probed before the state lock: the probe is an edit
-        // session and the host may hand control back to this thread.
-        let Some(anchor) = candidates::probe_anchor(context, tid) else {
+        // session and the host may hand control back to this thread. A host
+        // can refuse the probe while it is busy; that says nothing about the
+        // list, so the card keeps the anchor it already has instead of
+        // vanishing. Only a popup with no anchor at all is dropped.
+        let anchor = {
+            let probed = candidates::probe_anchor(context, tid);
+            match probed {
+                Some(anchor) => Some(anchor),
+                None => lock(&self.state).candidates.anchor(),
+            }
+        };
+        let Some(anchor) = anchor else {
             self.clear_candidates();
             return;
         };
@@ -1561,11 +1572,15 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
     }
 
     fn OnPopContext(&self, context: Ref<'_, ITfContext>) -> Result<()> {
+        let Some(context) = context.as_ref() else {
+            return Ok(());
+        };
+        let id = context_id(context);
         let mut state = lock(&self.state);
-        if let Some(context) = context.as_ref() {
-            state.contexts.remove(&context_id(context));
-        }
-        state.candidates.hide();
+        state.contexts.remove(&id);
+        // Hosts like Word push and pop contexts for their own UI; a pop must
+        // not hide the card that belongs to the context still being typed in.
+        state.candidates.hide_for(id);
         Ok(())
     }
 }
@@ -1617,7 +1632,9 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
             context.previewed = None;
             context.session.reset();
         }
-        state.candidates.hide();
+        // A host can terminate a composition in a context the popup is not
+        // showing, so the card stays when it belongs to another one.
+        state.candidates.hide_for(self.context_id);
         Ok(())
     }
 }
