@@ -14,8 +14,8 @@ use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
     KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
-    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
-    VK_SPACE, VK_UP,
+    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -457,6 +457,11 @@ impl TextService {
                     }
                 };
 
+            // The candidate window and the system's fonts are built here,
+            // while the service starts, rather than on the first suggestion's
+            // keystroke: a first keystroke must not wait for a font scan.
+            lock(&self.state).candidates.prewarm(&self.state, tid);
+
             let mut state = lock(&self.state);
             state.active = true;
             state.tid = tid;
@@ -748,9 +753,31 @@ impl EventSink {
     /// follows the highlight: moving a row previews that row's text instead of
     /// leaving the previous word in the document.
     fn move_in_list(&self, context: &ITfContext, id: usize, tid: u32, delta: isize) -> bool {
+        let next = {
+            let state = lock(&self.state);
+            let Some(context_state) = state.contexts.get(&id) else {
+                return false;
+            };
+            let Some(suggestion) = context_state.suggestion.as_ref() else {
+                return false;
+            };
+            let len = suggestion.candidates().len();
+            if len < 2 {
+                return false;
+            }
+            candidates::stepped(suggestion.selected(), delta, len)
+        };
+        self.select_row(context, id, tid, next)
+    }
+
+    /// Highlights one row of the list, repaints the popup and previews the row
+    /// in the composition.
+    ///
+    /// A page flip and an arrow key both land here, so the row the user sees is
+    /// the row Space commits and the row the document shows while choosing.
+    fn select_row(&self, context: &ITfContext, id: usize, tid: u32, index: usize) -> bool {
         let plan = {
             let mut state = lock(&self.state);
-            let next;
             let plan;
             {
                 let Some(context_state) = state.contexts.get_mut(&id) else {
@@ -759,17 +786,15 @@ impl EventSink {
                 let Some(suggestion) = context_state.suggestion.as_mut() else {
                     return false;
                 };
-                let len = suggestion.candidates().len();
-                if len < 2 {
+                if index >= suggestion.candidates().len() {
                     return false;
                 }
-                next = candidates::stepped(suggestion.selected(), delta, len);
-                suggestion.select(next);
+                suggestion.select(index);
                 let text = suggestion.selected_text().map(str::to_owned);
                 context_state.suggestion_moved = true;
                 plan = text.and_then(|text| preview_plan(context_state, &text));
             }
-            state.candidates.set_selected(next);
+            state.candidates.set_selected(index);
             plan
         };
         if let Some((text, plan)) = plan {
@@ -919,7 +944,10 @@ impl EventSink {
                     return None;
                 }
                 context.session.suggestion(&SuggestionOptions {
-                    limit: 9,
+                    // Several pages: the popup shows one page of six and the
+                    // arrow keys scroll, so the list has to be longer than a
+                    // page for there to be anything beyond it.
+                    limit: 40,
                     include_emoji: true,
                     autocorrect: Some(tables.autocorrect()),
                     picks: Some(tables.picks()),
@@ -963,14 +991,21 @@ impl EventSink {
             .iter()
             .map(|candidate| candidate.text().to_owned())
             .collect();
+        let selected = suggestion.selected();
         let mut state = lock(&self.state);
         if let Some(context) = state.contexts.get_mut(&id) {
             context.suggestion = Some(suggestion);
             context.suggestion_moved = moved;
         }
-        state
-            .candidates
-            .show(&self.state, id, &items, anchor, context, tid);
+        state.candidates.show(candidates::ShowRequest {
+            service: &self.state,
+            id,
+            items: &items,
+            active: selected,
+            anchor,
+            context,
+            tid,
+        });
     }
 }
 
@@ -1021,7 +1056,14 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
 
         if composition > 0
             && self.list_shown(id)
-            && (vk == VK_UP.0 as u32 || vk == VK_DOWN.0 as u32 || vk == VK_RETURN.0 as u32)
+            && matches!(
+                vk,
+                v if v == VK_UP.0 as u32
+                    || v == VK_DOWN.0 as u32
+                    || v == VK_NEXT.0 as u32
+                    || v == VK_PRIOR.0 as u32
+                    || v == VK_RETURN.0 as u32
+            )
         {
             // The list, not the host, owns these keys while it is open.
             return Ok(TRUE);
@@ -1126,6 +1168,17 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 self.move_in_list(&context, id, tid, 1);
                 return Ok(TRUE);
             }
+            if vk == VK_NEXT.0 as u32 || vk == VK_PRIOR.0 as u32 {
+                // PageDown and PageUp flip one page of the card and move the
+                // engine's highlight onto the row the new page shows, so a
+                // commit still means the row the user is looking at.
+                let delta = if vk == VK_NEXT.0 as u32 { 1 } else { -1 };
+                let index = lock(&self.state).candidates.page(delta);
+                if let Some(index) = index {
+                    self.select_row(&context, id, tid, index);
+                }
+                return Ok(TRUE);
+            }
             if vk == VK_RETURN.0 as u32 {
                 // Enter chooses the row the list is showing, but it is still
                 // the host's key: a chat window has to send the message and
@@ -1139,13 +1192,18 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 arm_replay(&self.state, vk, keyboard);
                 return Ok(TRUE);
             }
-            if let Some(index) = crate::key::candidate_index(vk, keyboard) {
-                // A plain number-row key picks the row with that number. The
-                // digit is a shortcut only while the list is open; it must not
-                // also enter text. A number past the end falls through and is
-                // typed normally.
-                if self.commit_candidate_row(&context, id, tid, Some(index)) {
-                    return Ok(TRUE);
+            if let Some(slot) = crate::key::candidate_index(vk, keyboard) {
+                // A plain number-row key picks the row carrying that number.
+                // The serial numbers restart on every page, so the number names
+                // a row the user can see, not the same position in the whole
+                // list. The digit is a shortcut only while the list is open; it
+                // must not also enter text. A number past the end of the page
+                // falls through and is typed normally.
+                let row = lock(&self.state).candidates.global_for_slot(slot);
+                if let Some(row) = row {
+                    if self.commit_candidate_row(&context, id, tid, Some(row)) {
+                        return Ok(TRUE);
+                    }
                 }
             }
         }

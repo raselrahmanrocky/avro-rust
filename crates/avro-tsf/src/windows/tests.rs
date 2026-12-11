@@ -37,6 +37,43 @@ fn the_candidate_highlight_wraps_at_both_ends() {
 }
 
 #[test]
+fn the_card_is_placed_under_the_caret_and_inside_the_work_area() {
+    let work = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 1024,
+    };
+    let caret = windows::Win32::Foundation::RECT {
+        left: 1200,
+        top: 500,
+        right: 1210,
+        bottom: 520,
+    };
+    // The bitmap carries a 12-pixel inset here, so the window starts 12 pixels
+    // up and left of the card's own corner. The renderer sends zero today, and
+    // the placement keeps the parameter for a shell that pads its bitmap.
+    let (x, y) = candidates::place(&caret, (200, 120), (12, 12), 4, &work);
+    assert_eq!(x, 1280 - 200 - 12);
+    assert_eq!(y, 520 + 4 - 12);
+
+    // No room below the caret: the card sits above the line instead.
+    let low = windows::Win32::Foundation::RECT {
+        left: 100,
+        top: 950,
+        right: 110,
+        bottom: 990,
+    };
+    let (x, y) = candidates::place(&low, (200, 120), (12, 12), 4, &work);
+    assert_eq!(x, 100 - 12);
+    assert_eq!(y, 950 - 4 - 120 - 12);
+
+    // A card wider than the room left of the caret slides back into the area.
+    let (x, _) = candidates::place(&caret, (420, 120), (12, 12), 4, &work);
+    assert_eq!(x, 1280 - 420 - 12);
+}
+
+#[test]
 fn moving_the_highlight_rewrites_the_preedit() {
     // The list under "আলাহ্" is the word in progress, so taking a row has to
     // leave that row on screen instead of the word the keys spelled.
@@ -107,35 +144,6 @@ fn an_arrow_chosen_candidate_wins_over_the_table_word() {
         Some("table".to_owned())
     );
     assert_eq!(chosen_space_word(None, None), None);
-}
-
-#[test]
-fn the_popup_stays_inside_the_work_area() {
-    let work = windows::Win32::Foundation::RECT {
-        left: 0,
-        top: 0,
-        right: 1280,
-        bottom: 1024,
-    };
-    let caret = windows::Win32::Foundation::RECT {
-        left: 1200,
-        top: 500,
-        right: 1210,
-        bottom: 520,
-    };
-    let (x, y) = candidates::place(&caret, (200, 120), &work);
-    assert_eq!(x, 1280 - 200);
-    assert_eq!(y, 524);
-
-    // No room below the caret: the list sits above the line instead.
-    let low = windows::Win32::Foundation::RECT {
-        left: 100,
-        top: 950,
-        right: 110,
-        bottom: 990,
-    };
-    let (_, y) = candidates::place(&low, (200, 120), &work);
-    assert_eq!(y, 950 - 120 - 4);
 }
 
 #[test]

@@ -182,6 +182,15 @@ browser:
     open and press Enter once: the message is sent with the highlighted word.
     In Notepad the same Enter starts a new line after the committed word.
 
+21. The card shows six rows a page, each with its number, and a rail of page
+    dots on its right once the list has more than one page. `PageDown` and
+    `PageUp` flip a page, the mouse wheel over the card does the same, clicking
+    a dot jumps to that page, and the number row `1`–`6` commits the row with
+    that number on the page being shown. The card is as wide as the words it
+    shows: type `a`, then a long compound word, and watch it widen instead of
+    clipping. The card is painted by `avro-ui` and only blitted here, so it
+    looks the same on every platform that hosts that crate (R-D38).
+
 ## Known limits
 
 * One profile (Avro Phonetic); the fixed-layout engines are reachable through
@@ -218,7 +227,7 @@ browser:
 | `src/plan.rs` | `Edit` and the open composition → the exact TSF range operations |
 | `src/store.rs` | The autocorrect table and the picks file in the user's profile |
 | `src/windows/service.rs` | `ITfTextInputProcessorEx`, the key sink and the edit session |
-| `src/windows/candidates.rs` | The candidate list popup and the caret it hangs from |
+| `src/windows/candidates.rs` | The layered candidate card: blits the `avro-ui` bitmap, forwards mouse and key events |
 | `src/windows/display.rs` | The `TF_ATTR_INPUT` style the open composition carries |
 | `src/windows/registration.rs` | COM class, categories and language profile, machine or per-user |
 | `scripts/install.ps1` | Build, copy, register, add to the keyboard list |

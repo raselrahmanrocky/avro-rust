@@ -1,6 +1,6 @@
 [package]
 name = "avro-ui"
-description = "Top Bar, Layout Viewer and Converter UI (Phase 3 stub)"
+description = "The candidate card renderer, its state machine and the emoji lookups"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,4 +10,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+cosmic-text = "0.17"
 emojicon.workspace = true
+tiny-skia = "0.12"
+
+[dev-dependencies]
+# The preview example writes PNG files, so the encoder is a test-only feature:
+# a shell blits the pixels and never needs it.
+tiny-skia = { version = "0.12", features = ["png-format"] }

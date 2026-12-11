@@ -38,6 +38,7 @@ cannot see.
 | R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
 | R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
 | R-D37 | A second Bangla word list adds words and spellings `upodesh` misses | in force |
+| R-D38 | The candidate card is drawn once, in `avro-ui`, and every shell blits it | in force |
 
 ---
 
@@ -1785,3 +1786,51 @@ and the tests `the_table_adds_the_words_the_shipped_list_lacks`,
 export are unused: the list answers Bengali suggestions, and the shell has its
 own autocorrect table (R-D36). The exported suffix and replacement tables are
 unused too; `riti`'s suffix table already covers the endings (R-D28).
+
+---
+
+## R-D38: The candidate card is drawn once, in `avro-ui`, and every shell blits it
+
+**Decision.** The candidate window is one renderer, `avro_ui::renderer`,
+painted with `tiny-skia` (shapes) and `cosmic-text` (Bengali shaping) into a
+premultiplied RGBA bitmap. A platform shell feeds it a
+`CandidateViewModel`, a `ThemeMode` and a scale factor, and gets back the
+bitmap, the card's size, its inset in the bitmap and the click regions. The
+shell blits that bitmap onto a transparent, non-activating surface and
+forwards mouse and key events back into the same view model. No shell draws a
+row, a dot, a colour or a glyph of its own, and `avro-ui` names no platform
+API at all.
+
+**Why.** The card is the part of an IME a user compares across machines, and
+three native implementations (a Win32 window, a GTK popup, a Cocoa panel)
+would drift in width, spacing, colour and Bengali shaping within one release.
+One renderer makes the pixels a property of this repository instead of a
+property of the toolkit, and it makes the layout testable without a text
+service: `cargo run -p avro-ui --example preview` writes the card to PNG on
+any operating system, and the unit tests assert the width, the height, the
+premultiplied alpha, the ink and the hit regions.
+
+**The width is measured, never fixed.** `card_width` is the shaped width of
+the widest word on the page plus the card's padding, the index column, the gap
+and the right area, which reserves 26 px for the page rail only when the list
+has more than one page. It is clamped to 136–420 logical pixels, and a single
+word wider than the widest card is cut with an ellipsis. A page of `আ` stays
+compact; `বিশ্ববিদ্যালয়সমূহ` expands the card. The height is the visible row
+count, so three suggestions are three rows.
+
+**What it binds.** `avro-ui` must stay free of `windows`, `gtk`, `objc2`,
+`cocoa` and every other platform crate (R-D7's rule, applied to the UI). A
+shell that needs a different look changes the palette or the policy, not the
+painting. `avro-tsf` is the first host: `windows/candidates.rs` creates a
+`WS_EX_LAYERED | WS_EX_NOACTIVATE` popup, keeps a cached top-down 32-bit
+`CreateDIBSection` that is rebuilt only when the bitmap's size changes, and
+calls `UpdateLayeredWindow` with `ULW_ALPHA`. `avro-ibus`, `avro-fcitx5` and
+`avro-macos` are expected to do the same with their own blit call.
+
+**What would change it.** A platform whose compositor cannot take a
+premultiplied RGBA bitmap, which would need a second output format in
+`RenderedPopup` — not a second renderer.
+
+**Evidence.** `crates/avro-ui/src/candidate_model.rs`,
+`crates/avro-ui/src/renderer.rs`, `crates/avro-ui/examples/preview.rs`,
+`crates/avro-tsf/src/windows/candidates.rs`.

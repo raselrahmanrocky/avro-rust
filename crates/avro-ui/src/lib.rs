@@ -1,16 +1,25 @@
 //! Top Bar, Layout Viewer and Converter UI (plan §7) — Phase 3.
 //!
-//! No widget is built yet. The provisional choice is Slint for the always
-//! on-top Top Bar and Tauri v2 for Settings and the Converter
-//! (`docs/DECISIONS.md` R-D4); both are revisitable because no code depends on
-//! them yet.
+//! The always on-top Top Bar and the Tauri Settings window are still
+//! provisional (`docs/DECISIONS.md` R-D4). What is settled is the IME candidate
+//! card: [`candidate_model`] holds its state machine and its two palettes, and
+//! [`renderer`] paints it into premultiplied RGBA pixels with `tiny-skia` and
+//! `cosmic-text`.
 //!
-//! What does exist is the data path the UI will read from: [`emoji`] answers
-//! the three lookups an emoji picker makes, through `emojicon`
-//! (`docs/DECISIONS.md` R-D17). Nothing here draws anything.
+//! Both are deliberately free of any platform API. A shell on any operating
+//! system feeds the same [`candidate_model::CandidateViewModel`] into the same
+//! [`renderer::CandidateRenderer`] and blits the answer, so the card cannot
+//! look different on Windows than it does on Linux (`docs/DECISIONS.md` R-D38).
+//!
+//! What does exist besides is the data path the UI will read from: [`emoji`]
+//! answers the three lookups an emoji picker makes, through `emojicon`
+//! (`docs/DECISIONS.md` R-D17).
 
 /// The plan phase that implements this crate.
 pub const PHASE: u8 = 3;
+
+pub mod candidate_model;
+pub mod renderer;
 
 /// Emoji lookup for the picker: emoticon, GitHub shortcode and Bengali name.
 ///
