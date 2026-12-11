@@ -458,8 +458,9 @@ impl CandidateRenderer {
             family: self.family,
         };
         canvas.rows(card, view, layout, &mut hit_regions);
-        // The dots go on after the rows: the active row's pill reaches the rail,
-        // and the pager has to stay visible over it.
+        // The dots go on after the rows: the rows keep the same padding on
+        // both sides, so the active row's pill runs under the rail and the
+        // pager has to stay visible over it.
         if view.has_pages() {
             canvas.page_dots(card, view, &mut hit_regions);
         }
@@ -563,20 +564,16 @@ impl Canvas<'_> {
         let row_height = layout.row_height * scale;
         let step = row_height + ROW_GAP * scale;
         let hovered = view.hovered_in_page();
-        let rail = if view.has_pages() {
-            RIGHT_RAIL_WIDTH * scale
-        } else {
-            0.0
-        };
         let words = view.visible_slice();
         for (row, word) in words.iter().enumerate() {
             let top = card.top() + CARD_PADDING * scale + step * row as f32;
-            // The row stops at the rail, so the pager keeps its own column and
-            // a long word never runs under the dots.
+            // The row keeps the card's padding on both sides, so a highlighted
+            // row looks centred and not lopsided. The word column still ends
+            // before the rail, so no word runs under the dots.
             let row_rect = Rect::from_ltrb(
                 card.left() + CARD_PADDING * scale,
                 top,
-                card.right() - CARD_PADDING * scale - rail,
+                card.right() - CARD_PADDING * scale,
                 top + row_height,
             )
             .unwrap_or(card);
@@ -1049,6 +1046,33 @@ mod tests {
                 rightmost < right,
                 "{word}: ink reaches {rightmost}, the card ends at {right}"
             );
+        }
+    }
+
+    #[test]
+    fn every_row_keeps_the_same_padding_on_both_sides() {
+        let mut renderer = CandidateRenderer::new();
+        let mut many = CandidateViewModel::new();
+        many.set_items(eighteen(), 0);
+        // A paged card has the dot rail on its right, which must not narrow the
+        // rows: both sides of a highlighted row stay equal.
+        let popup = renderer.render(&many, RenderOptions::new(ThemeMode::Dark));
+        assert!(
+            popup
+                .hit_regions
+                .iter()
+                .any(|region| matches!(region.target, HitTarget::PageDot(_))),
+            "the paged card draws its rail"
+        );
+        let left = CARD_PADDING.round() as i32;
+        let right = popup.width_px as i32 - CARD_PADDING.round() as i32;
+        for region in popup
+            .hit_regions
+            .iter()
+            .filter(|region| matches!(region.target, HitTarget::Row(_)))
+        {
+            assert_eq!(region.x, left, "row starts at the card's padding");
+            assert_eq!(region.x + region.width, right, "row ends at the padding");
         }
     }
 
