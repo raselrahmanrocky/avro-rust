@@ -289,14 +289,13 @@ const fn end_plan() -> RangePlan {
 ///
 /// The composition is the word in progress, and the list's highlight is what a
 /// commit would leave behind, so an arrow key is a preview: replace the units
-/// the composition shows for the word with the chosen row. The erase count
-/// comes from the same prefix diff every keystroke uses, measured on the
+/// the composition shows for the word with the chosen row, measured on the
 /// rendered strings, so a Bijoy (ANSI) session erases Bijoy bytes rather than
 /// Unicode units.
 ///
-/// The diff is against the word the composition *shows*, which after one arrow
-/// is no longer the word the keys spell: pressing the arrow again must replace
-/// that row, not append the next one to it.
+/// The erase is counted against the word the composition *shows*, which after
+/// one arrow is no longer the word the keys spell: pressing the arrow again
+/// must replace that row, not append the next one to it.
 ///
 /// The engine's key buffer is not touched: the typed keys still name the word,
 /// so Space and Enter commit and record the pick exactly as before.
@@ -321,32 +320,27 @@ fn preview_plan(context: &ContextState, text: &str) -> Option<(String, RangePlan
     Some((text.to_owned(), plan))
 }
 
-/// The edit that turns `shown` into `wanted`: erase the mismatched tail, type
-/// what replaced it.
+/// The edit that turns `shown` into `wanted`: erase the whole word, type the
+/// row.
 ///
-/// This is the same prefix diff the engine uses for a keystroke (R-D35), so the
-/// composition goes from one word to another exactly the way it would if the
-/// user had typed the row's text.
+/// The whole word goes, not only the part that differs. Keeping the shared
+/// prefix makes the edit a pure insertion at the word's end whenever the row
+/// starts with what is already there (`আমার` to `আমারই`), and a host that puts
+/// that insertion slightly off keeps the typed word on screen: choosing
+/// `আমহাঁড়ি` then left `আমহ` in front of the new word. Replacing the word
+/// covers the text the user is looking at, so a row can never be appended to
+/// the word it was meant to replace.
 #[must_use]
 pub(super) fn preview_replacement(shown: &str, wanted: &str) -> Option<RangePlan> {
-    let mut matched = 0usize;
-    for (old, fresh) in shown.chars().zip(wanted.chars()) {
-        if old != fresh {
-            break;
-        }
-        matched += old.len_utf8();
-    }
-    // Erase counts are UTF-16 units, the unit TSF ranges and the engine both
-    // use, so a surrogate pair is two of them.
-    let erase = units(&shown[matched..]);
-    let insert = wanted[matched..].to_owned();
-    if erase == 0 && insert.is_empty() {
+    if shown == wanted {
         // The row already is what the composition shows.
         return None;
     }
     Some(RangePlan {
-        erase,
-        insert,
+        // Erase counts are UTF-16 units, the unit TSF ranges and the engine
+        // both use, so a surrogate pair is two of them.
+        erase: units(shown),
+        insert: wanted.to_owned(),
         composition: CompositionAction::Update,
         pass_to_host: false,
     })
@@ -777,47 +771,7 @@ impl EventSink {
     /// A page flip and an arrow key both land here, so the row the user sees is
     /// the row Space commits and the row the document shows while choosing.
     fn select_row(&self, context: &ITfContext, id: usize, tid: u32, index: usize) -> bool {
-        let plan = {
-            let mut state = lock(&self.state);
-            let plan;
-            {
-                let Some(context_state) = state.contexts.get_mut(&id) else {
-                    return false;
-                };
-                let Some(suggestion) = context_state.suggestion.as_mut() else {
-                    return false;
-                };
-                if index >= suggestion.candidates().len() {
-                    return false;
-                }
-                suggestion.select(index);
-                let text = suggestion.selected_text().map(str::to_owned);
-                context_state.suggestion_moved = true;
-                plan = text.and_then(|text| preview_plan(context_state, &text));
-            }
-            state.candidates.set_selected(index);
-            plan
-        };
-        if let Some((text, plan)) = plan {
-            // Same rule as typing: a failed write leaves the engine and the
-            // host disagreeing, so the word in progress is dropped rather than
-            // letting Backspace erase text the user cannot see.
-            if !request_plan(&self.state, context, tid, plan) {
-                lock(&self.state).reset_context(id);
-                self.clear_candidates();
-                return true;
-            }
-            // The engine diffs its next keystroke against what the document
-            // shows, so it has to know the row replaced the word the keys
-            // spelled. The next arrow diffs against the same place, which is
-            // why the row is also remembered for the next preview.
-            let mut state = lock(&self.state);
-            if let Some(context_state) = state.contexts.get_mut(&id) {
-                context_state.session.adopt_preview(&text);
-                context_state.previewed = Some(text);
-            }
-        }
-        true
+        select_row_in(&self.state, context, id, tid, index)
     }
 
     /// Replaces the word in progress with the highlighted candidate.
@@ -2133,6 +2087,90 @@ pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: us
             store.record_pick(&keys, &text);
         }
     }
+}
+
+/// Highlights one row of the list, repaints the popup and previews the row in
+/// the composition.
+///
+/// One function serves both callers: an arrow key and a page flip arrive
+/// through a key callback, a wheel notch and a page dot through the popup's
+/// window procedure. The two only differ in how they find the context, so the
+/// move itself lives here once.
+///
+/// Answers whether the row moved. A refused write leaves the engine and the
+/// host disagreeing, so the word in progress is dropped rather than letting
+/// Backspace erase text the user cannot see; that also answers `false`, because
+/// the caller has to repaint the card it still shows.
+fn select_row_in(
+    state: &Arc<Mutex<State>>,
+    context: &ITfContext,
+    id: usize,
+    tid: u32,
+    index: usize,
+) -> bool {
+    let plan = {
+        let mut guard = lock(state);
+        let plan;
+        {
+            let Some(context_state) = guard.contexts.get_mut(&id) else {
+                return false;
+            };
+            let Some(suggestion) = context_state.suggestion.as_mut() else {
+                return false;
+            };
+            if index >= suggestion.candidates().len() {
+                return false;
+            }
+            suggestion.select(index);
+            let text = suggestion.selected_text().map(str::to_owned);
+            context_state.suggestion_moved = true;
+            plan = text.and_then(|text| preview_plan(context_state, &text));
+        }
+        guard.candidates.set_selected(index);
+        plan
+    };
+    let Some((text, plan)) = plan else {
+        return true;
+    };
+    if !request_plan(state, context, tid, plan) {
+        lock(state).reset_context(id);
+        clear_candidates(state);
+        return false;
+    }
+    // The engine diffs its next keystroke against what the document shows, so
+    // it has to know the row replaced the word the keys spelled. The next
+    // arrow diffs against the same place, which is why the row is also
+    // remembered for the next preview.
+    let mut guard = lock(state);
+    if let Some(context_state) = guard.contexts.get_mut(&id) {
+        context_state.session.adopt_preview(&text);
+        context_state.previewed = Some(text);
+    }
+    true
+}
+
+/// Moves the engine's highlight onto a row the popup chose itself, and shows
+/// that row in the composition.
+///
+/// The wheel and a page dot flip the card without a key callback reaching the
+/// service, so without this the engine still held the row of the page the user
+/// left: the next arrow key stepped from that row and dragged the card back to
+/// that page.
+///
+/// Answers whether the card already repainted the row, so the caller does not
+/// paint it a second time.
+pub(crate) fn select_candidate(service: &Weak<Mutex<State>>, id: usize, index: usize) -> bool {
+    let Some(state) = service.upgrade() else {
+        return false;
+    };
+    let (tid, context) = {
+        let guard = lock(&state);
+        let Some(context_state) = guard.contexts.get(&id) else {
+            return false;
+        };
+        (guard.tid, context_state.context.0.clone())
+    };
+    select_row_in(&state, &context, id, tid, index)
 }
 
 /// The UTF-16 buffer used for an empty range replacement.

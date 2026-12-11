@@ -639,15 +639,31 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => {
             if !pointer.is_null() {
-                // SAFETY: as above.
-                let data = unsafe { &mut *pointer.cast_mut() };
-                let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
-                data.wheel += delta;
-                if data.wheel.abs() >= WHEEL_DELTA {
-                    let notches = data.wheel / WHEEL_DELTA;
-                    data.wheel -= notches * WHEEL_DELTA;
-                    data.view.on_wheel(notches * WHEEL_DELTA);
-                    data.paint(hwnd);
+                // SAFETY: as above. The borrow ends before the service is
+                // called: that path repaints through this same block.
+                let (moved, index) = {
+                    let data = unsafe { &mut *pointer.cast_mut() };
+                    let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+                    data.wheel += delta;
+                    if data.wheel.abs() < WHEEL_DELTA {
+                        (None, None)
+                    } else {
+                        let notches = data.wheel / WHEEL_DELTA;
+                        data.wheel -= notches * WHEEL_DELTA;
+                        data.view.on_wheel(notches * WHEEL_DELTA);
+                        let moved = Some((data.service.clone(), data.id));
+                        (moved, data.view.selected_global_index())
+                    }
+                };
+                // The engine's highlight follows the page the wheel showed,
+                // so the next arrow key steps from the row the user sees
+                // instead of from the row on the page they left.
+                if let (Some((service, id)), Some(index)) = (moved, index) {
+                    if !super::service::select_candidate(&service, id, index) {
+                        // SAFETY: as above.
+                        let data = unsafe { &mut *pointer.cast_mut() };
+                        data.paint(hwnd);
+                    }
                 }
             }
             LRESULT(0)
@@ -661,7 +677,21 @@ unsafe extern "system" fn window_proc(
                 match data.popup.hit_test(x, y) {
                     Some(HitTarget::PageDot(page)) => {
                         data.view.go_to_page(page);
-                        data.paint(hwnd);
+                        // A dot jumps the card to its page, and the engine's
+                        // highlight follows it: an arrow key then steps from
+                        // the page the user is looking at.
+                        let (id, service, index) = (
+                            data.id,
+                            data.service.clone(),
+                            data.view.selected_global_index(),
+                        );
+                        if let Some(index) = index {
+                            if !super::service::select_candidate(&service, id, index) {
+                                // SAFETY: as above.
+                                let data = unsafe { &mut *pointer.cast_mut() };
+                                data.paint(hwnd);
+                            }
+                        }
                     }
                     Some(HitTarget::Row(row)) => {
                         if let Some(index) = data.view.global_for_slot(row) {

@@ -79,14 +79,22 @@ fn moving_the_highlight_rewrites_the_preedit() {
     // leave that row on screen instead of the word the keys spelled.
     let plan = preview_replacement("আলাহ্", "আলাম").expect("a different row is an edit");
     assert_eq!(plan.composition, CompositionAction::Update);
-    assert_eq!(plan.insert, "ম");
-    // Only the divergent tail is erased: "আলা" stays where it is.
-    assert_eq!(plan.erase, 2);
+    assert_eq!(plan.insert, "আলাম");
+    // The whole word is erased and written again: a plan that kept "আলা" would
+    // be a bare insertion at the word's end, and a host can put that insertion
+    // in the wrong place.
+    assert_eq!(plan.erase, 5);
     assert!(!plan.pass_to_host);
 
-    // Two rows that share no prefix replace the whole word.
+    // A row the typed word starts is replaced just the same, never appended.
+    let plan = preview_replacement("আমার", "আমারই").expect("a longer row is an edit");
+    assert_eq!(plan.erase, 4);
+    assert_eq!(plan.insert, "আমারই");
+
+    // Two rows that share no prefix replace the whole word too.
     let plan = preview_replacement("আলাহ্", "আনাম").expect("a different row is an edit");
-    assert_eq!(plan.insert, "নাম");
+    assert_eq!(plan.insert, "আনাম");
+    assert_eq!(plan.erase, 5);
 
     // The row the engine already shows is not an edit at all, so the arrow key
     // does not rewrite the document for nothing.

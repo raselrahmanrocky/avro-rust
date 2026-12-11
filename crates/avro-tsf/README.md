@@ -166,7 +166,9 @@ browser:
     transliteration when they give none (item 19). Clicking a row commits that
     row and the document keeps the focus. In Word the click is handed to a
     queued edit session, because Word refuses a synchronous one from a window
-    procedure.
+    procedure. Moving the highlight rewrites the word in the document: the
+    chosen row is the whole of it, so `amar` and the fifth row leave
+    `আমহাঁড়ি`, never the typed word in front of it.
 18. Press Escape with a word in progress: Notepad, Word and a WinForms box drop
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
@@ -186,7 +188,9 @@ browser:
     dots on its right once the list has more than one page. `PageDown` and
     `PageUp` flip a page, the mouse wheel over the card does the same, clicking
     a dot jumps to that page, and the number row `1`–`6` commits the row with
-    that number on the page being shown. The card is as wide as the words it
+    that number on the page being shown. A wheel notch and a dot move the
+    highlight onto the new page too, so an arrow key after them steps from the
+    row you can see instead of jumping back to the page you left. The card is as wide as the words it
     shows: type `a`, then a long compound word, and watch it widen instead of
     clipping. The card is painted by `avro-ui` and only blitted here, so it
     looks the same on every platform that hosts that crate (R-D38).
