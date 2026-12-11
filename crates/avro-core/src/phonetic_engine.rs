@@ -145,6 +145,20 @@ impl PhoneticEngine {
         avro_phonetic::translate(&self.keys)
     }
 
+    /// Tells the engine that `text` is what the document now shows for the
+    /// word in progress, without changing the keys.
+    ///
+    /// A shell that let the user pick another spelling with the arrow keys
+    /// rewrites the composition itself. The next keystroke is still a diff
+    /// against what is on screen, so the engine has to be told what that is;
+    /// otherwise its next edit erases the word it expected instead of the one
+    /// the user is looking at. The keys stay as typed, so the pick still
+    /// names the same word for Space, Enter and the tables.
+    pub fn adopt(&mut self, text: &str) {
+        self.shown = text.to_owned();
+        self.screen = self.render(text);
+    }
+
     /// Drops the half-typed word, keeping the committed text.
     pub(crate) fn finish_word(&mut self) {
         self.keys.clear();
@@ -739,6 +753,32 @@ mod tests {
 
         assert!(!edit.swallow);
         assert!(engine.keys().is_empty());
+    }
+
+    #[test]
+    fn an_adopted_preview_is_what_the_next_key_erases() {
+        // The shell may show another spelling than the one the keys spell: the
+        // row the user moved to in the candidate list. The next keystroke is
+        // still a diff against the screen, so it has to erase the adopted word
+        // and not the one its own keys would have produced.
+        let mut engine = engine();
+        type_keys(&mut engine, "ko");
+        let own = engine.render(&engine.preview());
+        let chosen = "আমি";
+        assert_ne!(own, chosen);
+
+        engine.adopt(chosen);
+        // The keys still name the word, so a commit after the pick still
+        // records it under what the user typed.
+        assert_eq!(engine.keys(), "ko");
+
+        // The next edit is measured against the adopted word, not the old one.
+        let edit = engine.key(KeyEvent::key(VK_BACK, Phase::Down));
+        assert!(edit.erase > 0, "{edit:?}");
+        assert!(
+            edit.erase <= chosen.encode_utf16().count() as u32,
+            "the erase must stay inside the word on screen: {edit:?}"
+        );
     }
 
     #[test]

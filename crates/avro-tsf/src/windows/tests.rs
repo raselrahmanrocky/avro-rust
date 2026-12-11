@@ -22,10 +22,11 @@ use super::candidates;
 use super::display;
 use super::service::{
     TextService, chosen_space_word, empty_replacement_buffer, is_dead_key_position, modifier_bits,
-    shortcut_allowed, variant_from_flag,
+    preview_replacement, shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
+use crate::plan::CompositionAction;
 
 #[test]
 fn the_candidate_highlight_wraps_at_both_ends() {
@@ -33,6 +34,64 @@ fn the_candidate_highlight_wraps_at_both_ends() {
     assert_eq!(candidates::stepped(2, 1, 3), 0);
     assert_eq!(candidates::stepped(1, 1, 3), 2);
     assert_eq!(candidates::stepped(0, 1, 0), 0);
+}
+
+#[test]
+fn moving_the_highlight_rewrites_the_preedit() {
+    // The list under "আলাহ্" is the word in progress, so taking a row has to
+    // leave that row on screen instead of the word the keys spelled.
+    let plan = preview_replacement("আলাহ্", "আলাম").expect("a different row is an edit");
+    assert_eq!(plan.composition, CompositionAction::Update);
+    assert_eq!(plan.insert, "ম");
+    // Only the divergent tail is erased: "আলা" stays where it is.
+    assert_eq!(plan.erase, 2);
+    assert!(!plan.pass_to_host);
+
+    // Two rows that share no prefix replace the whole word.
+    let plan = preview_replacement("আলাহ্", "আনাম").expect("a different row is an edit");
+    assert_eq!(plan.insert, "নাম");
+
+    // The row the engine already shows is not an edit at all, so the arrow key
+    // does not rewrite the document for nothing.
+    assert!(preview_replacement("আলাম", "আলাম").is_none());
+}
+
+#[test]
+fn pressing_the_arrow_again_replaces_the_row_instead_of_appending_it() {
+    // Holding Down walks the list. Each step has to replace the row the
+    // composition shows, which after the first step is no longer the word the
+    // keys spell: diffing against the keys would erase the wrong units and grow
+    // the line into "আমারআমরআমরআহ্মহামি...".
+    let keys_word = "আমার";
+    let rows = ["আমার", "আমারই", "হামার", "হামারি", "আময়াঁড়ি", "অমরত্ম্য"];
+
+    // Applies a plan the way the host does: `erase` counts UTF-16 units from
+    // the end of the composition, `insert` is what replaces them.
+    let apply = |shown: &str, erase: u32, insert: &str| {
+        let units: Vec<u16> = shown.encode_utf16().collect();
+        let kept = units.len() - erase as usize;
+        String::from_utf16(&units[..kept]).expect("prefix stays valid") + insert
+    };
+
+    let mut shown = keys_word.to_owned();
+    for row in &rows[1..] {
+        let plan = preview_replacement(&shown, row).expect("every row differs");
+        shown = apply(&shown, plan.erase, &plan.insert);
+        assert_eq!(shown, *row, "the composition must hold exactly the row");
+    }
+
+    // The final line is a single word, not the rows concatenated.
+    assert_eq!(shown, "অমরত্ম্য");
+}
+
+#[test]
+fn the_preedit_erase_is_counted_in_utf16_units() {
+    // TSF ranges and the engine's erase counts are UTF-16 units, so a
+    // character outside the basic plane costs two and must not be counted as
+    // its UTF-8 or UTF-32 length.
+    let plan = preview_replacement("😀", "ক").expect("a different row is an edit");
+    assert_eq!(plan.erase, 2);
+    assert_eq!(plan.insert, "ক");
 }
 
 #[test]

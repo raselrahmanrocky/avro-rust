@@ -216,6 +216,18 @@ impl Session {
         }
     }
 
+    /// Tells the engine what the document now shows for the word in progress.
+    ///
+    /// A shell that previews a different spelling (the row the user moved to
+    /// with the arrow keys) rewrites the composition itself, so the engine's
+    /// next diff has to start from that text rather than from the word its own
+    /// keys spelled.
+    pub fn adopt_preview(&mut self, text: &str) {
+        if let ActiveEngine::Phonetic(engine) = &mut self.engine {
+            engine.adopt(text);
+        }
+    }
+
     /// The candidate list for the word being typed.
     ///
     /// Only the phonetic engine has one: a fixed layout types what its layout

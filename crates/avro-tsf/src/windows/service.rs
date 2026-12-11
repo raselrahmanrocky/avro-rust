@@ -165,6 +165,12 @@ struct ContextState {
     /// the highlighted row only after an explicit move; otherwise the tables
     /// and the engine preview keep deciding the committed word.
     suggestion_moved: bool,
+    /// The word the composition currently shows, once the arrow keys put
+    /// something there other than what the typed keys spell. A row picked from
+    /// the list replaces the word, and the next row has to be diffed against
+    /// the word on screen -- not against the one the keys would produce, which
+    /// is no longer there.
+    previewed: Option<String>,
 }
 
 /// Everything one activation owns. Guarded by a single mutex; the text service,
@@ -209,6 +215,7 @@ impl State {
             context.pending_punctuation = None;
             context.suggestion = None;
             context.suggestion_moved = false;
+            context.previewed = None;
         }
         self.candidates.hide();
     }
@@ -274,6 +281,93 @@ const fn end_plan() -> RangePlan {
         insert: String::new(),
         composition: CompositionAction::End,
         pass_to_host: false,
+    }
+}
+
+/// The plan that shows `text` in the composition instead of the typed word.
+///
+/// The composition is the word in progress, and the list's highlight is what a
+/// commit would leave behind, so an arrow key is a preview: replace the units
+/// the composition shows for the word with the chosen row. The erase count
+/// comes from the same prefix diff every keystroke uses, measured on the
+/// rendered strings, so a Bijoy (ANSI) session erases Bijoy bytes rather than
+/// Unicode units.
+///
+/// The diff is against the word the composition *shows*, which after one arrow
+/// is no longer the word the keys spell: pressing the arrow again must replace
+/// that row, not append the next one to it.
+///
+/// The engine's key buffer is not touched: the typed keys still name the word,
+/// so Space and Enter commit and record the pick exactly as before.
+fn preview_plan(context: &ContextState, text: &str) -> Option<(String, RangePlan)> {
+    let keys = context.session.preview()?;
+    // What the composition holds right now: the row an earlier arrow put
+    // there, or the word the keys spell when no arrow has run yet.
+    let shown_word = context.previewed.as_deref().unwrap_or(&keys);
+    if shown_word.is_empty() || context.composition_units == 0 {
+        return None;
+    }
+    let shown = rendered(&context.session, shown_word);
+    let wanted = rendered(&context.session, text);
+    // Only the word in progress is the service's to rewrite; the units before
+    // it belong to earlier words in the same composition.
+    if units(&shown) > context.composition_units {
+        return None;
+    }
+    let plan = preview_replacement(&shown, &wanted)?;
+    // The engine adopts the word in Unicode order even in a Bijoy session: only
+    // the erase count and the on-screen text are rendered.
+    Some((text.to_owned(), plan))
+}
+
+/// The edit that turns `shown` into `wanted`: erase the mismatched tail, type
+/// what replaced it.
+///
+/// This is the same prefix diff the engine uses for a keystroke (R-D35), so the
+/// composition goes from one word to another exactly the way it would if the
+/// user had typed the row's text.
+#[must_use]
+pub(super) fn preview_replacement(shown: &str, wanted: &str) -> Option<RangePlan> {
+    let mut matched = 0usize;
+    for (old, fresh) in shown.chars().zip(wanted.chars()) {
+        if old != fresh {
+            break;
+        }
+        matched += old.len_utf8();
+    }
+    // Erase counts are UTF-16 units, the unit TSF ranges and the engine both
+    // use, so a surrogate pair is two of them.
+    let erase = units(&shown[matched..]);
+    let insert = wanted[matched..].to_owned();
+    if erase == 0 && insert.is_empty() {
+        // The row already is what the composition shows.
+        return None;
+    }
+    Some(RangePlan {
+        erase,
+        insert,
+        composition: CompositionAction::Update,
+        pass_to_host: false,
+    })
+}
+
+/// A string's length in UTF-16 code units, the unit the engine erases in.
+fn units(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// What the shell has on screen for `text` in the session's output mode.
+///
+/// A Bijoy session stores the same word as Bijoy bytes, and the erase counts
+/// are measured in those bytes, so a row taken from the list has to be rendered
+/// the same way before it can be diffed against the composition.
+fn rendered(session: &Session, text: &str) -> String {
+    match session.mode() {
+        avro_core::OutputMode::Unicode => text.to_owned(),
+        avro_core::OutputMode::Ansi => {
+            avro_core::ansi::to_ansi(text, avro_core::ansi::AnsiVariant::Bijoy2000)
+                .unwrap_or_else(|_| text.to_owned())
+        }
     }
 }
 
@@ -648,23 +742,55 @@ impl EventSink {
             .map(str::to_owned)
     }
 
-    /// Moves the highlight inside the list and repaints the popup.
-    fn move_in_list(&self, id: usize, delta: isize) -> bool {
-        let mut state = lock(&self.state);
-        let Some(context) = state.contexts.get_mut(&id) else {
-            return false;
+    /// Moves the highlight inside the list, repaints the popup and the preedit.
+    ///
+    /// The composition shows the word a commit would leave behind, so it
+    /// follows the highlight: moving a row previews that row's text instead of
+    /// leaving the previous word in the document.
+    fn move_in_list(&self, context: &ITfContext, id: usize, tid: u32, delta: isize) -> bool {
+        let plan = {
+            let mut state = lock(&self.state);
+            let next;
+            let plan;
+            {
+                let Some(context_state) = state.contexts.get_mut(&id) else {
+                    return false;
+                };
+                let Some(suggestion) = context_state.suggestion.as_mut() else {
+                    return false;
+                };
+                let len = suggestion.candidates().len();
+                if len < 2 {
+                    return false;
+                }
+                next = candidates::stepped(suggestion.selected(), delta, len);
+                suggestion.select(next);
+                let text = suggestion.selected_text().map(str::to_owned);
+                context_state.suggestion_moved = true;
+                plan = text.and_then(|text| preview_plan(context_state, &text));
+            }
+            state.candidates.set_selected(next);
+            plan
         };
-        let Some(suggestion) = context.suggestion.as_mut() else {
-            return false;
-        };
-        let len = suggestion.candidates().len();
-        if len < 2 {
-            return false;
+        if let Some((text, plan)) = plan {
+            // Same rule as typing: a failed write leaves the engine and the
+            // host disagreeing, so the word in progress is dropped rather than
+            // letting Backspace erase text the user cannot see.
+            if !request_plan(&self.state, context, tid, plan) {
+                lock(&self.state).reset_context(id);
+                self.clear_candidates();
+                return true;
+            }
+            // The engine diffs its next keystroke against what the document
+            // shows, so it has to know the row replaced the word the keys
+            // spelled. The next arrow diffs against the same place, which is
+            // why the row is also remembered for the next preview.
+            let mut state = lock(&self.state);
+            if let Some(context_state) = state.contexts.get_mut(&id) {
+                context_state.session.adopt_preview(&text);
+                context_state.previewed = Some(text);
+            }
         }
-        let next = candidates::stepped(suggestion.selected(), delta, len);
-        suggestion.select(next);
-        context.suggestion_moved = true;
-        state.candidates.set_selected(next);
         true
     }
 
@@ -773,6 +899,7 @@ impl EventSink {
             context_state.session = candidate;
             context_state.suggestion = None;
             context_state.suggestion_moved = false;
+            context_state.previewed = None;
         }
         state.candidates.hide();
         Some(TRUE)
@@ -978,6 +1105,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 pending_punctuation: None,
                 suggestion: None,
                 suggestion_moved: false,
+                previewed: None,
             });
             context_state
                 .session
@@ -991,11 +1119,11 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         };
         if self.list_shown(id) {
             if vk == VK_UP.0 as u32 {
-                self.move_in_list(id, -1);
+                self.move_in_list(&context, id, tid, -1);
                 return Ok(TRUE);
             }
             if vk == VK_DOWN.0 as u32 {
-                self.move_in_list(id, 1);
+                self.move_in_list(&context, id, tid, 1);
                 return Ok(TRUE);
             }
             if vk == VK_RETURN.0 as u32 {
@@ -1428,6 +1556,7 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
             context.pending_punctuation = None;
             context.suggestion = None;
             context.suggestion_moved = false;
+            context.previewed = None;
             context.session.reset();
         }
         state.candidates.hide();
@@ -1524,6 +1653,9 @@ fn store_context_session(
     if let Some(context_state) = state.contexts.get_mut(&id) {
         context_state.session = session;
         context_state.pending_punctuation = pending_punctuation;
+        // A typed key rewrote the composition from the engine's own buffer, so
+        // the row an arrow previewed is no longer what the document shows.
+        context_state.previewed = None;
     }
 }
 
@@ -1830,6 +1962,7 @@ fn clear_candidates(state: &Arc<Mutex<State>>) {
     for context in state.contexts.values_mut() {
         context.suggestion = None;
         context.suggestion_moved = false;
+        context.previewed = None;
     }
     state.candidates.hide();
 }
@@ -1887,6 +2020,7 @@ fn commit_candidate_text(
         context.session.reset();
         context.suggestion = None;
         context.suggestion_moved = false;
+        context.previewed = None;
     }
     state.candidates.hide();
     true
