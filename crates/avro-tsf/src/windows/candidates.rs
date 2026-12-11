@@ -18,12 +18,12 @@ use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLIP_DEFAULT_PRECIS, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
-    COLOR_WINDOWTEXT, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_QUALITY,
-    DeleteObject, EndPaint, FillRect, GetDC, GetDeviceCaps, GetMonitorInfoW, GetSysColor,
-    GetTextExtentPoint32W, HFONT, HGDIOBJ, InvalidateRect, LOGPIXELSY, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MapWindowPoints, MonitorFromRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BeginPaint, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DEFAULT_QUALITY, DeleteObject, EndPaint, FillRect, GetDC, GetDeviceCaps, GetMonitorInfoW,
+    GetSysColor, GetTextExtentPoint32W, HFONT, HGDIOBJ, InvalidateRect, LOGPIXELSY,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints, MonitorFromRect, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::TextServices::{
@@ -52,6 +52,11 @@ const PADDING: i32 = 8;
 const MAX_WIDTH: i32 = 420;
 /// The font size, in DIP.
 const FONT_SIZE: i32 = 16;
+/// The serial number font size, in DIP: smaller than the candidate text so it
+/// stays a quiet index instead of competing with the word.
+const SERIAL_FONT_SIZE: i32 = 12;
+/// The space between the serial number column and the candidate text, in DIP.
+const SERIAL_GAP: i32 = 8;
 /// The margin below the tallest sign stack, in DIP.
 const ROW_MARGIN: i32 = 12;
 /// The window class the popup registers.
@@ -207,8 +212,12 @@ struct WindowData {
     selected: usize,
     anchor: RECT,
     font: HFONT,
+    serial_font: HFONT,
     font_height: i32,
     row_height: i32,
+    /// Width of the serial number column, in pixels, measured once per list so
+    /// every candidate starts at the same X.
+    serial_width: i32,
     size: (i32, i32),
     context: SendContext,
     tid: u32,
@@ -223,9 +232,11 @@ impl WindowData {
             items: Vec::new(),
             selected: 0,
             anchor: RECT::default(),
-            font: create_font(),
+            font: create_font(FONT_SIZE),
+            serial_font: create_font(SERIAL_FONT_SIZE),
             font_height: 0,
             row_height: 0,
+            serial_width: 0,
             size: (0, 0),
             context: SendContext(context.clone()),
             tid,
@@ -239,6 +250,7 @@ impl WindowData {
         // SAFETY: a screen DC is valid for the lifetime of the measurement.
         let dc = unsafe { GetDC(Option::<HWND>::None) };
         if dc.is_invalid() {
+            self.serial_width = SERIAL_GAP;
             self.row_height = 24;
             self.size = (120, 24 * self.items.len() as i32 + 2);
             return;
@@ -261,6 +273,27 @@ impl WindowData {
                 height = height.max(size.cy);
             }
         }
+        // The serial column is measured in its own smaller font; its width is
+        // the widest number the list can show, so the column never jumps as
+        // the list grows or shrinks.
+        let serial_width = {
+            // SAFETY: the DC is live and the serial font belongs to this window.
+            let serial_old = unsafe { SelectObject(dc, HGDIOBJ::from(self.serial_font)) };
+            let label = self.items.len().max(2).to_string();
+            let wide: Vec<u16> = label.encode_utf16().collect();
+            let mut size = SIZE::default();
+            // SAFETY: the string and the size are both live for the call.
+            let measured = unsafe { GetTextExtentPoint32W(dc, &wide, &mut size) }.as_bool();
+            // SAFETY: the previous font is restored before the DC is released.
+            unsafe { SelectObject(dc, serial_old) };
+            if measured {
+                size.cx.max(scale(SERIAL_FONT_SIZE))
+            } else {
+                scale(SERIAL_FONT_SIZE)
+            }
+        };
+        self.serial_width = serial_width + scale(SERIAL_GAP);
+        width += self.serial_width;
         // SAFETY: the objects were created above and are restored now.
         unsafe {
             SelectObject(dc, old);
@@ -281,8 +314,11 @@ impl WindowData {
 
 impl Drop for WindowData {
     fn drop(&mut self) {
-        // SAFETY: the font was created by CreateFontW and is owned here.
-        let _ = unsafe { DeleteObject(HGDIOBJ::from(self.font)) };
+        // SAFETY: the fonts were created by CreateFontW and are owned here.
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ::from(self.font));
+            let _ = DeleteObject(HGDIOBJ::from(self.serial_font));
+        }
     }
 }
 
@@ -299,10 +335,10 @@ fn screen_dpi() -> i32 {
     dpi.max(96)
 }
 
-/// Creates the list font, falling back to the system face when the Bengali UI
-/// face is missing.
-fn create_font() -> HFONT {
-    let height = -(FONT_SIZE * screen_dpi() / 96);
+/// Creates a list font at `size` DIP, falling back to the system face when the
+/// Bengali UI face is missing.
+fn create_font(size: i32) -> HFONT {
+    let height = -(size * screen_dpi() / 96);
     let face: Vec<u16> = "Nirmala UI".encode_utf16().chain([0]).collect();
     // SAFETY: the face name is a live, nul-terminated string.
     unsafe {
@@ -407,6 +443,25 @@ unsafe fn paint(hwnd: HWND, data: &WindowData) {
             unsafe { FillRect(dc, &row, highlight) };
             let _ = unsafe { DeleteObject(HGDIOBJ::from(highlight)) };
         }
+        let text_top = top + (row_height - data.font_height) / 2;
+        let padding = (row_height - data.font_height).max(0) / 2 + 4;
+
+        // The serial is a quiet index in a smaller, muted font. It is drawn in
+        // its own column and every row's text starts after it, so a wide Bangla
+        // sign stack can never touch the number.
+        let serial = (index + 1).to_string();
+        let serial_wide: Vec<u16> = serial.encode_utf16().collect();
+        let serial_color = if index == data.selected {
+            COLOR_HIGHLIGHTTEXT
+        } else {
+            COLOR_GRAYTEXT
+        };
+        unsafe { SetTextColor(dc, COLORREF(GetSysColor(serial_color))) };
+        let serial_old = unsafe { SelectObject(dc, HGDIOBJ::from(data.serial_font)) };
+        let serial_top = top + (row_height - data.font_height) / 2 + (data.font_height / 6);
+        let _ = unsafe { TextOutW(dc, padding, serial_top, &serial_wide) };
+        unsafe { SelectObject(dc, serial_old) };
+
         let color = if index == data.selected {
             COLOR_HIGHLIGHTTEXT
         } else {
@@ -414,9 +469,7 @@ unsafe fn paint(hwnd: HWND, data: &WindowData) {
         };
         unsafe { SetTextColor(dc, COLORREF(GetSysColor(color))) };
         let wide: Vec<u16> = item.encode_utf16().collect();
-        let text_top = top + (row_height - data.font_height) / 2;
-        let padding = (row_height - data.font_height).max(0) / 2 + 4;
-        let _ = unsafe { TextOutW(dc, padding, text_top, &wide) };
+        let _ = unsafe { TextOutW(dc, padding + data.serial_width, text_top, &wide) };
     }
     unsafe {
         SelectObject(dc, old);
