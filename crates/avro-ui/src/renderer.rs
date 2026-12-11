@@ -30,9 +30,11 @@ pub const ITEM_RIGHT_PAD: f32 = 6.0;
 /// The fixed-width column the index number sits in.
 pub const INDEX_COL_WIDTH: f32 = 12.0;
 /// The gap between the index column and the word.
-pub const INDEX_WORD_GAP: f32 = 12.0;
-/// The rail's width on the right of the card, held for the page dots.
-pub const RIGHT_RAIL_WIDTH: f32 = 26.0;
+pub const INDEX_WORD_GAP: f32 = 5.0;
+/// The rail's width on the right of the card, held for the page dots. It is
+/// kept narrow, so a row reaches almost the card's edge and the dots sit in
+/// their own small column.
+pub const RIGHT_RAIL_WIDTH: f32 = 13.0;
 /// The padding above and below a row's line, so the row reads as a pill.
 pub const ROW_VERTICAL_PAD: f32 = 5.0;
 /// The gap between two rows.
@@ -458,9 +460,8 @@ impl CandidateRenderer {
             family: self.family,
         };
         canvas.rows(card, view, layout, &mut hit_regions);
-        // The dots go on after the rows: the rows keep the same padding on
-        // both sides, so the active row's pill runs under the rail and the
-        // pager has to stay visible over it.
+        // The dots go on after the rows, so the pager stays visible over the
+        // active row's pill however close the pill comes to the rail.
         if view.has_pages() {
             canvas.page_dots(card, view, &mut hit_regions);
         }
@@ -564,16 +565,21 @@ impl Canvas<'_> {
         let row_height = layout.row_height * scale;
         let step = row_height + ROW_GAP * scale;
         let hovered = view.hovered_in_page();
+        let rail = if view.has_pages() {
+            RIGHT_RAIL_WIDTH * scale
+        } else {
+            0.0
+        };
         let words = view.visible_slice();
         for (row, word) in words.iter().enumerate() {
             let top = card.top() + CARD_PADDING * scale + step * row as f32;
-            // The row keeps the card's padding on both sides, so a highlighted
-            // row looks centred and not lopsided. The word column still ends
-            // before the rail, so no word runs under the dots.
+            // The row keeps the card's padding on its left and stops just
+            // before the rail, so the pager keeps its own column and no word
+            // runs under the dots.
             let row_rect = Rect::from_ltrb(
                 card.left() + CARD_PADDING * scale,
                 top,
-                card.right() - CARD_PADDING * scale,
+                card.right() - CARD_PADDING * scale - rail,
                 top + row_height,
             )
             .unwrap_or(card);
@@ -1050,12 +1056,12 @@ mod tests {
     }
 
     #[test]
-    fn every_row_keeps_the_same_padding_on_both_sides() {
+    fn a_row_reaches_the_rail_but_never_the_dots() {
         let mut renderer = CandidateRenderer::new();
         let mut many = CandidateViewModel::new();
         many.set_items(eighteen(), 0);
-        // A paged card has the dot rail on its right, which must not narrow the
-        // rows: both sides of a highlighted row stay equal.
+        // A paged card gives the dots their own narrow column on the right, so
+        // a row ends just before it and never runs under a dot.
         let popup = renderer.render(&many, RenderOptions::new(ThemeMode::Dark));
         assert!(
             popup
@@ -1065,15 +1071,21 @@ mod tests {
             "the paged card draws its rail"
         );
         let left = CARD_PADDING.round() as i32;
-        let right = popup.width_px as i32 - CARD_PADDING.round() as i32;
+        let right = popup.width_px as i32 - (CARD_PADDING + RIGHT_RAIL_WIDTH).round() as i32;
         for region in popup
             .hit_regions
             .iter()
             .filter(|region| matches!(region.target, HitTarget::Row(_)))
         {
             assert_eq!(region.x, left, "row starts at the card's padding");
-            assert_eq!(region.x + region.width, right, "row ends at the padding");
+            assert_eq!(region.x + region.width, right, "row ends at the rail");
         }
+        // The rail is narrow: the row reaches nearly the card's edge.
+        assert!(popup.width_px as i32 - right <= 20);
+        // The word starts right after its number, not a column away.
+        let index_left = left as f32 + ITEM_LEFT_PAD;
+        let word_left = index_left + INDEX_COL_WIDTH + INDEX_WORD_GAP;
+        assert!(word_left - index_left <= 18.0);
     }
 
     #[test]

@@ -1813,10 +1813,11 @@ premultiplied alpha, the ink and the hit regions.
 **The width is measured, never fixed.** `card_width` is the shaped width of
 the widest word on the page plus the card's padding, the index column, the gap
 and the right area, which reserves 26 px for the page rail only when the list
-has more than one page. That rail is space inside the card, not a narrower
-row: every row keeps the card's 6 px padding on both sides, so a highlighted
-row looks centred. The word column still ends before the rail, so no word runs
-under the dots. It is clamped to 136–420 logical pixels, and a single
+has more than one page. The rail is only 13 px wide, so a row reaches almost
+the card's right edge: it starts at the 6 px left padding and ends just before
+the dots, and no word runs under them. The number and the word that follows it
+are 5 px apart, so the word starts right after its index instead of a column
+away. It is clamped to 136–420 logical pixels, and a single
 word wider than the widest card is cut with an ellipsis. A page of `আ` stays
 compact; `বিশ্ববিদ্যালয়সমূহ` expands the card. The height is the visible row
 count, so three suggestions are three rows.
