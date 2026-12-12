@@ -38,7 +38,17 @@ impl ThemeMode {
     pub fn resolve(system: Option<bool>, override_theme: Option<Self>) -> Self {
         match override_theme {
             Some(theme) => theme,
-            None => match system {
+            None => Self::resolve_preference(ThemePreference::Auto, system),
+        }
+    }
+
+    /// The theme a [`ThemePreference`] asks for, given what the system reports.
+    #[must_use]
+    pub fn resolve_preference(preference: ThemePreference, system: Option<bool>) -> Self {
+        match preference {
+            ThemePreference::Light => Self::Light,
+            ThemePreference::Dark => Self::Dark,
+            ThemePreference::Auto => match system {
                 Some(light) => Self::from_light_apps(light),
                 None => Self::Light,
             },
@@ -51,6 +61,58 @@ impl ThemeMode {
         match self {
             Self::Light => Palette::LIGHT,
             Self::Dark => Palette::DARK,
+        }
+    }
+}
+
+/// What the user asked the card to look like.
+///
+/// [`Auto`](Self::Auto) follows the operating system, which is what a Windows
+/// shell should default to; the other two let a user keep the card readable on
+/// a desktop whose theme they do not want to change (R-D41).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePreference {
+    /// Follow the operating system's light or dark application setting.
+    #[default]
+    Auto,
+    /// Always draw the light card.
+    Light,
+    /// Always draw the dark card.
+    Dark,
+}
+
+impl ThemePreference {
+    /// The theme this preference asks for, given what the system reports.
+    ///
+    /// This is [`ThemeMode::resolve_preference`] under another name, which is
+    /// the call a shell makes when it holds a preference rather than an
+    /// override.
+    #[must_use]
+    pub fn resolve(self, system: Option<bool>) -> ThemeMode {
+        ThemeMode::resolve_preference(self, system)
+    }
+
+    /// The preference a theme name asks for, case-insensitively.
+    ///
+    /// This is how a shell turns a configuration value into a preference:
+    /// `"auto"`, `"light"` and `"dark"` are the three the user can write, and
+    /// anything else is refused so a typo cannot silently force a theme.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "auto" | "system" => Some(Self::Auto),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+}
+
+impl From<ThemeMode> for ThemePreference {
+    fn from(theme: ThemeMode) -> Self {
+        match theme {
+            ThemeMode::Light => Self::Light,
+            ThemeMode::Dark => Self::Dark,
         }
     }
 }
@@ -119,19 +181,24 @@ impl Rgba {
 /// over an ice-blue surface with the dark text, and the dark card is the same
 /// shape over slate with the light text. Only the active row and the text
 /// change sides.
+///
+/// There is no shadow in this design. The card's edge is defined by the
+/// translucent surface over the desktop and the 1 px [`border`](Self::border)
+/// just inside it, so the bitmap the shell blits is exactly the card: no
+/// shadow margin, and `card_inset_px` is always zero (R-D41).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     /// The card's surface, alpha included so the desktop shows through.
     pub surface: Rgba,
     /// The hairline drawn just inside the card's edge.
     pub border: Rgba,
-    /// The active row's pill.
+    /// The 1 px highlight along the card's top inner edge. The reference card
+    /// has one on its dark theme only; the light theme's is transparent.
+    pub top_highlight: Rgba,
+    /// The active row's pill, drawn flat.
     pub row_active: Rgba,
     /// The hint a row shows while the pointer is over it.
     pub row_hover: Rgba,
-    /// The soft halo drawn just under the active row, so the pill lifts off
-    /// the surface.
-    pub row_shadow: Rgba,
     /// A plain row's word.
     pub text: Rgba,
     /// The active row's word.
@@ -142,6 +209,8 @@ pub struct Palette {
     pub accent: Rgba,
     /// A page dot that is not the current page.
     pub dot: Rgba,
+    /// A page dot the pointer is over.
+    pub dot_hover: Rgba,
 }
 
 impl Palette {
@@ -149,36 +218,54 @@ impl Palette {
     /// value on both surfaces, which is what makes the two read as one design.
     pub const ACCENT: Rgba = Rgba::rgb(0xf4, 0x6e, 0x31);
 
-    /// The soft cool off-white card over a light desktop.
+    /// The soft cool off-white card over a light desktop
+    /// (`ai_studio_code(1).html`, `.theme-soft-light`).
     pub const LIGHT: Self = Self {
-        // `rgba(239, 243, 247, 0.96)` from the reference card.
-        surface: Rgba::new(0xef, 0xf3, 0xf7, 0xf5),
-        border: Rgba::new(0x00, 0x00, 0x00, 0x14),
-        row_active: Rgba::rgb(0xff, 0xff, 0xff),
-        row_hover: Rgba::new(0xff, 0xff, 0xff, 0x94),
-        // `0 1px 3px rgba(15, 23, 42, 0.07)` under the white pill.
-        row_shadow: Rgba::new(0x0f, 0x17, 0x2a, 0x12),
-        text: Rgba::rgb(0x1e, 0x29, 0x3b),
-        text_active: Rgba::rgb(0x0f, 0x17, 0x2a),
-        index: Rgba::rgb(0x64, 0x74, 0x8b),
+        // `background: rgba(239, 243, 247, 0.96)`.
+        surface: Rgba::new(239, 243, 247, 245),
+        // `border: 1px solid rgba(0, 0, 0, 0.08)`.
+        border: Rgba::new(0, 0, 0, 20),
+        // The light card has no top highlight.
+        top_highlight: Rgba::new(255, 255, 255, 0),
+        // `.ime-item.is-active { background: #ffffff; color: #0f172a }`.
+        row_active: Rgba::rgb(255, 255, 255),
+        // `.ime-item:hover { background: rgba(255, 255, 255, 0.58) }`.
+        row_hover: Rgba::new(255, 255, 255, 148),
+        // `.theme-soft-light { color: #1e293b }`.
+        text: Rgba::rgb(30, 41, 59),
+        text_active: Rgba::rgb(15, 23, 42),
+        // `.ime-index { color: #64748b }`.
+        index: Rgba::rgb(100, 116, 139),
         accent: Self::ACCENT,
-        dot: Rgba::rgb(0xbc, 0xc3, 0xcc),
+        // `.ime-dot { background: #bcc3cc }`.
+        dot: Rgba::rgb(188, 195, 204),
+        // `.ime-dot:hover { background: #94a3b8 }`.
+        dot_hover: Rgba::rgb(148, 163, 184),
     };
 
-    /// The soft dark slate card over a dark desktop.
+    /// The soft dark slate card over a dark desktop
+    /// (`ai_studio_code(1).html`, `.theme-soft-dark`).
     pub const DARK: Self = Self {
-        // `rgba(34, 38, 46, 0.94)` from the reference card.
-        surface: Rgba::new(0x22, 0x26, 0x2e, 0xf0),
-        border: Rgba::new(0xff, 0xff, 0xff, 0x17),
-        row_active: Rgba::rgb(0x33, 0x3a, 0x47),
-        row_hover: Rgba::new(0xff, 0xff, 0xff, 0x0f),
-        // `0 1px 4px rgba(0, 0, 0, 0.25)` under the raised pill.
-        row_shadow: Rgba::new(0x00, 0x00, 0x00, 0x40),
-        text: Rgba::rgb(0xe2, 0xe8, 0xf0),
-        text_active: Rgba::rgb(0xff, 0xff, 0xff),
-        index: Rgba::rgb(0x94, 0xa3, 0xb8),
+        // `background: rgba(34, 38, 46, 0.94)`.
+        surface: Rgba::new(34, 38, 46, 240),
+        // `border: 1px solid rgba(255, 255, 255, 0.09)`.
+        border: Rgba::new(255, 255, 255, 23),
+        // `inset 0 1px 0 rgba(255, 255, 255, 0.05)`.
+        top_highlight: Rgba::new(255, 255, 255, 13),
+        // `.ime-item.is-active { background: #333a47; color: #ffffff }`.
+        row_active: Rgba::rgb(51, 58, 71),
+        // `.ime-item:hover { background: rgba(255, 255, 255, 0.06) }`.
+        row_hover: Rgba::new(255, 255, 255, 15),
+        // `.theme-soft-dark { color: #e2e8f0 }`.
+        text: Rgba::rgb(226, 232, 240),
+        text_active: Rgba::rgb(255, 255, 255),
+        // `.ime-index { color: #94a3b8 }`.
+        index: Rgba::rgb(148, 163, 184),
         accent: Self::ACCENT,
-        dot: Rgba::rgb(0x52, 0x5b, 0x6b),
+        // `.ime-dot { background: #525b6b }`.
+        dot: Rgba::rgb(82, 91, 107),
+        // `.ime-dot:hover { background: #7c879b }`.
+        dot_hover: Rgba::rgb(124, 135, 155),
     };
 }
 
@@ -202,6 +289,7 @@ pub struct CandidateViewModel {
     page: usize,
     active_in_page: usize,
     hovered_in_page: Option<usize>,
+    hovered_page: Option<usize>,
 }
 
 impl Default for CandidateViewModel {
@@ -220,6 +308,7 @@ impl CandidateViewModel {
             page: 0,
             active_in_page: 0,
             hovered_in_page: None,
+            hovered_page: None,
         }
     }
 
@@ -235,6 +324,7 @@ impl CandidateViewModel {
         self.page = 0;
         self.active_in_page = 0;
         self.hovered_in_page = None;
+        self.hovered_page = None;
         self
     }
 
@@ -256,6 +346,7 @@ impl CandidateViewModel {
         self.page = target / self.page_size();
         self.active_in_page = target % self.page_size();
         self.hovered_in_page = None;
+        self.hovered_page = None;
     }
 
     /// The candidates, in the engine's order.
@@ -418,6 +509,7 @@ impl CandidateViewModel {
             .active_in_page
             .min(self.visible_slice().len().saturating_sub(1));
         self.hovered_in_page = None;
+        self.hovered_page = None;
     }
 
     /// Turns the wheel over the card into page flips, one page at a time.
@@ -490,12 +582,34 @@ impl CandidateViewModel {
         true
     }
 
+    /// The page dot the pointer is over, if it is over one.
+    #[must_use]
+    pub fn hovered_page(&self) -> Option<usize> {
+        self.hovered_page
+    }
+
+    /// Records which page dot the pointer is over, or that it left the rail.
+    ///
+    /// Answers whether the target changed, the same contract as
+    /// [`set_hovered`](Self::set_hovered): the dot under the pointer brightens
+    /// to the reference card's hover colour, and the card is only repainted
+    /// when that answer changes, so moving across the rail does not repaint.
+    pub fn set_hovered_page(&mut self, page: Option<usize>) -> bool {
+        let page = page.filter(|page| *page < self.total_pages());
+        if page == self.hovered_page {
+            return false;
+        }
+        self.hovered_page = page;
+        true
+    }
+
     /// Clears the list and the selection, which is what hiding the window does.
     pub fn clear(&mut self) {
         self.items.clear();
         self.page = 0;
         self.active_in_page = 0;
         self.hovered_in_page = None;
+        self.hovered_page = None;
     }
 
     /// Whether there is a list to show.
@@ -817,5 +931,95 @@ mod tests {
         assert_eq!(Palette::DARK.surface.rgba(), [0x22, 0x26, 0x2e, 240]);
         assert_eq!(Palette::DARK.row_active.rgba(), [0x33, 0x3a, 0x47, 255]);
         assert_eq!(Palette::LIGHT.index.rgba(), [0x64, 0x74, 0x8b, 255]);
+    }
+
+    /// Every channel of both themes, as the reference CSS writes them. This is
+    /// the one place the design's colours are pinned, so a change to any of
+    /// them fails here rather than in a screenshot (R-D41).
+    #[test]
+    fn every_palette_channel_matches_the_reference_card() {
+        let light = Palette::LIGHT;
+        // `.theme-soft-light` + `.ime-item` + `.ime-index` + `.ime-dot`.
+        assert_eq!(light.surface.rgba(), [239, 243, 247, 245], "light surface");
+        assert_eq!(light.border.rgba(), [0, 0, 0, 20], "light border");
+        assert_eq!(light.row_active.rgba(), [255, 255, 255, 255], "light pill");
+        assert_eq!(light.row_hover.rgba(), [255, 255, 255, 148], "light hover");
+        assert_eq!(light.text.rgba(), [30, 41, 59, 255], "light word");
+        assert_eq!(light.text_active.rgba(), [15, 23, 42, 255], "light active");
+        assert_eq!(light.index.rgba(), [100, 116, 139, 255], "light index");
+        assert_eq!(light.accent.rgba(), [244, 110, 49, 255], "light accent");
+        assert_eq!(light.dot.rgba(), [188, 195, 204, 255], "light dot");
+        assert_eq!(
+            light.dot_hover.rgba(),
+            [148, 163, 184, 255],
+            "light dot hover"
+        );
+
+        let dark = Palette::DARK;
+        assert_eq!(dark.surface.rgba(), [34, 38, 46, 240], "dark surface");
+        assert_eq!(dark.border.rgba(), [255, 255, 255, 23], "dark border");
+        assert_eq!(
+            dark.top_highlight.rgba(),
+            [255, 255, 255, 13],
+            "dark top inset highlight"
+        );
+        assert_eq!(dark.row_active.rgba(), [51, 58, 71, 255], "dark pill");
+        assert_eq!(dark.row_hover.rgba(), [255, 255, 255, 15], "dark hover");
+        assert_eq!(dark.text.rgba(), [226, 232, 240, 255], "dark word");
+        assert_eq!(dark.text_active.rgba(), [255, 255, 255, 255], "dark active");
+        assert_eq!(dark.index.rgba(), [148, 163, 184, 255], "dark index");
+        assert_eq!(dark.accent.rgba(), [244, 110, 49, 255], "dark accent");
+        assert_eq!(dark.dot.rgba(), [82, 91, 107, 255], "dark dot");
+        assert_eq!(
+            dark.dot_hover.rgba(),
+            [124, 135, 155, 255],
+            "dark dot hover"
+        );
+
+        // The light theme has no top highlight: the pass is skipped for it.
+        assert_eq!(light.top_highlight.a, 0);
+        // The two themes differ only where the design says they do.
+        assert_eq!(light.accent, dark.accent);
+        assert_eq!(light.border.a, 20);
+        assert_eq!(dark.border.a, 23);
+    }
+
+    #[test]
+    fn the_accent_is_the_same_orange_in_both_themes() {
+        assert_eq!(Palette::ACCENT.rgba(), [244, 110, 49, 255]);
+        assert_eq!(Palette::LIGHT.accent, Palette::DARK.accent);
+    }
+
+    #[test]
+    fn a_preference_answers_the_theme_it_names() {
+        // `Auto` follows the system, which is what Windows reports through
+        // `AppsUseLightTheme`; the other two ignore it (R-D41).
+        for system in [Some(true), Some(false), None] {
+            assert_eq!(
+                ThemePreference::Auto.resolve(system),
+                ThemeMode::resolve(system, None),
+                "auto follows the system"
+            );
+            assert_eq!(ThemePreference::Light.resolve(system), ThemeMode::Light);
+            assert_eq!(ThemePreference::Dark.resolve(system), ThemeMode::Dark);
+        }
+        // The names a configuration value may carry.
+        assert_eq!(ThemePreference::parse("auto"), Some(ThemePreference::Auto));
+        assert_eq!(
+            ThemePreference::parse("Light"),
+            Some(ThemePreference::Light)
+        );
+        assert_eq!(
+            ThemePreference::parse(" DARK "),
+            Some(ThemePreference::Dark)
+        );
+        assert_eq!(
+            ThemePreference::parse("system"),
+            Some(ThemePreference::Auto)
+        );
+        // A typo must not silently force one theme.
+        assert_eq!(ThemePreference::parse("ligth"), None);
+        assert_eq!(ThemePreference::parse(""), None);
+        assert_eq!(ThemePreference::default(), ThemePreference::Auto);
     }
 }

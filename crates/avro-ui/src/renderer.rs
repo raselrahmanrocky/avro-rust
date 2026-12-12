@@ -9,6 +9,8 @@
 //! Nothing here is measured against a fixed width. The card is as wide as the
 //! widest word it is showing, shaped by the same shaper that paints it, so a
 //! page of one-letter words is compact and a page of compound words expands.
+//! There is no design cap: only the monitor's own work area, which the shell
+//! passes in, can keep a word from being drawn in full (R-D42).
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
 use tiny_skia::{BlendMode, FillRule, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
@@ -17,31 +19,56 @@ use crate::candidate_model::{CandidateViewModel, Palette, Rgba, ThemeMode, Width
 
 /// The card's corner radius, in logical pixels.
 pub const CARD_RADIUS: f32 = 12.0;
-/// The padding between the card's edge and the first row.
+/// The card's padding on its top, bottom and left, and on its right when the
+/// page rail is not drawn. The reference card is `padding: 6px 18px 6px 6px`,
+/// so a paged card keeps [`CARD_PADDING_PAGED`] on its right instead.
 pub const CARD_PADDING: f32 = 6.0;
+/// The card's padding on its right when the page dots are drawn. The reference
+/// card reserves this band for the rail, which lets a row stop 18 px short of
+/// the card's edge and leaves the dots their own column.
+pub const CARD_PADDING_PAGED: f32 = 18.0;
 /// The narrowest card, so a page of one-letter words still looks balanced.
 pub const MIN_LOGICAL_WIDTH: f32 = 136.0;
+/// The widest the card may grow when the caller names no monitor limit.
+///
+/// This is a **safety guard, not a design cap**: a card wider than this is
+/// almost certainly a word longer than any screen, and a bitmap that wide is a
+/// wasted allocation. The host shell passes the real limit — the work area of
+/// the monitor the popup is on — through
+/// [`RenderOptions::with_max_width`], so a long word expands to its full width
+/// on screen and only a word wider than the whole screen is ever shortened
+/// (R-D42).
+pub const FALLBACK_MAX_LOGICAL_WIDTH: f32 = 900.0;
+/// The extra room a measured word is given, in logical pixels.
+///
+/// `cosmic-text` reports fractional advance widths and the card is painted on a
+/// device-pixel grid, so a word measured at exactly its width can lose its last
+/// vowel sign to rounding. Two pixels of slack is far below anything a reader
+/// notices and far above any rounding error.
+pub const WIDTH_SLACK: f32 = 2.0;
 /// The shortest card. A page of one row is still a card, not a sliver.
 pub const MIN_LOGICAL_HEIGHT: f32 = 44.0;
-/// The widest card; a word wider than this is truncated with an ellipsis.
-pub const MAX_LOGICAL_WIDTH: f32 = 420.0;
-/// The padding a row keeps on its left, before the index column.
-pub const ITEM_LEFT_PAD: f32 = 12.0;
-/// The padding between a word and the card's right edge when there is no rail.
-pub const ITEM_RIGHT_PAD: f32 = 6.0;
-/// The fixed-width column the index number sits in.
+/// The distance from a row's left edge to the index numeral, in logical pixels.
+///
+/// The reference row is `padding: 6px 12px` and its index carries
+/// `margin-left: -3px`, so the numeral starts 9 px inside the row.
+pub const ITEM_LEFT_PAD: f32 = 9.0;
+/// The row's own padding on its right, which is what keeps a word clear of the
+/// pill's edge: `padding: 6px 12px`.
+pub const ITEM_RIGHT_PAD: f32 = 12.0;
+/// The fixed-width column the index number sits in (`width: 12px`).
 pub const INDEX_COL_WIDTH: f32 = 12.0;
-/// The gap between the index column and the word.
-pub const INDEX_WORD_GAP: f32 = 5.0;
-/// The rail's width on the right of the card, held for the page dots. It is
-/// kept narrow, so a row reaches almost the card's edge and the dots sit in
-/// their own small column.
-pub const RIGHT_RAIL_WIDTH: f32 = 13.0;
-/// The room a paged card keeps between the end of a row and its right edge:
-/// the row's own padding plus the dot rail. The reference card keeps 18 px
-/// there; this is 19, inside the 18-26 px range that leaves the dots clear of
-/// the words.
-pub const RIGHT_RAIL_MARGIN: f32 = ITEM_RIGHT_PAD + RIGHT_RAIL_WIDTH;
+/// The gap between the index column and the word: the reference row's `gap:
+/// 12px` less the word's `margin-left: -5px`.
+pub const INDEX_WORD_GAP: f32 = 7.0;
+/// The distance from a row's right edge to the card's right edge when the page
+/// dots are drawn. The reference card's `.ime-popup` is
+/// `padding: 6px 18px 6px 6px`, so the pill stops 18 px short of the card and
+/// the dots get that band to themselves.
+pub const RIGHT_RAIL_MARGIN: f32 = CARD_PADDING_PAGED;
+/// The gap between the card's right edge and a page dot's right edge
+/// (`right: 9px` in the reference card).
+pub const DOT_RIGHT_INSET: f32 = 9.0;
 /// The padding above and below a row's line, so the row reads as a pill.
 pub const ROW_VERTICAL_PAD: f32 = 6.0;
 /// The gap between two rows.
@@ -52,7 +79,7 @@ pub const ROW_RADIUS: f32 = 7.0;
 pub const ACCENT_PILL_WIDTH: f32 = 3.5;
 /// The accent pill's height.
 pub const ACCENT_PILL_HEIGHT: f32 = 15.0;
-/// The accent pill's distance from the row's edge.
+/// The accent pill's distance from the row's edge (`left: 3px`).
 pub const ACCENT_PILL_INSET: f32 = 3.0;
 /// A page dot's diameter.
 pub const PAGE_DOT: f32 = 6.0;
@@ -60,13 +87,12 @@ pub const PAGE_DOT: f32 = 6.0;
 pub const PAGE_DOT_ACTIVE: f32 = 10.0;
 /// The gap between two page dots.
 pub const PAGE_DOT_GAP: f32 = 6.0;
-/// The word's font size.
-pub const FONT_SIZE: f32 = 17.0;
-/// The index's font size.
-pub const INDEX_FONT_SIZE: f32 = 12.0;
-/// The line height as a multiple of the font size: Bengali stacks signs below
-/// the baseline, so a row is roomier than a Latin one would need.
-pub const LINE_HEIGHT_SCALE: f32 = 1.48;
+/// The word's font size: the reference card sets `.ime-word` at `1.05rem`.
+pub const FONT_SIZE: f32 = 16.8;
+/// The index's font size: `.ime-index` is `0.78rem`.
+pub const INDEX_FONT_SIZE: f32 = 12.5;
+/// The line height as a multiple of the font size (`line-height: 1.45`).
+pub const LINE_HEIGHT_SCALE: f32 = 1.45;
 /// The font weight a plain row's word is set in.
 pub const FONT_WEIGHT: u16 = 400;
 /// The font weight the active row's word is set in.
@@ -142,6 +168,13 @@ pub struct RenderedPopup {
     pub pixels_rgba: Vec<u8>,
     /// Every place a click can land, scaled to the bitmap.
     pub hit_regions: Vec<HitRegion>,
+    /// Whether any row was shortened to fit, with the ellipsis that marks it.
+    ///
+    /// This happens only when a word is wider than the room the host's work
+    /// area leaves for it, never because of a design cap (R-D42). A shell can
+    /// use it to tell "the word did not fit the screen" from "the card is
+    /// showing the whole word".
+    pub truncated: bool,
 }
 
 impl RenderedPopup {
@@ -190,6 +223,10 @@ pub struct RenderOptions {
     pub scale_factor: f32,
     /// How the width is decided when the list has more than one page.
     pub width_policy: WidthSizingPolicy,
+    /// The widest the card may be, in **physical** pixels, when the host knows
+    /// the monitor's work area. `None` means the caller named no limit and only
+    /// [`FALLBACK_MAX_LOGICAL_WIDTH`] applies.
+    pub max_width_px: Option<u32>,
 }
 
 impl RenderOptions {
@@ -200,6 +237,7 @@ impl RenderOptions {
             theme,
             scale_factor: 1.0,
             width_policy: WidthSizingPolicy::FitVisiblePage,
+            max_width_px: None,
         }
     }
 
@@ -216,6 +254,32 @@ impl RenderOptions {
         self.width_policy = width_policy;
         self
     }
+
+    /// The same options limited to a monitor's work area, in physical pixels.
+    ///
+    /// A host shell measures its work area once per paint, so a long word
+    /// expands to its full width and only a word wider than the screen itself is
+    /// ever shortened (R-D42).
+    #[must_use]
+    pub fn with_max_width(mut self, max_width_px: Option<u32>) -> Self {
+        self.max_width_px = max_width_px;
+        self
+    }
+
+    /// The widest the card may be, in logical pixels.
+    ///
+    /// The host's physical limit is converted back to the design's units, so the
+    /// layout stays in one space. A limit narrower than
+    /// [`MIN_LOGICAL_WIDTH`] is widened to it: a card that cannot show one row
+    /// is not a card.
+    #[must_use]
+    fn max_logical_width(self) -> f32 {
+        let scale = sanitized_scale(self.scale_factor);
+        match self.max_width_px {
+            Some(px) => (px as f32 / scale).max(MIN_LOGICAL_WIDTH),
+            None => FALLBACK_MAX_LOGICAL_WIDTH,
+        }
+    }
 }
 
 /// The card's geometry for one render, in logical pixels.
@@ -227,6 +291,9 @@ struct CardLayout {
     /// The height the visible rows take, which is what a card draws when the
     /// page rail asks for nothing more.
     rows_height: f32,
+    /// The distance from the row's right edge to the card's right edge: the
+    /// card's own padding, which is the band the page dots sit in.
+    right_pad: f32,
     /// The widest word the card can show before it truncates.
     word_width: f32,
 }
@@ -359,16 +426,15 @@ impl CandidateRenderer {
 
     /// Shapes `text` at `size` and answers its buffer together with its widest
     /// line, in the buffer's own units.
+    ///
+    /// The buffer is given **no** width and no height, so `cosmic-text` lays the
+    /// text out on one unconstrained line. A width here would let the shaper
+    /// wrap or clip during measurement, and the card would then size itself to a
+    /// truncated word and draw it truncated (R-D42).
     fn shape(&mut self, text: &str, size: f32, weight: u16) -> (Buffer, f32) {
         let metrics = Metrics::new(size, size * LINE_HEIGHT_SCALE);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        // A word wider than the card is truncated by the caller, so the buffer
-        // is given room instead of a width to wrap at.
-        buffer.set_size(
-            &mut self.font_system,
-            Some(MAX_LOGICAL_WIDTH * 8.0),
-            Some(size * 4.0),
-        );
+        buffer.set_size(&mut self.font_system, None, None);
         let attrs = Attrs::new()
             .family(Family::Name(self.family))
             .weight(cosmic_text::Weight(weight));
@@ -390,15 +456,23 @@ impl CandidateRenderer {
     /// The widest word on each page, in logical pixels, shaped so the answer is
     /// what will be painted.
     ///
-    /// Every word is measured at the active row's weight: the heavier face is
-    /// the wider one, so a card sized for it fits the plain rows too and the
-    /// highlighted row is never the one that has to be cut.
+    /// Each word is measured at **both** row weights and the wider answer is
+    /// kept: the active row is set heavier than a plain one, and a face is not
+    /// guaranteed to be wider at the heavier weight for every glyph, so taking
+    /// the maximum is what stops an arrow key moving onto a long word and
+    /// clipping it. The answer is `ceil`ed and given [`WIDTH_SLACK`] of breathing
+    /// room, so a subpixel difference between measuring and painting can never
+    /// cut the last vowel sign off a Bengali word.
     fn page_widths(&mut self, items: &[String], page_size: usize) -> Vec<f32> {
         items
             .chunks(page_size.max(1))
             .map(|page| {
                 page.iter()
-                    .map(|word| self.shape(word, FONT_SIZE, FONT_WEIGHT_ACTIVE).1)
+                    .map(|word| {
+                        let plain = self.shape(word, FONT_SIZE, FONT_WEIGHT).1;
+                        let active = self.shape(word, FONT_SIZE, FONT_WEIGHT_ACTIVE).1;
+                        plain.max(active).ceil() + WIDTH_SLACK
+                    })
                     .fold(0.0_f32, f32::max)
             })
             .collect()
@@ -409,23 +483,39 @@ impl CandidateRenderer {
         view: &CandidateViewModel,
         width_policy: WidthSizingPolicy,
         page_widths: &[f32],
+        max_width: f32,
     ) -> CardLayout {
         // The rail is a page count's business, not a page's: a one-page list
         // keeps the symmetric padding however many rows it has.
         let paged = view.has_pages();
-        let rail = if paged { RIGHT_RAIL_WIDTH } else { 0.0 };
-        let chrome =
-            CARD_PADDING + ITEM_LEFT_PAD + INDEX_COL_WIDTH + INDEX_WORD_GAP + ITEM_RIGHT_PAD;
+        // The distance from the row's right edge to the card's edge: the card's
+        // own right padding, which is the band the page rail lives in.
+        let right_pad = if paged {
+            CARD_PADDING_PAGED
+        } else {
+            CARD_PADDING
+        };
+        // Left of the word: the card's padding, the row's inset to its numeral,
+        // the numeral column and the gap before the word. Right of it: the
+        // row's own padding inside the pill, then the band above.
+        let left = CARD_PADDING + ITEM_LEFT_PAD + INDEX_COL_WIDTH + INDEX_WORD_GAP;
+        let chrome = left + ITEM_RIGHT_PAD + right_pad;
+        // The card is as wide as its longest word. No design cap applies: a
+        // long Bengali compound expands the card until the whole word fits,
+        // and only the monitor's own work area - which the shell passes in -
+        // can keep a word from being drawn in full (R-D42).
+        let available = (max_width - chrome).max(16.0);
         let widest = match width_policy {
             WidthSizingPolicy::FitVisiblePage => {
                 page_widths.get(view.page()).copied().unwrap_or(0.0)
             }
             WidthSizingPolicy::FitAllPages => page_widths.iter().copied().fold(0.0_f32, f32::max),
         };
-        // A single word wider than the widest card is truncated, so the room
-        // the word may use is what is left after the chrome and the rail.
-        let widest = widest.min((MAX_LOGICAL_WIDTH - chrome - rail).max(16.0));
-        let card_width = (chrome + widest + rail).clamp(MIN_LOGICAL_WIDTH, MAX_LOGICAL_WIDTH);
+        // `available` is the only thing a word is ever shortened to, and it is
+        // the screen's width, not a layout preference.
+        let widest = widest.min(available);
+        let card_width =
+            (chrome + widest).clamp(MIN_LOGICAL_WIDTH, max_width.max(MIN_LOGICAL_WIDTH));
         let rows = view.visible_slice().len().max(1) as f32;
         let row_height = FONT_SIZE * LINE_HEIGHT_SCALE + ROW_VERTICAL_PAD * 2.0;
         let rows_height = rows * row_height + (rows - 1.0) * ROW_GAP;
@@ -446,17 +536,26 @@ impl CandidateRenderer {
             card_height,
             row_height,
             rows_height,
+            right_pad,
             // The room the word column really has, which is what a word is cut
             // to: the card's own width, not the width the words asked for.
-            word_width: card_width - chrome - rail,
+            word_width: card_width - chrome,
         }
     }
 
     /// Measures the card without painting it, which is what a caller that only
     /// wants to know where the window goes asks for.
-    pub fn measure(&mut self, view: &CandidateViewModel, policy: WidthSizingPolicy) -> (f32, f32) {
+    ///
+    /// The answer is the same width [`render`](Self::render) will produce for
+    /// the same options, so a shell can size a window before it paints.
+    pub fn measure(&mut self, view: &CandidateViewModel, options: RenderOptions) -> (f32, f32) {
         let widths = self.page_widths(view.items(), view.page_size());
-        let layout = Self::layout(view, policy, &widths);
+        let layout = Self::layout(
+            view,
+            options.width_policy,
+            &widths,
+            options.max_logical_width(),
+        );
         (layout.card_width, layout.card_height)
     }
 
@@ -465,10 +564,20 @@ impl CandidateRenderer {
         let scale = sanitized_scale(options.scale_factor);
         let palette = options.theme.palette();
         let widths = self.page_widths(view.items(), view.page_size());
-        let layout = Self::layout(view, options.width_policy, &widths);
+        let layout = Self::layout(
+            view,
+            options.width_policy,
+            &widths,
+            options.max_logical_width(),
+        );
 
-        let width_px = ((layout.card_width * scale).ceil() as u32).max(1);
-        let height_px = ((layout.card_height * scale).ceil() as u32).max(1);
+        // The bitmap is the card and nothing else. Both numbers are rounded, and
+        // the card is then drawn to exactly the pixel rectangle those numbers
+        // name: `ceil`ing the bitmap while the drawing rounded its edges left a
+        // one-pixel transparent strip along the bottom, which is precisely the
+        // shadow margin this design does not have (R-D41).
+        let width_px = ((layout.card_width * scale).round() as u32).max(1);
+        let height_px = ((layout.card_height * scale).round() as u32).max(1);
         let mut pixmap = Pixmap::new(width_px, height_px)
             .or_else(|| Pixmap::new(1, 1))
             .expect("a one-pixel bitmap is always allocatable");
@@ -476,14 +585,9 @@ impl CandidateRenderer {
 
         // The card fills the bitmap: there is no shadow to leave room for, so
         // the pixels a shell blits are all card.
-        let card = Rect::from_ltrb(
-            0.0,
-            0.0,
-            layout.card_width * scale,
-            layout.card_height * scale,
-        )
-        .or_else(|| Rect::from_ltrb(0.0, 0.0, 1.0, 1.0))
-        .expect("a one-pixel card");
+        let card = Rect::from_ltrb(0.0, 0.0, width_px as f32, height_px as f32)
+            .or_else(|| Rect::from_ltrb(0.0, 0.0, 1.0, 1.0))
+            .expect("a one-pixel card");
 
         paint_surface(&mut pixmap, card, palette, scale);
 
@@ -495,6 +599,7 @@ impl CandidateRenderer {
             palette,
             scale,
             family: self.family,
+            truncated: false,
         };
         canvas.rows(card, view, layout, &mut hit_regions);
         // The dots go on after the rows, so the pager stays visible over the
@@ -502,7 +607,11 @@ impl CandidateRenderer {
         if view.has_pages() {
             canvas.page_dots(card, view, &mut hit_regions);
         }
+        let truncated = canvas.truncated;
         paint_border(&mut pixmap, card, palette, scale);
+        // The top hairline goes on last: it sits over the border and the
+        // surface at the card's top edge, the way a CSS inset highlight does.
+        paint_top_highlight(&mut pixmap, card, palette, scale);
 
         RenderedPopup {
             width_px,
@@ -511,6 +620,7 @@ impl CandidateRenderer {
             card_inset_px: (0, 0),
             pixels_rgba: pixmap.data().to_vec(),
             hit_regions,
+            truncated,
         }
     }
 }
@@ -539,18 +649,21 @@ struct Canvas<'a> {
     palette: Palette,
     scale: f32,
     family: &'static str,
+    /// Whether any row had to be shortened. Set by [`Canvas::fitted`], which is
+    /// the only place an ellipsis is ever added (R-D42).
+    truncated: bool,
 }
 
 impl Canvas<'_> {
-    /// Shapes `text` at the card's scale.
+    /// Shapes `text` at the card's scale, on one unconstrained line.
+    ///
+    /// The measurement pass and the paint pass use the same unconstrained
+    /// buffer, so the width the card was sized to is the width that is drawn
+    /// (R-D42).
     fn shape(&mut self, text: &str, size: f32, weight: u16) -> (Buffer, f32) {
         let metrics = Metrics::new(size, size * LINE_HEIGHT_SCALE);
         let mut buffer = Buffer::new(self.font_system, metrics);
-        buffer.set_size(
-            self.font_system,
-            Some(MAX_LOGICAL_WIDTH * 8.0 * self.scale),
-            Some(size * 4.0),
-        );
+        buffer.set_size(self.font_system, None, None);
         let attrs = Attrs::new()
             .family(Family::Name(self.family))
             .weight(cosmic_text::Weight(weight));
@@ -569,20 +682,27 @@ impl Canvas<'_> {
         (buffer, width)
     }
 
-    /// Shapes a word that fits `max_width`, cutting it and adding an ellipsis
-    /// when a single word is wider than the widest card.
+    /// Shapes a word, cutting it and adding an ellipsis only when it is wider
+    /// than the room the monitor leaves for it.
+    ///
+    /// `max_width` comes from the host's work area, not from a design cap, so
+    /// every word that fits on the screen is drawn in full (R-D42). The
+    /// comparison allows [`WIDTH_SLACK`], so a word measured exactly at the
+    /// limit is never cut for a rounding difference.
     fn fitted(&mut self, text: &str, max_width: f32, size: f32, weight: u16) -> Buffer {
         let (buffer, width) = self.shape(text, size, weight);
-        if width <= max_width {
+        if width <= max_width + WIDTH_SLACK {
             return buffer;
         }
+        self.truncated = true;
+        let limit = max_width - WIDTH_SLACK;
         let mut cut: Vec<char> = text.chars().collect();
         while cut.len() > 1 {
             cut.pop();
             let mut candidate: String = cut.iter().collect();
             candidate.push('…');
             let (buffer, width) = self.shape(&candidate, size, weight);
-            if width <= max_width {
+            if width <= limit {
                 return buffer;
             }
         }
@@ -602,11 +722,6 @@ impl Canvas<'_> {
         let row_height = layout.row_height * scale;
         let step = row_height + ROW_GAP * scale;
         let hovered = view.hovered_in_page();
-        let rail = if view.has_pages() {
-            RIGHT_RAIL_WIDTH * scale
-        } else {
-            0.0
-        };
         // The rows are centred in the card, so a card that grew to fit the page
         // rail keeps the list in the middle instead of pinning it to the top.
         let rows_height = layout.rows_height * scale;
@@ -614,13 +729,13 @@ impl Canvas<'_> {
         let words = view.visible_slice();
         for (row, word) in words.iter().enumerate() {
             let top = rows_top + step * row as f32;
-            // The row keeps the card's padding on its left and stops just
-            // before the rail, so the pager keeps its own column and no word
-            // runs under the dots.
+            // The row keeps the card's padding on its left and stops at the
+            // rail's band on its right, so the pager keeps its own column and
+            // no word runs under the dots.
             let row_rect = Rect::from_ltrb(
                 card.left() + CARD_PADDING * scale,
                 top,
-                card.right() - CARD_PADDING * scale - rail,
+                card.right() - layout.right_pad * scale,
                 top + row_height,
             )
             .unwrap_or(card);
@@ -633,19 +748,8 @@ impl Canvas<'_> {
                 None
             };
             if let Some(colour) = fill_colour {
-                // A soft halo one pixel below the pill: the active row lifts
-                // off the surface instead of sitting flat on it.
-                if active {
-                    if let Some(halo) = round_rect(
-                        row_rect.left(),
-                        row_rect.top() + scale,
-                        row_rect.width(),
-                        row_rect.height() + scale,
-                        ROW_RADIUS * scale,
-                    ) {
-                        fill(self.pixmap, &halo, self.palette.row_shadow);
-                    }
-                }
+                // A flat pill, with no shadow: the reference card's edge comes
+                // from the surface contrast alone.
                 if let Some(path) = round_rect(
                     row_rect.left(),
                     row_rect.top(),
@@ -739,14 +843,14 @@ impl Canvas<'_> {
         let scale = self.scale;
         let pages = view.total_pages();
         let current = view.page();
-        // The dots sit in the band the card keeps clear on its right: the row
-        // stops at that band's inner edge, so the stack is centred in the
-        // margin the reference card calls its right padding.
-        let rail_left = card.right() - RIGHT_RAIL_MARGIN * scale;
-        let centre_x = rail_left + RIGHT_RAIL_MARGIN * scale / 2.0;
+        let hovered = view.hovered_page();
         let dot = PAGE_DOT * scale;
         let active = PAGE_DOT_ACTIVE * scale;
         let gap = PAGE_DOT_GAP * scale;
+        // The dots hug the card's right edge the way the reference card's rail
+        // does: `right: 9px`, so the stack's right edge sits 9 px from the
+        // card's and its own 6 px width puts its centre another 3 px in.
+        let centre_x = card.right() - (DOT_RIGHT_INSET + PAGE_DOT / 2.0) * scale;
         // The dots are one stack, centred in the card: the current page's pill
         // is as tall as it is, the others are circles.
         let height = |page: usize| if page == current { active } else { dot };
@@ -763,15 +867,17 @@ impl Canvas<'_> {
                     rect.height(),
                     dot / 2.0,
                 ) {
-                    fill(
-                        self.pixmap,
-                        &path,
-                        if page == current {
-                            self.palette.accent
-                        } else {
-                            self.palette.dot
-                        },
-                    );
+                    // The current page is the accent; a dot under the pointer
+                    // brightens to the reference card's hover colour; the rest
+                    // keep the flat dot colour.
+                    let colour = if page == current {
+                        self.palette.accent
+                    } else if hovered == Some(page) {
+                        self.palette.dot_hover
+                    } else {
+                        self.palette.dot
+                    };
+                    fill(self.pixmap, &path, colour);
                 }
                 // A dot is small, so its click region is grown around it for
                 // the pointer's sake; the gap keeps two regions apart. The
@@ -811,6 +917,30 @@ fn paint_surface(pixmap: &mut Pixmap, card: Rect, palette: Palette, scale: f32) 
         CARD_RADIUS * scale,
     ) {
         fill(pixmap, &path, palette.surface);
+    }
+}
+
+/// Draws the 1 px highlight along the card's top inner edge.
+///
+/// This is the reference dark card's `inset 0 1px 0 rgba(255, 255, 255,
+/// 0.05)`: a hairline *inside* the top edge, ending where the corner radius
+/// begins, which lifts the card off a dark desktop without a shadow. The light
+/// theme's highlight is fully transparent, so the pass costs it one skipped
+/// fill and nothing else.
+fn paint_top_highlight(pixmap: &mut Pixmap, card: Rect, palette: Palette, scale: f32) {
+    if palette.top_highlight.a == 0 {
+        return;
+    }
+    // One device pixel tall, whatever the scale: an inset hairline is a pixel
+    // of the card's own edge, not a design measurement.
+    let inset = CARD_RADIUS * scale;
+    if let Some(path) = Rect::from_ltrb(
+        card.left() + inset,
+        card.top(),
+        card.right() - inset,
+        card.top() + 1.0,
+    ) {
+        fill(pixmap, &PathBuilder::from_rect(path), palette.top_highlight);
     }
 }
 
@@ -1016,7 +1146,166 @@ mod tests {
             long.logical_card_size.0
         );
         assert!(short.logical_card_size.0 >= MIN_LOGICAL_WIDTH);
-        assert!(long.logical_card_size.0 <= MAX_LOGICAL_WIDTH);
+        assert!(long.logical_card_size.0 <= FALLBACK_MAX_LOGICAL_WIDTH);
+    }
+
+    /// Measures one word exactly the way the renderer does: unconstrained, at
+    /// the wider of the two row weights, `ceil`ed.
+    fn measured_word(renderer: &mut CandidateRenderer, word: &str) -> f32 {
+        let plain = renderer.shape(word, FONT_SIZE, FONT_WEIGHT).1;
+        let active = renderer.shape(word, FONT_SIZE, FONT_WEIGHT_ACTIVE).1;
+        plain.max(active).ceil() + WIDTH_SLACK
+    }
+
+    #[test]
+    fn a_long_bengali_word_expands_the_card_instead_of_truncating() {
+        // The bug: a long word was cut to `পনেরোষো...` because the layout
+        // clamped the card to a fixed 420 px. The card is uncapped now, so the
+        // whole word is drawn and the card is at least as wide as the word plus
+        // its chrome (R-D42).
+        let mut renderer = CandidateRenderer::new();
+        for word in ["পনেরোশো", "পনেরোশোলো", "বিশ্ববিদ্যালয়সমূহ", "সংবিধানসম্মতভাবে"]
+        {
+            let word_width = measured_word(&mut renderer, word);
+            let popup = renderer.render(&view(&[word], 0), RenderOptions::new(ThemeMode::Light));
+            // The card holds the entire word: its width is the word plus the
+            // row's chrome, never a cut-down cap.
+            assert!(
+                popup.logical_card_size.0 >= word_width,
+                "{word}: card {} is narrower than its word {word_width}",
+                popup.logical_card_size.0
+            );
+            // No ellipsis is painted: the word's own last glyph is there.
+            assert!(
+                !popup.truncated,
+                "{word}: the row was truncated with an ellipsis"
+            );
+            // And the ink really reaches the end of the word, not short of it.
+            let ink_right = rightmost_ink(&popup);
+            let row = popup
+                .hit_regions
+                .iter()
+                .find(|region| matches!(region.target, HitTarget::Row(_)))
+                .expect("the row has a region");
+            let word_left =
+                row.x + ITEM_LEFT_PAD as i32 + INDEX_COL_WIDTH as i32 + INDEX_WORD_GAP as i32;
+            assert!(
+                (ink_right - word_left) as f32 >= word_width - 3.0,
+                "{word}: ink stops {} into a {word_width} word",
+                ink_right - word_left
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_page_still_stays_compact() {
+        // A two-letter page is not stretched by the uncapped width.
+        let mut renderer = CandidateRenderer::new();
+        let compact = renderer.render(&view(&["আ", "a"], 0), RenderOptions::new(ThemeMode::Light));
+        assert_eq!(compact.logical_card_size.0, MIN_LOGICAL_WIDTH);
+    }
+
+    #[test]
+    fn the_truncation_flag_says_which_words_the_screen_could_not_hold() {
+        // `truncated` is the one signal a shell has for "the screen was too
+        // narrow", so it must be false for every word that fits and true only
+        // for one that cannot.
+        let mut renderer = CandidateRenderer::new();
+        // Fits: no flag, whatever the length.
+        for word in ["আ", "পনেরোশো", "বিশ্ববিদ্যালয়সমূহ"]
+        {
+            let popup = renderer.render(&view(&[word], 0), RenderOptions::new(ThemeMode::Light));
+            assert!(!popup.truncated, "{word} fits the fallback width");
+        }
+        // Does not fit the 200 px the host named: flagged, and still inside the
+        // card.
+        let long = "বিশ্ববিদ্যালয়সমূহসংবিধানসম্মতভাবেঅতিরিক্তলম্বাশব্দ";
+        let narrow = renderer.render(
+            &view(&[long], 0),
+            RenderOptions::new(ThemeMode::Light).with_max_width(Some(200)),
+        );
+        assert!(narrow.truncated, "a word this wide cannot fit 200 px");
+        assert!(narrow.width_px <= 200);
+        // The very same word is not truncated when the screen has room.
+        let wide = renderer.render(
+            &view(&[long], 0),
+            RenderOptions::new(ThemeMode::Light).with_max_width(Some(1920)),
+        );
+        assert!(!wide.truncated, "1920 px holds the word");
+    }
+
+    #[test]
+    fn only_the_monitor_limit_ever_shortens_a_word() {
+        // The one thing that may still cut a word is the host's work area. With
+        // no limit the card grows well past what the old 420 px cap allowed.
+        let mut renderer = CandidateRenderer::new();
+        let word = "বিশ্ববিদ্যালয়সমূহসংবিধানসম্মতভাবেঅতিরিক্তলম্বাশব্দ";
+        let unconstrained =
+            renderer.render(&view(&[word], 0), RenderOptions::new(ThemeMode::Light));
+        assert!(
+            unconstrained.logical_card_size.0 > 420.0,
+            "the old cap would have cut this: {}",
+            unconstrained.logical_card_size.0
+        );
+
+        // A 400 px monitor work area is what brings it back down - and the card
+        // fills exactly that, not less.
+        let narrow = renderer.render(
+            &view(&[word], 0),
+            RenderOptions::new(ThemeMode::Light).with_max_width(Some(400)),
+        );
+        assert!(narrow.logical_card_size.0 <= 400.0);
+        assert!(
+            narrow.logical_card_size.0 > 390.0,
+            "{}",
+            narrow.logical_card_size.0
+        );
+        // A word that fits the limit is not cut at all.
+        let fits = renderer.render(
+            &view(&["পনেরোশো"], 0),
+            RenderOptions::new(ThemeMode::Light).with_max_width(Some(400)),
+        );
+        assert!(!fits.truncated);
+    }
+
+    #[test]
+    fn the_monitor_limit_is_converted_from_physical_pixels() {
+        // The host knows the work area in physical pixels; the layout works in
+        // the design's units, so a 2x monitor's 1000 px is 500 logical.
+        let mut renderer = CandidateRenderer::new();
+        let word = "বিশ্ববিদ্যালয়সমূহসংবিধানসম্মতভাবেঅতিরিক্তলম্বাশব্দ";
+        let popup = renderer.render(
+            &view(&[word], 0),
+            RenderOptions::new(ThemeMode::Light)
+                .with_scale(2.0)
+                .with_max_width(Some(1000)),
+        );
+        assert!(
+            popup.logical_card_size.0 <= 500.0,
+            "{}",
+            popup.logical_card_size.0
+        );
+        assert!(popup.width_px <= 1000);
+    }
+
+    #[test]
+    fn measuring_and_painting_agree_on_a_long_word() {
+        // `measure` is what a shell uses to size the window before it paints, so
+        // the two must answer the same width for the same options - a mismatch
+        // is how a word ends up clipped by a window that was sized for less.
+        let mut renderer = CandidateRenderer::new();
+        for word in ["পনেরোশো", "বিশ্ববিদ্যালয়সমূহ", "আ"]
+        {
+            let card = view(&[word, "আমি"], 0);
+            let options = RenderOptions::new(ThemeMode::Dark);
+            let measured = renderer.measure(&card, options);
+            let popup = renderer.render(&card, options);
+            assert_eq!(
+                measured,
+                (popup.logical_card_size.0, popup.logical_card_size.1),
+                "{word}"
+            );
+        }
     }
 
     #[test]
@@ -1036,11 +1325,18 @@ mod tests {
 
     #[test]
     fn a_word_wider_than_the_card_is_truncated_not_overflowed() {
+        // Only the monitor's limit may shorten a word, and even then nothing
+        // overflows the card: the ink stops inside the bitmap.
         let mut renderer = CandidateRenderer::new();
         let long = "বিশ্ববিদ্যালয়সমূহসংবিধানসম্মতভাবেঅতিরিক্তলম্বাশব্দ";
-        let popup = renderer.render(&view(&[long], 0), RenderOptions::new(ThemeMode::Light));
-        assert!(popup.logical_card_size.0 <= MAX_LOGICAL_WIDTH);
+        let popup = renderer.render(
+            &view(&[long], 0),
+            RenderOptions::new(ThemeMode::Light).with_max_width(Some(360)),
+        );
+        assert!(popup.logical_card_size.0 <= 360.0);
         assert!(popup.width_px > 0);
+        // Every painted pixel is inside the bitmap the card fills.
+        assert!(rightmost_ink(&popup) < popup.width_px as i32);
     }
 
     #[test]
@@ -1081,6 +1377,23 @@ mod tests {
         ink
     }
 
+    /// The x of the rightmost fully opaque pixel, which is where the ink ends.
+    ///
+    /// Only ink is opaque; the surface and its hairline are translucent (R-D41).
+    fn rightmost_ink(popup: &RenderedPopup) -> i32 {
+        let mut rightmost = 0;
+        for y in 0..popup.height_px {
+            for x in 0..popup.width_px {
+                if let Some(pixel) = popup.pixel(x, y) {
+                    if pixel[3] >= 254 {
+                        rightmost = rightmost.max(x as i32);
+                    }
+                }
+            }
+        }
+        rightmost
+    }
+
     #[test]
     fn bengali_glyphs_leave_ink_on_the_card() {
         let mut renderer = CandidateRenderer::new();
@@ -1112,6 +1425,171 @@ mod tests {
             }
         }
         ink
+    }
+
+    #[test]
+    fn the_card_fills_its_bitmap_with_no_shadow_margin() {
+        // R-D41: the design has no drop shadow, so there is no transparent
+        // margin for one. The bitmap is exactly the card, in both themes, at
+        // every scale, and the corner outside the radius is the only
+        // transparent pixel.
+        let mut renderer = CandidateRenderer::new();
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            for scale in [1.0f32, 1.5, 2.0] {
+                let popup = renderer.render(
+                    &view(&["আমি", "ami", "আমির"], 0),
+                    RenderOptions::new(theme).with_scale(scale),
+                );
+                assert_eq!(popup.card_inset_px, (0, 0), "{theme:?} {scale}");
+                assert_eq!(
+                    popup.width_px,
+                    (popup.logical_card_size.0 * scale).round() as u32,
+                    "{theme:?} {scale} width is the card's own"
+                );
+                assert_eq!(
+                    popup.height_px,
+                    (popup.logical_card_size.1 * scale).round() as u32,
+                    "{theme:?} {scale} height is the card's own"
+                );
+                // The middle of each edge is inside the card, so the bitmap is
+                // card and not margin.
+                let (w, h) = (popup.width_px, popup.height_px);
+                for (x, y) in [
+                    (w / 2, 0u32),
+                    (w / 2, h - 1),
+                    (0, h / 2),
+                    (w - 1, h / 2),
+                    (w / 2, h / 2),
+                ] {
+                    let pixel = popup.pixel(x, y).expect("inside the bitmap");
+                    assert!(
+                        pixel[3] > 0,
+                        "{theme:?} {scale}: ({x},{y}) is transparent, so the bitmap has a margin"
+                    );
+                }
+                // The corner outside the 12 px radius is transparent: the card's
+                // rounded corner is anti-aliased against the desktop.
+                let corner = popup.pixel(0, 0).expect("inside the bitmap");
+                assert_eq!(corner[3], 0, "{theme:?} {scale}: the corner is square");
+            }
+        }
+    }
+
+    #[test]
+    fn the_surface_is_premultiplied_once_and_carries_the_reference_alpha() {
+        // A translucent surface that is premultiplied twice reads too dark, and
+        // one that is not premultiplied reads washed out. The gap between two
+        // rows is pure surface, so it shows which one the renderer does.
+        let mut renderer = CandidateRenderer::new();
+        for (theme, rgba) in [
+            (ThemeMode::Light, [239u32, 243, 247, 245]),
+            (ThemeMode::Dark, [34, 38, 46, 240]),
+        ] {
+            let popup = renderer.render(&view(&["আমি", "আমির"], 0), RenderOptions::new(theme));
+            // The 2 px gap between the first and second row, at the card's
+            // horizontal middle: no pill, no glyph, just the card.
+            let x = popup.width_px / 2;
+            let y = (CARD_PADDING + FONT_SIZE * LINE_HEIGHT_SCALE + ROW_VERTICAL_PAD * 2.0 + 1.0)
+                as u32;
+            let pixel = popup.pixel(x, y).expect("inside the card");
+            assert_eq!(
+                u32::from(pixel[3]),
+                rgba[3],
+                "{theme:?}: the surface alpha is the reference alpha"
+            );
+            // Premultiplied once: each channel is at most the alpha, and the
+            // value is the straight colour scaled by it.
+            for (channel, straight) in [rgba[0], rgba[1], rgba[2]].into_iter().enumerate() {
+                let expected = (straight * rgba[3] + 127) / 255;
+                assert!(
+                    u32::from(pixel[channel]).abs_diff(expected) <= 1,
+                    "{theme:?}: channel {channel} is {}, not the premultiplied {expected}",
+                    pixel[channel]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_dark_card_keeps_its_top_hairline_and_the_light_card_does_not() {
+        // `.theme-soft-dark` carries `inset 0 1px 0 rgba(255,255,255,0.05)`;
+        // `.theme-soft-light` carries nothing. The hairline is one pixel at the
+        // card's top edge, clear of the rounded corners.
+        let mut renderer = CandidateRenderer::new();
+        let card = view(&["আমি", "আমির"], 0);
+        let dark = renderer.render(&card, RenderOptions::new(ThemeMode::Dark));
+        let light = renderer.render(&card, RenderOptions::new(ThemeMode::Light));
+        let middle = dark.width_px / 2;
+        let dark_top = dark.pixel(middle, 0).expect("inside").to_vec();
+        let light_top = light.pixel(middle, 0).expect("inside").to_vec();
+        // The dark hairline is lighter than the surface it sits on.
+        let dark_below = dark.pixel(middle, 2).expect("inside").to_vec();
+        assert!(
+            dark_top[0] > dark_below[0],
+            "dark top {dark_top:?} is not brighter than {dark_below:?}"
+        );
+        // The light card has none, so its top edge is its surface and border.
+        assert!(
+            light_top != dark_top,
+            "the two themes must not share a top edge"
+        );
+    }
+
+    #[test]
+    fn a_hovered_page_dot_uses_the_reference_hover_colour() {
+        let mut renderer = CandidateRenderer::new();
+        let mut paged = CandidateViewModel::new();
+        paged.set_items(eighteen(), 0);
+        let dot = |popup: &RenderedPopup, page: usize| {
+            let region = popup
+                .hit_regions
+                .iter()
+                .find(|region| region.target == HitTarget::PageDot(page))
+                .expect("the page has a dot");
+            popup
+                .pixel(
+                    (region.x + region.width / 2) as u32,
+                    (region.y + region.height / 2) as u32,
+                )
+                .expect("inside")
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = theme.palette();
+            // Page two is neither the current page nor hovered.
+            let idle = renderer.render(&paged, RenderOptions::new(theme));
+            let idle_pixel = dot(&idle, 1);
+            assert!(idle_pixel[3] > 0, "{theme:?}: the idle dot is drawn");
+
+            // With the pointer on it, it brightens to `dot_hover` - which on
+            // the light card is a duskier grey, not a lighter one, so the
+            // comparison is against the palette rather than a brightness rule.
+            paged.set_hovered_page(Some(1));
+            let hovered = renderer.render(&paged, RenderOptions::new(theme));
+            let hovered_pixel = dot(&hovered, 1);
+            assert_ne!(
+                idle_pixel, hovered_pixel,
+                "{theme:?}: hover must change the dot"
+            );
+            let expected = if theme == ThemeMode::Light {
+                Palette::LIGHT.dot_hover
+            } else {
+                Palette::DARK.dot_hover
+            };
+            assert_eq!(
+                &hovered_pixel[..3],
+                &expected.rgba()[..3],
+                "{theme:?}: the hovered dot must be the reference hover colour"
+            );
+            // The current page keeps the accent whatever the pointer does.
+            let current = dot(&hovered, 0);
+            assert!(
+                current[0] > current[1] && current[1] > current[2],
+                "accent is orange"
+            );
+            paged.set_hovered_page(None);
+            let _ = palette;
+        }
     }
 
     #[test]
@@ -1214,7 +1692,7 @@ mod tests {
             "the paged card draws its rail"
         );
         let left = CARD_PADDING.round() as i32;
-        let right = popup.width_px as i32 - (CARD_PADDING + RIGHT_RAIL_WIDTH).round() as i32;
+        let right = popup.width_px as i32 - RIGHT_RAIL_MARGIN.round() as i32;
         for region in popup
             .hit_regions
             .iter()
@@ -1223,12 +1701,21 @@ mod tests {
             assert_eq!(region.x, left, "row starts at the card's padding");
             assert_eq!(region.x + region.width, right, "row ends at the rail");
         }
-        // The rail is narrow: the row reaches nearly the card's edge.
-        assert!(popup.width_px as i32 - right <= 20);
-        // The word starts right after its number, not a column away.
+        // The band keeps the reference card's 18 px padding plus the row's own
+        // 12 px, so a row stops well short of the dots.
+        assert_eq!(
+            popup.width_px as i32 - right,
+            RIGHT_RAIL_MARGIN.round() as i32
+        );
+        // The word starts right after its number, not a column away: the
+        // reference row's 12 px gap less the word's 5 px negative margin.
         let index_left = left as f32 + ITEM_LEFT_PAD;
         let word_left = index_left + INDEX_COL_WIDTH + INDEX_WORD_GAP;
-        assert!(word_left - index_left <= 18.0);
+        assert_eq!(word_left - index_left, INDEX_COL_WIDTH + INDEX_WORD_GAP);
+        assert!(
+            (7.0..=9.0).contains(&INDEX_WORD_GAP),
+            "the gap is the card's"
+        );
     }
 
     #[test]

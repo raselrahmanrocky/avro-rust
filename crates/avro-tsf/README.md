@@ -116,6 +116,20 @@ is the one the Pascal Avro keeps its data in, so an existing
 `autocorrect.json` works as it is (R-D36). The tables are read when the
 profile is activated; a pick is written straight away.
 
+### Choosing the theme
+
+`%APPDATA%\Avro\settings.json` holds the one setting the card reads:
+
+```json
+{"theme": "auto"}
+```
+
+`"auto"` follows Windows' application light/dark setting, and `"light"` or
+`"dark"` pin the card regardless. The file is optional; a missing file, another
+key or a value the shell does not know all mean `"auto"` (R-D41). The card
+picks up the setting on the next word typed, and toggling Windows between light
+and dark repaints it immediately — neither needs a restart.
+
 ## Manual checklist
 
 The workspace tests cover the planners and the platform helpers, not a live

@@ -215,6 +215,92 @@ fn a_three_page_list_walks_one_page_per_notch() {
 }
 
 #[test]
+fn only_the_colour_set_broadcast_repaints_the_card() {
+    // `WM_SETTINGCHANGE` arrives for wallpapers, fonts and themes; only
+    // `"ImmersiveColorSet"` means the light/dark choice changed (R-D41).
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+
+    let color = wide("ImmersiveColorSet");
+    // SAFETY: the vector is NUL-terminated and alive for the call.
+    assert!(unsafe {
+        candidates::is_immersive_color_change(windows::Win32::Foundation::LPARAM(
+            color.as_ptr() as isize
+        ))
+    });
+
+    for other in ["Policy", "WindowMetrics", "ImmersiveColorSetX", ""] {
+        let area = wide(other);
+        // SAFETY: as above.
+        assert!(
+            !unsafe {
+                candidates::is_immersive_color_change(windows::Win32::Foundation::LPARAM(
+                    area.as_ptr() as isize,
+                ))
+            },
+            "{other:?} must not count as a colour change"
+        );
+    }
+
+    // Some sends carry no area at all.
+    // SAFETY: a null pointer is the documented "no area" case.
+    assert!(!unsafe {
+        candidates::is_immersive_color_change(windows::Win32::Foundation::LPARAM(0))
+    });
+}
+
+#[test]
+fn a_wide_card_is_limited_by_the_monitor_and_slides_inside_it() {
+    // R-D42: the card grows to its longest word and stops at the work area - a
+    // real screen measurement, not a layout constant.
+    let work = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    assert_eq!(candidates::max_card_width(&work), Some(1920 - 12));
+
+    // A degenerate or inverted work area names no limit at all, so the renderer
+    // falls back to its own generous guard instead of drawing nothing.
+    for broken in [
+        windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        windows::Win32::Foundation::RECT {
+            left: 100,
+            top: 0,
+            right: 50,
+            bottom: 100,
+        },
+        windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 8,
+            bottom: 100,
+        },
+    ] {
+        assert_eq!(candidates::max_card_width(&broken), None, "{broken:?}");
+    }
+
+    // A caret near the right edge and a card as wide as the limit: the card is
+    // shifted left so its right edge lands inside the work area, and the whole
+    // word stays on screen.
+    let caret = windows::Win32::Foundation::RECT {
+        left: 1800,
+        top: 500,
+        right: 1810,
+        bottom: 520,
+    };
+    let widest = candidates::max_card_width(&work).expect("a real work area");
+    let (x, _) = candidates::place(&caret, (widest as i32, 120), (0, 0), 4, &work);
+    assert_eq!(x + widest as i32, work.right, "the card ends at the edge");
+    assert!(x >= work.left, "a card that wide starts inside the screen");
+}
+
+#[test]
 fn the_candidate_highlight_wraps_at_both_ends() {
     assert_eq!(candidates::stepped(0, -1, 3), 2);
     assert_eq!(candidates::stepped(2, 1, 3), 0);

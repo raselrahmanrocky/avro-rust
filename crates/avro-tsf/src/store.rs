@@ -22,11 +22,20 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard};
 
+use avro_ui::candidate_model::ThemePreference;
+
 /// The file the autocorrect table is read from.
 pub const AUTOCORRECT_FILE: &str = "autocorrect.json";
 
 /// The file the learned picks are read from and written to.
 pub const PICKS_FILE: &str = "picks.json";
+
+/// The file the user's settings are read from.
+///
+/// It is a JSON object with the keys the shell understands; today that is
+/// `theme` (`"auto"`, `"light"` or `"dark"`), and every other key is ignored so
+/// a file written by a later version still loads (R-D41).
+pub const SETTINGS_FILE: &str = "settings.json";
 
 /// The folder the shell keeps its tables in.
 ///
@@ -46,6 +55,8 @@ struct Inner {
     dir: Option<PathBuf>,
     autocorrect: BTreeMap<String, String>,
     picks: BTreeMap<String, String>,
+    /// What the user asked the candidate card to look like.
+    theme: ThemePreference,
 }
 
 /// Both tables, read-only, for as long as the value is alive.
@@ -83,12 +94,13 @@ impl Store {
     /// strings all leave the table empty: a broken table must not stop the
     /// user from typing.
     pub fn reload(&self, dir: Option<PathBuf>) {
-        let (autocorrect, picks) = match dir.as_deref() {
+        let (autocorrect, picks, theme) = match dir.as_deref() {
             Some(dir) => (
                 read_table(&dir.join(AUTOCORRECT_FILE)),
                 read_table(&dir.join(PICKS_FILE)),
+                read_theme(&dir.join(SETTINGS_FILE)),
             ),
-            None => (BTreeMap::new(), BTreeMap::new()),
+            None => (BTreeMap::new(), BTreeMap::new(), ThemePreference::Auto),
         };
         let mut inner = self
             .inner
@@ -97,6 +109,20 @@ impl Store {
         inner.dir = dir;
         inner.autocorrect = autocorrect;
         inner.picks = picks;
+        inner.theme = theme;
+    }
+
+    /// The theme the user asked the candidate card to be drawn in.
+    ///
+    /// A missing file, a missing key or a value that is not one of `auto`,
+    /// `light` and `dark` all read as [`ThemePreference::Auto`], which follows
+    /// Windows (R-D41).
+    #[must_use]
+    pub fn theme_preference(&self) -> ThemePreference {
+        self.inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .theme
     }
 
     /// The two tables for a candidate list.
@@ -173,6 +199,23 @@ fn read_table(path: &Path) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Reads the `theme` key out of the settings file.
+///
+/// The file is a JSON object and only `theme` is read; an unreadable file, a
+/// file of another shape, a missing key and a value the shell does not know all
+/// answer [`ThemePreference::Auto`]. A settings file can never stop the card
+/// from being drawn.
+fn read_theme(path: &Path) -> ThemePreference {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .as_ref()
+        .and_then(|value| value.get("theme"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(ThemePreference::parse)
+        .unwrap_or_default()
+}
+
 /// Writes one table next to its target and then moves it into place, so a
 /// crash cannot leave a half-written table behind.
 fn write_table(path: &Path, table: &BTreeMap<String, String>) -> io::Result<()> {
@@ -211,6 +254,38 @@ mod tests {
         assert!(store.tables().picks().is_empty());
         assert_eq!(store.word_for("amar"), None);
         assert_eq!(store.word_for(""), None);
+    }
+
+    #[test]
+    fn the_settings_file_chooses_the_theme() {
+        let dir = folder("theme");
+        fs::create_dir_all(&dir).unwrap();
+        // No file at all: the card follows Windows.
+        assert_eq!(store_in(&dir).theme_preference(), ThemePreference::Auto);
+
+        for (written, expected) in [
+            (r#"{"theme": "light"}"#, ThemePreference::Light),
+            (r#"{"theme": "dark"}"#, ThemePreference::Dark),
+            (r#"{"theme": "auto"}"#, ThemePreference::Auto),
+            (r#"{"theme": "Dark"}"#, ThemePreference::Dark),
+            // Unknown keys are ignored, so a newer file still loads.
+            (
+                r#"{"theme": "light", "future": true}"#,
+                ThemePreference::Light,
+            ),
+            // A value the shell does not know, a missing key, a broken file and
+            // a file of another shape all fall back to `Auto`: a settings file
+            // must never stop the card from being drawn.
+            (r#"{"theme": "sepia"}"#, ThemePreference::Auto),
+            (r#"{"other": "light"}"#, ThemePreference::Auto),
+            (r#"{"theme": 7}"#, ThemePreference::Auto),
+            ("not json", ThemePreference::Auto),
+            ("[]", ThemePreference::Auto),
+        ] {
+            fs::write(dir.join(SETTINGS_FILE), written).unwrap();
+            assert_eq!(store_in(&dir).theme_preference(), expected, "{written}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

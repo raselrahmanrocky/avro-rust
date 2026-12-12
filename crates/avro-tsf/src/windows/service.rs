@@ -1028,6 +1028,9 @@ impl EventSink {
             .collect();
         let selected = suggestion.selected();
         let mut state = lock(&self.state);
+        // Taken with the state lock held: the store has its own lock and this
+        // is a read of memory, so no file is touched on the typing path.
+        let theme = state.store.theme_preference();
         if let Some(context) = state.contexts.get_mut(&id) {
             context.suggestion = Some(suggestion);
             context.suggestion_moved = moved;
@@ -1040,6 +1043,7 @@ impl EventSink {
             anchor,
             context,
             tid,
+            theme,
         });
     }
 }

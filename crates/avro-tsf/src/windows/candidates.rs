@@ -23,7 +23,7 @@ use std::mem::ManuallyDrop;
 use std::ptr;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 
-use avro_ui::candidate_model::{CandidateViewModel, ThemeMode};
+use avro_ui::candidate_model::{CandidateViewModel, ThemeMode, ThemePreference};
 use avro_ui::renderer::{CandidateRenderer, HitTarget, RenderOptions, RenderedPopup};
 
 use windows::Win32::Foundation::{
@@ -64,6 +64,9 @@ const TIMER_REPOSITION: usize = 1;
 const REPOSITION_MS: u32 = 200;
 /// The gap between the caret's line and the card, in logical pixels.
 const CARD_GAP: f32 = 4.0;
+/// The room a card leaves at each edge of the monitor's work area, in physical
+/// pixels, so an expanded card never sits flush against the screen edge.
+const WORK_AREA_MARGIN_PX: u32 = 12;
 /// The window class the popup registers.
 const CLASS_NAME: &str = "AvroTsfCandidates";
 /// A page of words the warm-up card is built from. They are common Bengali
@@ -102,6 +105,12 @@ pub(crate) fn wheel_delta(wparam: usize) -> i32 {
 }
 
 /// The theme Windows is set to, or `None` when the machine never chose one.
+///
+/// `AppsUseLightTheme` is the *application* mode — the one that decides whether
+/// apps and their popups are light or dark — rather than the system mode behind
+/// the taskbar and Start. `0` is the dark setting and `1` the light one; a
+/// missing value answers `None`, which the design reads as its dark default
+/// (R-D41).
 fn system_light_apps() -> Option<bool> {
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     let mut value = 0u32;
@@ -121,7 +130,58 @@ fn system_light_apps() -> Option<bool> {
     status.is_ok().then_some(value != 0)
 }
 
-/// The row the keyboard or the mouse moves to, wrapping at both ends.
+/// The message Windows broadcasts after the personalisation settings change.
+const WM_SETTINGCHANGE: u32 = 0x001A;
+/// The area name that broadcast carries when the light/dark choice changed.
+const IMMERSIVE_COLOR_SET: &str = "ImmersiveColorSet";
+
+/// The widest card the monitor's work area allows, in physical pixels.
+///
+/// The card may grow to the screen and no further; a small margin is held back
+/// at each edge so the expanded window never sits on a scrollbar or the screen
+/// edge. A degenerate work area answers `None`, which leaves only the renderer's
+/// own generous fallback (R-D42).
+#[must_use]
+pub(crate) fn max_card_width(work: &RECT) -> Option<u32> {
+    u32::try_from(work.right - work.left)
+        .ok()
+        .map(|width| width.saturating_sub(WORK_AREA_MARGIN_PX))
+        .filter(|width| *width > 0)
+}
+
+/// Answers whether a `WM_SETTINGCHANGE` broadcast says the light/dark choice
+/// changed.
+///
+/// Windows sends `WM_SETTINGCHANGE` for many settings and names the area in
+/// `lParam`; `"ImmersiveColorSet"` is the one that means the user switched
+/// between light and dark mode. Repainting on every broadcast would redraw the
+/// card for wallpapers and fonts too, so the area name is what decides.
+///
+/// # Safety
+///
+/// `lparam` must be either zero or a NUL-terminated wide string that stays
+/// alive for the call, which is what the message contract guarantees.
+pub(crate) unsafe fn is_immersive_color_change(lparam: LPARAM) -> bool {
+    let pointer = lparam.0 as *const u16;
+    if pointer.is_null() {
+        return false;
+    }
+    // A bounded read: the area name is a static string Windows owns, and a
+    // malformed one must not walk off the end.
+    let mut length = 0usize;
+    while length < IMMERSIVE_COLOR_SET.len() + 1 {
+        // SAFETY: the caller guarantees a NUL-terminated string; the bound
+        // above keeps the scan finite even if it is not.
+        if unsafe { *pointer.add(length) } == 0 {
+            break;
+        }
+        length += 1;
+    }
+    // SAFETY: `length` counts a valid prefix of the string the caller vouched
+    // for, and the comparison only reads it.
+    let area = unsafe { std::slice::from_raw_parts(pointer, length) };
+    area == IMMERSIVE_COLOR_SET.encode_utf16().collect::<Vec<u16>>()
+}
 #[must_use]
 pub(crate) fn stepped(current: usize, delta: isize, len: usize) -> usize {
     if len == 0 {
@@ -562,8 +622,12 @@ impl Drop for Surface {
 struct WindowData {
     view: CandidateViewModel,
     renderer: CandidateRenderer,
-    /// The theme the user picked, which wins over the system's setting.
-    theme_override: Option<ThemeMode>,
+    /// What the user asked the card to look like: the system, or a fixed
+    /// light or dark card (R-D41).
+    theme: ThemePreference,
+    /// The theme the last paint used, so a `WM_SETTINGCHANGE` can tell whether
+    /// the switch changed anything.
+    painted_theme: ThemeMode,
     anchor: RECT,
     /// The context a click commits into. A window built ahead of the first
     /// session has none yet, and `show` fills it in.
@@ -589,7 +653,8 @@ impl WindowData {
         Self {
             view: CandidateViewModel::new(),
             renderer: CandidateRenderer::new(),
-            theme_override: None,
+            theme: ThemePreference::Auto,
+            painted_theme: ThemeMode::Light,
             anchor: RECT::default(),
             context: None,
             tid,
@@ -620,8 +685,21 @@ impl WindowData {
         }
         let scale = self.scale(hwnd);
         self.scale = scale;
-        let theme = ThemeMode::resolve(system_light_apps(), self.theme_override);
-        let options = RenderOptions::new(theme).with_scale(scale);
+        // The system setting is read on every paint, and the user's preference
+        // wins over it, so switching Windows between light and dark shows up on
+        // the next frame without restarting the host (R-D41).
+        let theme = self.theme.resolve(system_light_apps());
+        self.painted_theme = theme;
+        // The card may be as wide as the monitor's work area and no wider. The
+        // limit is the real screen, not a layout constant, so a long Bengali
+        // word expands the card until it is fully visible (R-D42). A small
+        // margin is held back so the window never lands on a scrollbar or the
+        // very edge of the screen.
+        let work = work_area(&self.anchor);
+        let available = max_card_width(&work);
+        let options = RenderOptions::new(theme)
+            .with_scale(scale)
+            .with_max_width(available);
         self.popup = self.renderer.render(&self.view, options);
 
         // The size the bitmap is about to have. A page with fewer rows, or a
@@ -649,13 +727,7 @@ impl WindowData {
         // hang past the screen edge.
         let card = (surface.width, surface.height);
         let gap = (CARD_GAP * scale).round() as i32;
-        let (x, y) = place(
-            &self.anchor,
-            card,
-            self.popup.card_inset_px,
-            gap,
-            &work_area(&self.anchor),
-        );
+        let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
         let destination = POINT { x, y };
         let size = SIZE {
             cx: surface.width,
@@ -876,6 +948,25 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            // The user switched Windows between light and dark mode (or changed
+            // anything else the personalisation area covers). Only the colour
+            // set matters here, and only while the card is up: the paint reads
+            // the registry itself, so this arm is what makes the switch show
+            // without a restart (R-D41).
+            if !pointer.is_null() {
+                // SAFETY: the message's lParam is zero or a wide string owned
+                // by the sender for the duration of the call.
+                if unsafe { is_immersive_color_change(lparam) } {
+                    // SAFETY: as above.
+                    let data = unsafe { &mut *pointer.cast_mut() };
+                    if !data.view.is_empty() {
+                        data.paint(hwnd);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_NCDESTROY => {
             // The slot is cleared so a late message cannot dereference freed
             // data; the owner frees the block after DestroyWindow.
@@ -899,6 +990,10 @@ pub(crate) struct ShowRequest<'a> {
     pub(crate) anchor: RECT,
     pub(crate) context: &'a ITfContext,
     pub(crate) tid: u32,
+    /// What the user asked the card to look like. It is re-read on every show,
+    /// so a settings file edited while the profile is active applies to the
+    /// next word typed rather than needing a restart.
+    pub(crate) theme: ThemePreference,
 }
 
 /// The suggestion popup: a hidden layered window that is shown while typing.
@@ -1018,6 +1113,9 @@ impl SuggestionWindow {
         data.context = Some(SendContext(request.context.clone()));
         data.tid = request.tid;
         data.service = Arc::downgrade(request.service);
+        // The preference is taken on every show, so an edited settings file is
+        // honoured without a restart (R-D41).
+        data.theme = request.theme;
         data.paint(hwnd);
         // SAFETY: the window is live; showing it without activation keeps the
         // keyboard focus in the host document.

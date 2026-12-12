@@ -52,6 +52,22 @@ const BATCHES: &[Batch] = &[
         policy: WidthSizingPolicy::FitVisiblePage,
     },
     Batch {
+        name: "long-word",
+        // The bug report's shape: a last row longer than the old 420 px cap.
+        // The card must grow to the whole word instead of drawing `পনেরো…`.
+        items: &["আকাশ", "আগুন", "আমার", "আমরা", "আশা", "পনেরোশোলো"],
+        active: 5,
+        policy: WidthSizingPolicy::FitVisiblePage,
+    },
+    Batch {
+        name: "very-long-word",
+        // Wider than a phone screen and wider than the old cap, to show that
+        // only the caller's monitor limit shortens a word.
+        items: &["আলো", "বিশ্ববিদ্যালয়সমূহ", "সংবিধানসম্মতভাবেঅতিরিক্তলম্বাশব্দ"],
+        active: 2,
+        policy: WidthSizingPolicy::FitVisiblePage,
+    },
+    Batch {
         name: "short-page",
         // Seven candidates are two pages, and the second page holds one row:
         // the card must still show all its dots without clipping.

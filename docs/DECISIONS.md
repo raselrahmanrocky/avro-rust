@@ -41,6 +41,8 @@ cannot see.
 | R-D38 | The candidate card is drawn once, in `avro-ui`, and every shell blits it | in force |
 | R-D39 | The candidate list starts on the preedit, and nothing is picked for the user | in force |
 | R-D40 | In phonetic mode the raw keys are the second candidate | in force |
+| R-D41 | The card has no shadow, and its theme follows Windows | in force |
+| R-D42 | The card is as wide as its longest word, up to the screen | in force |
 
 ---
 
@@ -1999,3 +2001,114 @@ English text replaces the preedit with nothing left behind.
 `crates/avro-tsf/src/windows/tests.rs`
 (`the_second_candidate_is_the_raw_keys_and_commits_them`,
 `a_single_letter_prefix_puts_the_raw_key_second`).
+
+---
+
+## R-D41: The card has no shadow, and its theme follows Windows
+
+**Decision.** The candidate card is drawn with no outer drop shadow, no shadow
+padding and no shadow under the active pill. The bitmap the shell blits is
+exactly the card: `RenderedPopup::card_inset_px` is `(0, 0)`, `width_px` is
+`(card_width × scale).round()` and the corner outside the 12 px radius is the
+only transparent pixel. The card's edge comes from its translucent surface over
+the desktop and the 1 px hairline just inside it, which the reference card
+defines as `border: 1px solid rgba(0, 0, 0, 0.08)` in light mode and
+`rgba(255, 255, 255, 0.09)` plus an `inset 0 1px 0 rgba(255, 255, 255, 0.05)`
+top hairline in dark mode. Every other token is the reference card's own value,
+pinned channel by channel in `every_palette_channel_matches_the_reference_card`.
+
+The theme is chosen by `ThemePreference`: `Auto` follows Windows'
+`AppsUseLightTheme` under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, and `Light`
+or `Dark` pin the card regardless. `avro-tsf` reads the system value on **every
+paint**, re-reads the user's preference on **every show**, and repaints on the
+`WM_SETTINGCHANGE` broadcast whose area is `"ImmersiveColorSet"`. The
+preference lives in `%APPDATA%\Avro\settings.json` as `{"theme": "auto"}` and is
+parsed by `Store::theme_preference`; an unreadable file, an unknown key or an
+unknown value all read as `Auto`.
+
+**Why.** The reference card is an edge-defined design: a translucent surface and
+a hairline over the desktop. The renderer had grown a `row_shadow` halo under
+the active pill and `ceil`ed the bitmap while rounding the drawn card, which
+left a one-pixel transparent strip along the bottom — a shadow margin the design
+never had, and one a shell would position the window by. Removing both makes the
+blitted pixels exactly the card. For the theme, Windows has no message a text
+service can rely on for a settings change inside another process' window, and
+reading the registry is one `RegGetValueW` — so the value is read where it is
+used (paint) and the broadcast is only a reason to paint again.
+
+**What it binds.** `avro-ui` names no platform API, so the preference enum and
+the palette live there and each shell supplies the system answer.
+`Row_shadow` is gone from `Palette`, which is a breaking change for any shell
+that named it. `WM_SETTINGCHANGE` is claimed by the popup's own window
+procedure, so it never reaches a host; the popup stays `WS_EX_NOACTIVATE`, so
+this costs the document nothing. A preference of `Light` or `Dark` keeps the
+card readable on a desktop whose system theme the user does not want to change.
+
+**Measured.** `cargo run -p avro-ui --example preview` writes both themes at
+1 px card sizes with `card_inset_px == (0, 0)`; the light card is `#EFF3F7` at
+96% with a white pill, and the dark card is `#22262E` at 94% with a `#333A47`
+pill and its top hairline.
+
+**Evidence.** `crates/avro-ui/src/candidate_model.rs` (`Palette`,
+`ThemePreference`, `every_palette_channel_matches_the_reference_card`,
+`a_preference_answers_the_theme_it_names`), `crates/avro-ui/src/renderer.rs`
+(`paint_top_highlight`, the card-fills-its-bitmap and hovered-dot tests),
+`crates/avro-tsf/src/windows/candidates.rs` (`system_light_apps`,
+`is_immersive_color_change`, the `WM_SETTINGCHANGE` arm),
+`crates/avro-tsf/src/store.rs` (`read_theme`), and
+`crates/avro-tsf/src/windows/tests.rs`
+(`only_the_colour_set_broadcast_repaints_the_card`).
+
+---
+
+## R-D42: The card is as wide as its longest word, up to the screen
+
+**Decision.** The candidate card has no design width cap. Its width is the
+shaped width of the longest word on the visible page plus the row's chrome, and
+a long Bengali compound expands the card until the whole word is drawn. The only
+thing that may ever shorten a word is the monitor: the host passes its work area
+through `RenderOptions::with_max_width`, and `avro-tsf` computes it from
+`GetMonitorInfoW`'s `rcWork` less a 12 px margin. With no limit the renderer
+falls back to `FALLBACK_MAX_LOGICAL_WIDTH` (900 logical px), which is a guard
+against a word longer than any screen, not a layout preference.
+
+Measurement and painting now share one unconstrained shape. Both `shape` calls
+pass `Buffer::set_size(None, None)`, so `cosmic-text` never wraps or clips while
+measuring; each word is measured at **both** row weights and the wider answer is
+kept, `ceil`ed, and given `WIDTH_SLACK` (2 px) of breathing room. The ellipsis in
+`fitted` is reached only when a word exceeds the room the monitor leaves, and
+`RenderedPopup::truncated` reports whether that happened.
+
+**Why.** `MAX_LOGICAL_WIDTH` was 420 px and `layout` clamped the word to
+`MAX_LOGICAL_WIDTH - chrome`, so any word wider than that was handed to `fitted`
+and drawn as `পনেরোশো…`. The cap had no relationship to the screen: a 1920 px
+monitor cut a word that had 1300 px of room. Worse, the measurement buffer was
+given a fixed `MAX × 8` width while the paint buffer was scaled differently, so
+measuring and painting could disagree and clip the last vowel sign of a word
+that did fit.
+
+**What it binds.** `MAX_LOGICAL_WIDTH` is gone; `RenderOptions` gained
+`max_width_px` and `with_max_width`, and `measure` now takes `RenderOptions`
+instead of a bare policy so a shell cannot size a window from different options
+than it paints with. `RenderedPopup` gained `truncated`. A word that only just
+fits is never flagged, so a shell can trust the flag. The card's right edge,
+`place()` and `UpdateLayeredWindow` are unchanged in shape: a wider card is
+simply a wider bitmap, and the existing `place` clamp already slides it left
+when it would leave the work area.
+
+**What would change it.** A host that cannot reallocate its surface per paint
+would need a maximum width chosen up front; it would pass that through
+`with_max_width` rather than reintroducing a constant inside `avro-ui`.
+
+**Evidence.** `crates/avro-ui/src/renderer.rs` (`FALLBACK_MAX_LOGICAL_WIDTH`,
+`WIDTH_SLACK`, `RenderOptions::max_logical_width`, both `shape` functions,
+`fitted`, and the `a_long_bengali_word_expands_the_card_instead_of_truncating`,
+`only_the_monitor_limit_ever_shortens_a_word`,
+`the_monitor_limit_is_converted_from_physical_pixels`,
+`measuring_and_painting_agree_on_a_long_word` and
+`the_truncation_flag_says_which_words_the_screen_could_not_hold` tests),
+`crates/avro-tsf/src/windows/candidates.rs` (`WORK_AREA_MARGIN_PX`,
+`max_card_width`, and the `paint` call site), and
+`crates/avro-tsf/src/windows/tests.rs`
+(`a_wide_card_is_limited_by_the_monitor_and_slides_inside_it`).
