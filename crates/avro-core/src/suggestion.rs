@@ -107,7 +107,13 @@ impl PartialOrd for Candidate {
 /// How a candidate list is built.
 #[derive(Debug, Clone)]
 pub struct SuggestionOptions<'a> {
-    /// Offer the typed ASCII text itself, for when the user meant English.
+    /// Offer the raw typed keys as the second candidate, so a phonetic user who
+    /// meant English can pick exactly what they typed: one `Down`, `2`, a click
+    /// or a wheel notch reaches it.
+    ///
+    /// A shell asks for this in phonetic mode only. `Session::suggestion`
+    /// answers `None` for a fixed layout, so a Probhat, Jatiya, Avro Easy or
+    /// Bornona session never offers ASCII at all (R-D40).
     pub include_english: bool,
     /// Offer emoji (§ R-D27). Bongo's window shows them; an ANSI-mode shell
     /// draws no window at all, so this costs it nothing.
@@ -280,18 +286,20 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
         push(&mut candidates, word, Origin::Dictionary, 0);
     }
 
-    if options.include_english && keys != phonetic {
-        push(&mut candidates, keys, Origin::English, 0);
-    }
-
     candidates.sort();
 
-    // The first rows are fixed whatever the ranking says: the word the
-    // composition already shows leads, the autocorrect entry follows it, and a
-    // remembered pick follows that. See [`pin`] for why the first row cannot be
-    // left to the ranking.
-    let mut pinned: Vec<(&str, Origin)> = Vec::with_capacity(3);
+    // The first rows are fixed whatever the ranking says, in this order: the
+    // word the composition already shows, then the raw keys, then the
+    // autocorrect entry, then a remembered pick. See [`pin`] for why none of
+    // them can be left to the ranking.
+    let mut pinned: Vec<(&str, Origin)> = Vec::with_capacity(4);
     pinned.push((phonetic.as_str(), Origin::Phonetic));
+    // Nothing is pushed for the raw keys: `pin` finds the row when some other
+    // source already offered it and adds it otherwise, so it lands at index 1
+    // and never twice. A row identical to the first one is skipped there.
+    if options.include_english && keys != phonetic {
+        pinned.push((keys, Origin::English));
+    }
     if let Some(word) = autocorrect {
         pinned.push((word.as_str(), Origin::AutoCorrect));
     }
@@ -316,9 +324,15 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
 /// The first row is the word the composition already shows. A popup whose
 /// highlight disagrees with the text under the caret invites the user to commit
 /// a word they are not looking at, so the transliteration leads even when the
-/// dictionary ranks another spelling closer. The autocorrect entry and the
-/// remembered pick keep the rows after it, which is where the user can reach
-/// them with the arrow keys.
+/// dictionary ranks another spelling closer. The raw keys, the autocorrect
+/// entry and the remembered pick keep the rows after it, which is where the
+/// user can reach them with the arrow keys.
+///
+/// A pinned row is moved out of the ranked list rather than copied, so it
+/// appears exactly once: `a` is the second row and is nowhere else, however
+/// many dictionary words the prefix spells. A row identical to one already
+/// placed is skipped, which is why the raw keys are not repeated when the
+/// transliteration happens to spell them already.
 fn pin(candidates: &mut Vec<Candidate>, pinned: &[(&str, Origin)]) {
     let mut ordered: Vec<Candidate> = Vec::with_capacity(candidates.len() + pinned.len());
     for (text, origin) in pinned {
@@ -575,24 +589,88 @@ mod tests {
         let list = suggest("bhalo", &SuggestionOptions::default());
         assert!(!list.texts().any(|text| text == "bhalo"));
 
-        // The window has to be wide enough to hold every word the prefix
-        // spells, or the English entry is the one the cut removes.
-        let options = SuggestionOptions {
-            include_english: true,
-            limit: 1_000,
-            ..SuggestionOptions::default()
-        };
-        let list = suggest("bhalo", &options);
-        assert_eq!(list.candidates().last().map(Candidate::text), Some("bhalo"));
+        // Asked for, it is the second row - never last, and never cut by the
+        // window: a prefix that spells many dictionary words still shows it.
+        for limit in [10usize, 1_000] {
+            let options = SuggestionOptions {
+                include_english: true,
+                limit,
+                ..SuggestionOptions::default()
+            };
+            let list = suggest("bhalo", &options);
+            assert_eq!(list.candidates()[1].text(), "bhalo", "limit {limit}");
+            assert!(list.len() <= limit, "limit {limit}");
+            assert_eq!(list.len(), limit.min(139), "limit {limit} fills the window");
+        }
+    }
 
-        // With the small window the list stops before the English entry: the
-        // dictionary words the prefix spells come first.
-        let options = SuggestionOptions {
+    /// The options a phonetic shell asks for: the raw keys at row two.
+    fn phonetic_shell() -> SuggestionOptions<'static> {
+        SuggestionOptions {
+            limit: 40,
+            include_emoji: true,
             include_english: true,
             ..SuggestionOptions::default()
-        };
-        let list = suggest("bhalo", &options);
-        assert_eq!(list.len(), 10);
+        }
+    }
+
+    #[test]
+    fn the_raw_keys_are_the_second_row_after_one_bengali_candidate() {
+        // The reported bug: `ami` put `ami` second, but `a` pushed it to third
+        // or dropped it, because the ranking sorted `Origin::English` last and
+        // the window cut it. It is pinned now, whatever the prefix spells.
+        for (keys, first) in [("a", "আ"), ("ami", "আমি"), ("amar", "আমার"), ("bhalo", "ভাল")]
+        {
+            let list = suggest(keys, &phonetic_shell());
+            assert_eq!(list.candidates()[0].text(), first, "{keys} row one");
+            assert_eq!(list.candidates()[1].text(), keys, "{keys} row two");
+            assert_eq!(
+                list.candidates()[1].origin(),
+                Origin::English,
+                "{keys} row two is the raw input"
+            );
+            assert_eq!(list.selected(), 0, "{keys} still opens on row one");
+        }
+    }
+
+    #[test]
+    fn the_raw_keys_keep_their_exact_case_and_punctuation() {
+        // The row is the buffer as typed, not a lowercased or transliterated
+        // form of it: a user who wants `CPU` gets `CPU`.
+        for keys in ["Avro", "CPU", "Bangladesh", ":)"] {
+            let list = suggest(keys, &phonetic_shell());
+            assert_eq!(list.candidates()[1].text(), keys, "{keys}");
+        }
+    }
+
+    #[test]
+    fn the_raw_keys_are_never_offered_twice() {
+        // Whichever row the ranking would have put them on, they appear once.
+        for keys in ["a", "ami", "amar", "bhalo", "smile", "help", "Avro"] {
+            let list = suggest(keys, &phonetic_shell());
+            let seen = list.texts().filter(|text| *text == keys).count();
+            assert_eq!(
+                seen,
+                1,
+                "{keys} must appear exactly once: {:?}",
+                list.texts().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_raw_keys_are_not_repeated_when_the_first_row_already_spells_them() {
+        // A key whose transliteration is itself - typing the emoticon `:)`
+        // gives `ঃ)`, but a bare `)` spells `)` - must not be duplicated: the
+        // rule is "row two", and a row identical to row one is skipped.
+        let list = suggest(")", &phonetic_shell());
+        assert_eq!(list.candidates()[0].text(), list.phonetic());
+        assert_eq!(
+            list.texts().filter(|text| *text == list.phonetic()).count(),
+            1,
+            "{:?}",
+            list.texts().collect::<Vec<_>>()
+        );
     }
 
     #[test]

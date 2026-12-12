@@ -390,6 +390,7 @@ mod tests {
     use avro_layout::keymap::Suffix;
 
     use super::*;
+    use crate::SuggestionOptions;
 
     const VK_J: u32 = 0x4A;
 
@@ -445,6 +446,44 @@ mod tests {
 
     fn phonetic() -> Layout {
         Layout::new(LayoutId::from(dispatch::PHONETIC_LAYOUT_ID), "Phonetic")
+    }
+
+    #[test]
+    fn a_phonetic_session_offers_the_raw_keys_as_the_second_candidate() {
+        // R-D40: in phonetic mode the row after the preedit is the buffer as
+        // typed, so a user who meant English is one Down away from it.
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        for vk in [0x41, 0x4D, 0x49] {
+            session.key(down(vk));
+        }
+        let options = SuggestionOptions {
+            include_english: true,
+            ..SuggestionOptions::default()
+        };
+        let list = session.suggestion(&options).expect("phonetic has a list");
+        assert_eq!(list.phonetic(), "আমি");
+        assert_eq!(list.candidates()[0].text(), "আমি");
+        assert_eq!(list.candidates()[1].text(), "ami");
+        assert_eq!(list.selected(), 0);
+    }
+
+    #[test]
+    fn a_fixed_layout_offers_no_candidate_list_at_all() {
+        // The other half of R-D40: a Probhat, Jatiya, Avro Easy or Bornona
+        // session types straight from its table, so there is no list to put the
+        // raw ASCII in and it never becomes a candidate.
+        let mut session = Session::new(layout()).expect("fixed layout");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        let _ = session.key(down(VK_J));
+        let options = SuggestionOptions {
+            include_english: true,
+            ..SuggestionOptions::default()
+        };
+        assert!(
+            session.suggestion(&options).is_none(),
+            "a fixed layout has no candidate window"
+        );
     }
 
     #[test]

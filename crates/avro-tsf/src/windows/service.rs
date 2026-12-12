@@ -969,6 +969,11 @@ impl EventSink {
                     // page for there to be anything beyond it.
                     limit: 40,
                     include_emoji: true,
+                    // The raw keys are offered as the second row so a user who
+                    // meant English can pick exactly what they typed (R-D40).
+                    // `Session::suggestion` answers `None` for a fixed layout,
+                    // so a Probhat or Jatiya session never asks for this.
+                    include_english: true,
                     autocorrect: Some(tables.autocorrect()),
                     picks: Some(tables.picks()),
                     ..SuggestionOptions::default()

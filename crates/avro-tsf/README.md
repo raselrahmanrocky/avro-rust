@@ -103,13 +103,13 @@ Two JSON objects in `%APPDATA%\Avro` map ASCII keys to a Bengali word:
 ```
 
 * `autocorrect.json` is the user's own table. The service only reads it. An
-  entry is offered as a candidate row right behind the word the composition
-  shows, and is committed only when the user moves the highlight onto it:
-  Space and Enter never take it for them (R-D39).
+  entry is offered as a candidate row behind the word the composition shows and
+  the raw keys, and is committed only when the user moves the highlight onto
+  it: Space and Enter never take it for them (R-D39).
 * `picks.json` is written when a candidate row is committed. The word the user
-  chose is offered again in the list for those keys, one row below the
-  transliteration, but the list still opens on the transliteration — a pick is
-  remembered, not re-applied (R-D39).
+  chose is offered again in the list for those keys, below the preedit and the
+  raw keys, but the list still opens on the preedit — a pick is remembered, not
+  re-applied (R-D39).
 
 Both files are optional, a broken file reads as an empty table, and the folder
 is the one the Pascal Avro keeps its data in, so an existing
@@ -184,16 +184,22 @@ browser:
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
 19. Put `{"bhalo": "ভালো"}` in `%APPDATA%\Avro\autocorrect.json`
-    and type `bhalo`: the list offers `ভাল` first and `ভালো` on the second row.
-    Space commits `ভাল ` — the word the composition shows — because nothing is
-    picked for the user; one Down then Space commits `ভালো `. Type `amar`,
+    and type `bhalo`: the list is `1 ভাল`, `2 bhalo`, `3 ভালো`, … Space commits
+    `ভাল ` — the word the composition shows — because nothing is picked for the
+    user; two Downs then Space commits `ভালো `. Type `amar`,
     click `অ্যাম্বার` in the list: `%APPDATA%\Avro\picks.json` gains
-    `"amar": "অ্যাম্বার"`, the next `amar` offers `অ্যাম্বার` one row below
-    `আমার` but still opens on `আমার`, and Down + Space or Enter commits
+    `"amar": "অ্যাম্বার"`, the next `amar` still opens on `আমার` and offers
+    `অ্যাম্বার` a few rows down, and Down + Space or Enter commits
     `অ্যাম্বার`. `Tab` keeps the transliteration, and both tables are read when
     the profile is activated, so a file edited while it is active applies to
     the next activation.
-20. In Telegram Desktop or a browser chat box, type a word so the list is
+20. Type `ami`, `a` or `Avro` in Word: row two is always the keys exactly as
+    typed — `২ ami`, `২ a`, `২ Avro`, case and punctuation preserved — whatever
+    the prefix spells. `2` on the number row, one Down, a click or a wheel notch
+    reaches it, and choosing it commits the English text in place of the whole
+    preedit, with no Bengali left behind. This row is phonetic-only: switch to
+    Probhat or Jatiya and the list never offers ASCII (R-D40).
+21. In Telegram Desktop or a browser chat box, type a word so the list is
     open and press Enter once: the message is sent with the highlighted word.
     In Notepad the same Enter starts a new line after the committed word.
 
@@ -226,9 +232,10 @@ browser:
 * No settings UI and no language-bar button. The taskbar language flyout
   uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate window draws what `Session::suggestion` returns: the
-  transliteration the composition shows first, then the user's autocorrect
-  entry for the keys, then the `upodesh` dictionary words for the typed keys
-  and `emojicon`'s emoji, ranked by distance from the transliteration. The
+  transliteration the composition shows first, the raw keys as typed second
+  (phonetic mode only, R-D40), then the user's autocorrect entry for the keys,
+  then the `upodesh` dictionary words for the typed keys and `emojicon`'s emoji,
+  ranked by distance from the transliteration. The
   first row is what Space and Enter commit, and nothing else is picked for the
   user (R-D39). The tables behind the autocorrect entry and the picks are two
   files in the profile (R-D36).

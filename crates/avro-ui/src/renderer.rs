@@ -1092,6 +1092,80 @@ mod tests {
         }
     }
 
+    /// Counts the pixels of one row that carry ink, which is any pixel fully
+    /// opaque: the card's surface and hairline are translucent, and a row that
+    /// is not the active one has no pill to count.
+    fn ink_in_row(popup: &RenderedPopup, row: usize) -> usize {
+        let region = popup
+            .hit_regions
+            .iter()
+            .find(|region| region.target == HitTarget::Row(row))
+            .expect("the row has a region");
+        let mut ink = 0;
+        for y in region.y..region.y + region.height {
+            for x in region.x..region.x + region.width {
+                if let Some(pixel) = popup.pixel(x as u32, y as u32) {
+                    if pixel[3] >= 254 {
+                        ink += 1;
+                    }
+                }
+            }
+        }
+        ink
+    }
+
+    #[test]
+    fn a_mixed_bengali_and_english_list_draws_both_rows() {
+        // R-D40 puts the raw keys on row two, so every phonetic card is a mixed
+        // list. The renderer has one family for both scripts, and it must paint
+        // the Latin row as readily as the Bengali one.
+        let mut renderer = CandidateRenderer::new();
+        let mixed = renderer.render(
+            &view(&["আমি", "ami", "আমির"], 0),
+            RenderOptions::new(ThemeMode::Dark),
+        );
+        assert!(ink_in_row(&mixed, 0) > 20, "the Bengali row is drawn");
+        assert!(ink_in_row(&mixed, 1) > 8, "the English row is drawn");
+        assert!(ink_in_row(&mixed, 2) > 20, "the third row is drawn");
+
+        // The width follows the widest row, so an English word wider than the
+        // Bengali one widens the card instead of being clipped.
+        let short = renderer.render(
+            &view(&["আমি", "ami"], 0),
+            RenderOptions::new(ThemeMode::Dark),
+        );
+        let wide = renderer.render(
+            &view(&["আমি", "BangladeshiKeyboard"], 0),
+            RenderOptions::new(ThemeMode::Dark),
+        );
+        assert!(
+            wide.logical_card_size.0 > short.logical_card_size.0,
+            "{} vs {}",
+            wide.logical_card_size.0,
+            short.logical_card_size.0
+        );
+        // Adding a row does not disturb the geometry of the others: the English
+        // row sits inside the card in both shapes.
+        for (popup, rows) in [(&mixed, 3usize), (&short, 2), (&wide, 2)] {
+            assert_eq!(
+                popup
+                    .hit_regions
+                    .iter()
+                    .filter(|region| matches!(region.target, HitTarget::Row(_)))
+                    .count(),
+                rows
+            );
+            let second = popup
+                .hit_regions
+                .iter()
+                .find(|region| region.target == HitTarget::Row(1))
+                .expect("row two");
+            assert!(second.x >= 0 && second.y >= 0);
+            assert!(second.x + second.width <= popup.width_px as i32);
+            assert!(second.y + second.height <= popup.height_px as i32);
+        }
+    }
+
     #[test]
     fn a_word_never_runs_past_the_card_edge() {
         let mut renderer = CandidateRenderer::new();

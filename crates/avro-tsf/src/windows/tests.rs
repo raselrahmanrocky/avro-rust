@@ -371,18 +371,16 @@ fn typing_am_then_amar_always_lands_on_the_first_row() {
 
 #[test]
 fn an_autocorrect_entry_is_offered_but_never_picked_by_space() {
-    // The entry has to be in the list, second, and Space must leave the typed
-    // word alone: `bhalo` spells `ভাল`, the table asks for `ভালো`.
+    // The entry has to be in the list, after the raw keys, and Space must leave
+    // the typed word alone: `bhalo` spells `ভাল`, the table asks for `ভালো`.
     let autocorrect = BTreeMap::from([("bhalo".to_owned(), "ভালো".to_owned())]);
     let options = shell_options(Some(&autocorrect), None);
     let list = avro_core::suggestion::suggest("bhalo", &options);
     let items: Vec<String> = list.texts().map(str::to_owned).collect();
     assert!(items.contains(&"ভালো".to_owned()), "{items:?}");
     assert_eq!(items[0], "ভাল");
-    assert_eq!(
-        items[1], "ভালো",
-        "the entry sits right behind the typed word"
-    );
+    assert_eq!(items[1], "bhalo", "the raw keys hold row two (R-D40)");
+    assert_eq!(items[2], "ভালো", "the entry follows them");
     assert_eq!(list.selected(), 0, "the entry is not pre-selected");
 
     // Space with no navigation: the table entry is not offered to the commit,
@@ -402,8 +400,9 @@ fn an_autocorrect_entry_is_offered_but_never_picked_by_space() {
 
 #[test]
 fn choosing_the_autocorrect_row_commits_it() {
-    // One `Down` reaches the entry, and then Space commits it: an explicit
-    // choice is the only thing that may replace the typed word.
+    // Two `Down`s reach the entry - row one is the preedit, row two the raw
+    // keys - and then Space commits it: an explicit choice is the only thing
+    // that may replace the typed word.
     let autocorrect = BTreeMap::from([("bhalo".to_owned(), "ভালো".to_owned())]);
     let options = shell_options(Some(&autocorrect), None);
     let mut view = CandidateViewModel::new();
@@ -411,6 +410,12 @@ fn choosing_the_autocorrect_row_commits_it() {
     let items: Vec<String> = list.texts().map(str::to_owned).collect();
     view.set_items(items.clone(), list.selected());
 
+    view.move_down();
+    assert_eq!(
+        view.selected_item(),
+        Some("bhalo"),
+        "row two is the raw keys"
+    );
     view.move_down();
     assert_eq!(view.selected_item(), Some("ভালো"));
 
@@ -430,7 +435,7 @@ fn choosing_the_autocorrect_row_commits_it() {
 }
 
 /// The suggestion options the shell asks for, so the tests see the same list
-/// Word sees (R-D36, R-D39).
+/// Word sees (R-D36, R-D39, R-D40).
 fn shell_options<'a>(
     autocorrect: Option<&'a BTreeMap<String, String>>,
     picks: Option<&'a BTreeMap<String, String>>,
@@ -438,10 +443,62 @@ fn shell_options<'a>(
     avro_core::SuggestionOptions {
         limit: 40,
         include_emoji: true,
+        include_english: true,
         autocorrect,
         picks,
         ..avro_core::SuggestionOptions::default()
     }
+}
+
+#[test]
+fn the_second_candidate_is_the_raw_keys_and_commits_them() {
+    // R-D40: in phonetic mode the row after the preedit is the buffer exactly
+    // as typed. `ami` must be row two, and choosing it must leave `ami ` in the
+    // document with no Bengali left behind.
+    let list = avro_core::suggestion::suggest("ami", &shell_options(None, None));
+    assert_eq!(list.candidates()[0].text(), "আমি", "row one is the preedit");
+    assert_eq!(
+        list.candidates()[1].text(),
+        "ami",
+        "row two is what was typed"
+    );
+    assert_eq!(list.selected(), 0);
+
+    let items: Vec<String> = list.texts().map(str::to_owned).collect();
+    let mut view = CandidateViewModel::new();
+    view.set_items(items.clone(), list.selected());
+    assert_eq!(view.selected_item(), Some("আমি"));
+
+    // One Down reaches it.
+    view.move_down();
+    assert_eq!(view.selected_item(), Some("ami"));
+    // So does the `2` shortcut, which names the same row.
+    let mut shortcut = CandidateViewModel::new();
+    shortcut.set_items(items, 0);
+    assert_eq!(shortcut.select_page_slot(2), Some(1));
+    assert_eq!(shortcut.selected_item(), Some("ami"));
+
+    // The commit replaces the whole preedit, so no `আমি` survives.
+    let plan = commit_plan(units_of("আমি"), "ami ".to_owned());
+    assert_eq!(plan.erase, units_of("আমি"));
+    assert_eq!(replaced("আমি", plan.erase, &plan.insert), "ami ");
+}
+
+#[test]
+fn a_single_letter_prefix_puts_the_raw_key_second() {
+    // The reported bug: `a` showed `1 আ`, `2 অ`, `3 a` and lower, because the
+    // ranking sorted the English row last. It is pinned second now, and the
+    // dictionary words start at row three.
+    let list = avro_core::suggestion::suggest("a", &shell_options(None, None));
+    assert_eq!(list.candidates()[0].text(), "আ");
+    assert_eq!(list.candidates()[1].text(), "a");
+    let texts: Vec<&str> = list.texts().collect();
+    assert_eq!(texts.iter().filter(|text| **text == "a").count(), 1);
+    assert!(
+        list.len() > 3,
+        "the dictionary rows still follow: {}",
+        list.len()
+    );
 }
 
 #[test]

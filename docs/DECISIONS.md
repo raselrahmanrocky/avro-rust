@@ -40,6 +40,7 @@ cannot see.
 | R-D37 | A second Bangla word list adds words and spellings `upodesh` misses | in force |
 | R-D38 | The candidate card is drawn once, in `avro-ui`, and every shell blits it | in force |
 | R-D39 | The candidate list starts on the preedit, and nothing is picked for the user | in force |
+| R-D40 | In phonetic mode the raw keys are the second candidate | in force |
 
 ---
 
@@ -1904,8 +1905,9 @@ premultiplied RGBA bitmap, which would need a second output format in
 caret already shows — the phonetic engine's own preedit — and it is always the
 one selected. `SuggestionOptions` can add rows in front of nothing:
 `avro_core::suggestion::suggest` pins, in this order, the transliteration, the
-autocorrect entry for the typed keys, and the word the user picked for those
-keys last time. `Suggestion::selected` is `0`. The autocorrect entry is offered,
+raw keys as typed (R-D40), the autocorrect entry for those keys, and the word
+the user picked for them last time. `Suggestion::selected` is `0`. The
+autocorrect entry is offered,
 never taken. A boundary key (`Space`, `Enter`) with no navigation commits the
 composition unchanged plus the space the key types, which is what
 `avro_tsf::windows::service::AUTOCORRECT_AUTO_PICK = false` and
@@ -1948,3 +1950,52 @@ the composition and the highlight in agreement.
 `crates/avro-tsf/src/windows/service.rs` (`AUTOCORRECT_AUTO_PICK`,
 `auto_pick_word`, `chosen_space_word`), and the typing tests in
 `crates/avro-tsf/src/windows/tests.rs`.
+
+---
+
+## R-D40: In phonetic mode the raw keys are the second candidate
+
+**Decision.** While a phonetic composition is open, the second row of the
+candidate card is the buffer exactly as typed — `a`, `ami`, `Avro`, `CPU`, `:)`
+— with its own case and punctuation. `SuggestionOptions::include_english` asks
+for it, `avro_core::suggestion::suggest` pins it at index 1 right after the
+preedit, and `avro-tsf` always passes `include_english: true`. The row is moved
+out of the ranked list rather than copied, so it appears exactly once however
+many dictionary words the prefix spells; if it is identical to the first row it
+is not repeated. Autocorrect and remembered picks now start at index 2.
+
+**Why.** `Origin::English` sorts last — `AutoCorrect`, `Dictionary`, `Emoji`,
+`Phonetic`, `English` — so the raw keys were the very last row. For `ami` they
+survived at page six; for `a`, whose prefix spells forty dictionary words, the
+`limit` cut removed them entirely, so the user could not reach English at all.
+Worse, the row's position depended on how many dictionary words a prefix
+happened to match, which is not something a user can predict. A fixed position
+makes "type it, press Down, press Space" work for every prefix.
+
+**What it binds.** Only the phonetic engine has a candidate list:
+`Session::suggestion` answers `None` for `Modern` and `Old`, so a Probhat,
+Jatiya, Avro Easy, Munir Optima or Bornona session never offers ASCII and its
+candidates are unaffected. `include_english` keeps its name and its place in the
+`avro-ffi` C ABI. Two consequences worth naming: a prefix whose only alternative
+to the preedit is the raw keys now shows a two-row card where it used to show
+none, because `refresh_candidates` requires more than one candidate to open it;
+and the autocorrect row moved from index 1 to index 2, which is why the shell
+tests for it take two `Down`s.
+
+**Reaching the row.** `2` on the number row, one `Down`, a page dot, the wheel
+or a click all select index 1 and commit it through the same whole-word
+replacement a Bengali candidate uses (`CompositionAction::Commit`), so the
+English text replaces the preedit with nothing left behind.
+
+**Evidence.** `crates/avro-core/src/suggestion.rs` (`pin`, the
+`the_raw_keys_are_the_second_row_after_one_bengali_candidate`,
+`the_raw_keys_keep_their_exact_case_and_punctuation`,
+`the_raw_keys_are_never_offered_twice` and
+`the_raw_keys_are_not_repeated_when_the_first_row_already_spells_them` tests),
+`crates/avro-core/src/session.rs` (`a_fixed_layout_offers_no_candidate_list_at_all`,
+`a_phonetic_session_offers_the_raw_keys_as_the_second_candidate`),
+`crates/avro-ui/src/renderer.rs`
+(`a_mixed_bengali_and_english_list_draws_both_rows`), and
+`crates/avro-tsf/src/windows/tests.rs`
+(`the_second_candidate_is_the_raw_keys_and_commits_them`,
+`a_single_letter_prefix_puts_the_raw_key_second`).
