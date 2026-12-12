@@ -39,6 +39,7 @@ cannot see.
 | R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
 | R-D37 | A second Bangla word list adds words and spellings `upodesh` misses | in force |
 | R-D38 | The candidate card is drawn once, in `avro-ui`, and every shell blits it | in force |
+| R-D39 | The candidate list starts on the preedit, and nothing is picked for the user | in force |
 
 ---
 
@@ -1708,11 +1709,18 @@ checklist in `crates/avro-tsf/README.md`.
 own table and is only read; `%APPDATA%\Avro\picks.json` is read at activation
 and written when the user commits a candidate row. Both are JSON objects of
 ASCII keys to Bengali words. `Store::word_for` answers the autocorrect entry
-first and the last pick second, so a table entry always wins and a pick brings
-the row the user chose back as the highlighted one. Space commits that word
+first and the last pick second, so a table entry always wins.
+Space commits that word
 instead of the transliteration, through the same update-then-end pair a
 candidate commit uses; Enter through the key sink does the same, and `Tab` and
 the navigation keys keep the transliteration.
+
+> **Superseded in part by R-D39.** Space and Enter no longer commit the table
+> word by themselves: an entry is offered in the candidate list — the row just
+> after the word the composition shows — and is committed only when the user
+> moves the highlight onto it. `Store::word_for` is still what feeds that row;
+> `AUTOCORRECT_AUTO_PICK` is the one switch, and it is off. The two tables are
+> still read, written and displayed exactly as this record describes.
 
 **Why.** R-D26 left the tables with the shell and R-D35 shipped the candidate
 window without them, so a pick was forgotten and no entry could replace the
@@ -1743,17 +1751,18 @@ transliteration rather than a table entry.
 
 **Measured in the host.** In a WinForms text box (64-bit and through the 32-bit
 host), Word and the Windows 11 Notepad: `bhalo` with the entry `{"bhalo":
-"ভালো"}` commits `ভালো` where the transliteration is `ভাল`; `amar` with
-`{"amar": "অ্যাম্বার"}` in the picks file commits `অ্যাম্বার` on Space, starts
-with that row highlighted, and Enter commits the same word; Down moves the
-highlight to `আমার` and Enter rewrites the pick to it; a word with no entry
-keeps its transliteration.
+"ভালো"}` offers `ভালো` on the second row and Space commits `ভাল` — the
+transliteration the composition shows — while one Down then Space commits
+`ভালো`; `amar` with `{"amar": "অ্যাম্বার"}` in the picks file opens on `আমার`
+with `অ্যাম্বার` one row below, and Down + Enter commits `অ্যাম্বার` and
+rewrites the pick; a word with no entry keeps its transliteration. Since R-D39
+the rows are the same but none of them is pre-selected.
 
 **Evidence.** `crates/avro-tsf/src/store.rs` and its tests,
-`crates/avro-tsf/src/windows/service.rs` (`table_word`, `table_word_units`,
-the pick after a candidate commit and the two-step commit in `OnKeyDown`),
-`Session::preview` in `crates/avro-core/src/session.rs`, and the manual checklist
-in `crates/avro-tsf/README.md`.
+`crates/avro-tsf/src/windows/service.rs` (`table_word`, `auto_pick_word`,
+`chosen_space_word`, the pick after a candidate commit and the two-step commit
+in `OnKeyDown`), `Session::preview` in `crates/avro-core/src/session.rs`, and
+the manual checklist in `crates/avro-tsf/README.md`.
 
 
 ---
@@ -1886,3 +1895,56 @@ premultiplied RGBA bitmap, which would need a second output format in
 **Evidence.** `crates/avro-ui/src/candidate_model.rs`,
 `crates/avro-ui/src/renderer.rs`, `crates/avro-ui/examples/preview.rs`,
 `crates/avro-tsf/src/windows/candidates.rs`.
+
+---
+
+## R-D39: The candidate list starts on the preedit, and nothing is picked for the user
+
+**Decision.** The first candidate is always the word the composition under the
+caret already shows — the phonetic engine's own preedit — and it is always the
+one selected. `SuggestionOptions` can add rows in front of nothing:
+`avro_core::suggestion::suggest` pins, in this order, the transliteration, the
+autocorrect entry for the typed keys, and the word the user picked for those
+keys last time. `Suggestion::selected` is `0`. The autocorrect entry is offered,
+never taken. A boundary key (`Space`, `Enter`) with no navigation commits the
+composition unchanged plus the space the key types, which is what
+`avro_tsf::windows::service::AUTOCORRECT_AUTO_PICK = false` and
+`auto_pick_word` express at the shell. `CandidateViewModel::set_items` honours
+the index it is handed instead of carrying a previously highlighted word into a
+new list.
+
+**Why.** The popup and the document disagreed about the word the user was about
+to commit. Typing `am` left a highlight somewhere, `amar` produced a new list,
+and the highlight was restored onto whichever row still spelled the old word —
+so the card showed `2 আমারই` under a composition that read `আমার`, and the
+first row `আমার` sat there unhighlighted. `Suggestion::selected` could also
+arrive non-zero from `picks.json`, a file written by an earlier session, which
+looks exactly like the window choosing a row the user never chose. Separately,
+`Space` committed the autocorrect table's word instead of what the user had
+typed: pressing the key every typist presses without reading the list rewrote
+the word under the caret, and no second press took it back.
+
+**What it binds.** `selected` is not a preference and not a remembered state; it
+is the first row. A shell that wants a row off the first row asks for it by
+index — an arrow key, a wheel notch, a page dot or a click each do exactly
+that, which is how `ArrowDown` + `Space` still commits the autocorrect entry.
+`phonetic_first` is retained in `SuggestionOptions` for the `avro-ffi` C ABI but
+no longer changes anything: the pin is the built-in order. `avro-tsf` keeps
+both tables wired in — `autocorrect: Some(tables.autocorrect())` and
+`picks: Some(tables.picks())` — so the rows exist; only their selection and
+their use by a boundary key changed. Turning `AUTOCORRECT_AUTO_PICK` on restores
+the old auto-pick for a build that wants it, and it is the single place that
+decision is made.
+
+**What would change it.** A settings surface that lets the user ask for
+auto-pick: it would flip `AUTOCORRECT_AUTO_PICK` and would still have to keep
+the composition and the highlight in agreement.
+
+**Evidence.** `crates/avro-core/src/suggestion.rs` (`pin`, `suggest`, the
+`the_first_candidate_is_the_preedit_the_engine_shows` and
+`an_autocorrect_entry_is_offered_after_the_typed_word` tests),
+`crates/avro-ui/src/candidate_model.rs` (`set_items`, the
+`a_new_list_starts_where_the_caller_asks_and_never_on_a_stale_slot` test),
+`crates/avro-tsf/src/windows/service.rs` (`AUTOCORRECT_AUTO_PICK`,
+`auto_pick_word`, `chosen_space_word`), and the typing tests in
+`crates/avro-tsf/src/windows/tests.rs`.

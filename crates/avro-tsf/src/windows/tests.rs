@@ -9,6 +9,8 @@
 //! it from `CLSID` are the live ones; the provider test builds the object
 //! without the registry.
 
+use std::collections::BTreeMap;
+
 use avro_ui::candidate_model::{CandidateViewModel, WHEEL_DELTA};
 use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -22,8 +24,9 @@ use windows::core::Interface;
 use super::candidates;
 use super::display;
 use super::service::{
-    TextService, chosen_space_word, commit_plan, committed_word_units, empty_replacement_buffer,
-    is_dead_key_position, modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag,
+    TextService, auto_pick_word, chosen_space_word, commit_plan, committed_word_units,
+    empty_replacement_buffer, is_dead_key_position, modifier_bits, preview_replacement,
+    shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
@@ -323,9 +326,129 @@ fn the_preedit_erase_is_counted_in_utf16_units() {
 }
 
 #[test]
+fn typing_am_then_amar_always_lands_on_the_first_row() {
+    // The reported bug: `am` leaves a different list than `amar`, and the
+    // highlight used to follow a word (or a remembered pick) across the
+    // rebuild, so the popup showed `2 আমারই` while the composition under the
+    // caret showed `আমার`.
+    //
+    // The second pass is the state that actually reproduced it: a pick from an
+    // earlier session naming `আমারই` for the keys `amar`.
+    let picks = BTreeMap::from([("amar".to_owned(), "আমারই".to_owned())]);
+    for table in [None, Some(&picks)] {
+        let mut view = CandidateViewModel::new();
+        for keys in ["a", "am", "ama", "amar"] {
+            let list = avro_core::suggestion::suggest(keys, &shell_options(None, table));
+            let items: Vec<String> = list.texts().map(str::to_owned).collect();
+            view.set_items(items.clone(), list.selected());
+            assert_eq!(list.selected(), 0, "{keys} selects the first row");
+            assert_eq!(
+                (view.page(), view.active_in_page()),
+                (0, 0),
+                "{keys} starts on page one, slot one"
+            );
+            assert_eq!(
+                view.selected_item(),
+                Some(list.phonetic()),
+                "{keys}: the highlight is the word the composition shows"
+            );
+            assert_eq!(
+                items.first().map(String::as_str),
+                Some(list.phonetic()),
+                "{keys}: the first row is the composition text"
+            );
+        }
+        // The pick is still offered, so it can be chosen again by hand.
+        if table.is_some() {
+            let list = avro_core::suggestion::suggest("amar", &shell_options(None, table));
+            assert!(
+                list.texts().any(|text| text == "আমারই"),
+                "the remembered pick stays in the list"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_autocorrect_entry_is_offered_but_never_picked_by_space() {
+    // The entry has to be in the list, second, and Space must leave the typed
+    // word alone: `bhalo` spells `ভাল`, the table asks for `ভালো`.
+    let autocorrect = BTreeMap::from([("bhalo".to_owned(), "ভালো".to_owned())]);
+    let options = shell_options(Some(&autocorrect), None);
+    let list = avro_core::suggestion::suggest("bhalo", &options);
+    let items: Vec<String> = list.texts().map(str::to_owned).collect();
+    assert!(items.contains(&"ভালো".to_owned()), "{items:?}");
+    assert_eq!(items[0], "ভাল");
+    assert_eq!(
+        items[1], "ভালো",
+        "the entry sits right behind the typed word"
+    );
+    assert_eq!(list.selected(), 0, "the entry is not pre-selected");
+
+    // Space with no navigation: the table entry is not offered to the commit,
+    // so the composition keeps `ভাল` and only the space is written. This is
+    // the behavioral form of "auto-pick is off by default" (R-D39).
+    assert_eq!(
+        auto_pick_word(Some("ভালো".to_owned())),
+        None,
+        "the default must not hand a table entry to a boundary key"
+    );
+    assert_eq!(
+        chosen_space_word(auto_pick_word(Some("ভালো".to_owned())), None),
+        None,
+        "Space keeps what the composition shows"
+    );
+}
+
+#[test]
+fn choosing_the_autocorrect_row_commits_it() {
+    // One `Down` reaches the entry, and then Space commits it: an explicit
+    // choice is the only thing that may replace the typed word.
+    let autocorrect = BTreeMap::from([("bhalo".to_owned(), "ভালো".to_owned())]);
+    let options = shell_options(Some(&autocorrect), None);
+    let mut view = CandidateViewModel::new();
+    let list = avro_core::suggestion::suggest("bhalo", &options);
+    let items: Vec<String> = list.texts().map(str::to_owned).collect();
+    view.set_items(items.clone(), list.selected());
+
+    view.move_down();
+    assert_eq!(view.selected_item(), Some("ভালো"));
+
+    // The shell reports the moved row the way `highlighted_space_word` does.
+    let highlighted = view.selected_item().map(str::to_owned);
+    assert_eq!(
+        chosen_space_word(auto_pick_word(None), highlighted),
+        Some("ভালো".to_owned())
+    );
+    // The commit then writes that row and the space, in one edit, over the
+    // word the composition was showing.
+    let erase = units_of("ভাল");
+    let plan = commit_plan(erase, "ভালো ".to_owned());
+    assert_eq!(plan.erase, units_of("ভাল"));
+    assert_eq!(plan.insert, "ভালো ");
+    assert_eq!(replaced("ভাল", plan.erase, &plan.insert), "ভালো ");
+}
+
+/// The suggestion options the shell asks for, so the tests see the same list
+/// Word sees (R-D36, R-D39).
+fn shell_options<'a>(
+    autocorrect: Option<&'a BTreeMap<String, String>>,
+    picks: Option<&'a BTreeMap<String, String>>,
+) -> avro_core::SuggestionOptions<'a> {
+    avro_core::SuggestionOptions {
+        limit: 40,
+        include_emoji: true,
+        autocorrect,
+        picks,
+        ..avro_core::SuggestionOptions::default()
+    }
+}
+
+#[test]
 fn an_arrow_chosen_candidate_wins_over_the_table_word() {
     // Moving the highlight and pressing Space must commit the row the user
-    // sees, not the word the tables would have chosen without navigation.
+    // sees. A table word only ever reaches this choice when auto-pick is on
+    // (`auto_pick_word`), and then the moved row still wins.
     assert_eq!(
         chosen_space_word(Some("table".to_owned()), Some("highlighted".to_owned())),
         Some("highlighted".to_owned())
@@ -335,6 +458,13 @@ fn an_arrow_chosen_candidate_wins_over_the_table_word() {
         Some("table".to_owned())
     );
     assert_eq!(chosen_space_word(None, None), None);
+    // With auto-pick off the table never gets that far, so the answer for a
+    // plain Space is "keep the composition".
+    assert_eq!(
+        chosen_space_word(auto_pick_word(Some("ভালো".to_owned())), None),
+        None
+    );
+    assert_eq!(chosen_space_word(auto_pick_word(None), None), None);
 }
 
 #[test]

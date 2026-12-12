@@ -1448,14 +1448,19 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             }
         }
 
-        // Space and Enter finish the word, so the tables decide its text
-        // (R-D36). Both are read before the engine clears the word: the keys
-        // name the entry and the shown word says how many units of the
-        // composition the word occupies. The shown word is the one the user
-        // sees - the row an arrow previewed when one did - and never the typed
-        // keys' preview, which after an arrow has a different length.
+        // Space and Enter finish the word. Both are read before the engine
+        // clears it: the row the user moved to names the word to write and the
+        // shown word says how many units of the composition it occupies. The
+        // shown word is the one on screen - the row an arrow previewed when one
+        // did - and never the typed keys' preview, which after an arrow has a
+        // different length.
+        //
+        // Without a move there is no replacement at all: the composition already
+        // shows the first candidate, so the commit is that text plus the space
+        // the key types. An autocorrect entry is only committed when the user
+        // asked for it (R-D39).
         let (chosen, word_units) = if vk == VK_SPACE.0 as u32 || vk == VK_RETURN.0 as u32 {
-            let table = table_word(&self.state, &candidate);
+            let table = auto_pick_word(table_word(&self.state, &candidate));
             let highlighted = if vk == VK_SPACE.0 as u32 {
                 self.highlighted_space_word(id)
             } else {
@@ -1818,7 +1823,10 @@ fn commit_composition(
         // text (R-D36). The plan erases the word the document shows rather
         // than the whole composition, which can still hold the words typed
         // before it.
-        if let Some(word) = table_word(state, &session) {
+        // `auto_pick_word` answers nothing while auto-pick is off, so Enter
+        // keeps the word the composition shows exactly as Space does (R-D39).
+        let table = auto_pick_word(table_word(state, &session));
+        if let Some(word) = table {
             let units = displayed_word_units(state, id);
             let insert = rendered(&session, &word);
             if units > 0 && request_plan(state, context, tid, commit_plan(units, insert)) {
@@ -1998,10 +2006,32 @@ fn table_word(state: &Arc<Mutex<State>>, candidate: &Session) -> Option<String> 
     store.word_for(&keys)
 }
 
+/// Whether an autocorrect (or remembered-pick) entry may replace the typed word
+/// when Space or Enter finishes it without the user having chosen a row.
+///
+/// It is **off** (R-D39). An entry is offered in the candidate list — the row
+/// right after the word the composition shows — and is committed only when the
+/// user asks for it with the arrow keys, the wheel, a click or a number key.
+/// Space is the key a typist presses without reading the list, so silently
+/// swapping the word under the caret for a table entry would rewrite something
+/// the user never chose; the list makes the entry one `Down` away instead.
+pub(crate) const AUTOCORRECT_AUTO_PICK: bool = false;
+
+/// The table entry a boundary key is allowed to use.
+///
+/// Empty while [`AUTOCORRECT_AUTO_PICK`] is off, which is what makes Space
+/// commit the word the composition already shows.
+#[must_use]
+pub(super) fn auto_pick_word(table: Option<String>) -> Option<String> {
+    if AUTOCORRECT_AUTO_PICK { table } else { None }
+}
+
 /// Chooses the word Space commits.
 ///
-/// An explicit arrow move owns the choice. Otherwise the autocorrect/pick
-/// table keeps its old precedence and the engine preview stays the fallback.
+/// An explicit arrow move owns the choice. The table entry only ever arrives
+/// through [`auto_pick_word`], so with auto-pick off the answer is the row the
+/// user moved to or nothing at all — and "nothing" means "keep what the
+/// composition shows", which is the first candidate.
 pub(super) fn chosen_space_word(
     table: Option<String>,
     highlighted: Option<String>,

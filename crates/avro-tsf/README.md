@@ -102,11 +102,14 @@ Two JSON objects in `%APPDATA%\Avro` map ASCII keys to a Bengali word:
 {"bhalo": "ভালো", "amar": "অ্যাম্বার"}
 ```
 
-* `autocorrect.json` is the user's own table. The service only reads it, so an
-  entry replaces the plain transliteration on Space and Enter and heads the
-  candidate list.
+* `autocorrect.json` is the user's own table. The service only reads it. An
+  entry is offered as a candidate row right behind the word the composition
+  shows, and is committed only when the user moves the highlight onto it:
+  Space and Enter never take it for them (R-D39).
 * `picks.json` is written when a candidate row is committed. The word the user
-  chose comes back as the highlighted row and is what Space and Enter commit.
+  chose is offered again in the list for those keys, one row below the
+  transliteration, but the list still opens on the transliteration — a pick is
+  remembered, not re-applied (R-D39).
 
 Both files are optional, a broken file reads as an empty table, and the folder
 is the one the Pascal Avro keeps its data in, so an existing
@@ -158,30 +161,36 @@ browser:
     caret with the dictionary words for the keys (`আমার`, `অ্যাম্বার`), the
     first row highlighted. Type another letter and the list moves with the
     caret and grows with the word.
-17. In the same list press Down twice: the highlight moves and wraps to the
-    first row, and typing a letter that keeps the same words keeps the chosen
-    row. Enter commits the highlighted word, closes the list, and then reaches
-    the host, so a chat box sends the message and an editor starts the next
-    line; Space commits the word the tables give for the keys, or the plain
-    transliteration when they give none (item 19), and commits the highlighted
-    row once an arrow, a wheel notch or a dot moved the highlight. Clicking a
-    row commits that row and the document keeps the focus. In Word the click is
-    handed to a queued edit session, because Word refuses a synchronous one
-    from a window procedure. A keyboard commit, a click and a number key are
-    the same edit: the whole word the document shows is replaced and the
-    composition ends in that one session, so Space writes its own space with
-    the row and the host never types a second one. Moving the highlight
+17. The list always opens on its first row, and that first row is always the
+    word the composition under the caret shows: type `am`, keep typing to
+    `amar`, and `আমার` — not `আমারই` — stays highlighted while the document
+    reads the same thing. Nothing is selected for you; only your own Down/Up,
+    a wheel notch, a page dot or a click moves the highlight. In the same list
+    press Down twice: the highlight moves and wraps to the first row, and
+    typing a letter that keeps the same words keeps the chosen row. Enter
+    commits the highlighted word, closes the list, and then reaches the host,
+    so a chat box sends the message and an editor starts the next line; Space
+    commits the word the composition shows, and commits the highlighted row
+    once an arrow, a wheel notch or a dot moved the highlight (item 19).
+    Clicking a row commits that row and the document keeps the focus. In Word
+    the click is handed to a queued edit session, because Word refuses a
+    synchronous one from a window procedure. A keyboard commit, a click and a
+    number key are the same edit: the whole word the document shows is replaced
+    and the composition ends in that one session, so Space writes its own space
+    with the row and the host never types a second one. Moving the highlight
     rewrites the word in the document, so `amar` and five Downs leave
     `আমহাঁড়ি ` and never `আমহআমহাঁড়ি `.
 18. Press Escape with a word in progress: Notepad, Word and a WinForms box drop
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
 19. Put `{"bhalo": "ভালো"}` in `%APPDATA%\Avro\autocorrect.json`
-    and type `bhalo`: the list offers `ভালো` first and Space commits `ভালো `,
-    where the transliteration alone is `ভাল`. Type `amar`, click `অ্যাম্বার` in
-    the list: `%APPDATA%\Avro\picks.json` gains `"amar": "অ্যাম্বার"`, the
-    next `amar` starts with that row highlighted, and Space or Enter commits
-    it. `Tab` still commits the transliteration, and both tables are read when
+    and type `bhalo`: the list offers `ভাল` first and `ভালো` on the second row.
+    Space commits `ভাল ` — the word the composition shows — because nothing is
+    picked for the user; one Down then Space commits `ভালো `. Type `amar`,
+    click `অ্যাম্বার` in the list: `%APPDATA%\Avro\picks.json` gains
+    `"amar": "অ্যাম্বার"`, the next `amar` offers `অ্যাম্বার` one row below
+    `আমার` but still opens on `আমার`, and Down + Space or Enter commits
+    `অ্যাম্বার`. `Tab` keeps the transliteration, and both tables are read when
     the profile is activated, so a file edited while it is active applies to
     the next activation.
 20. In Telegram Desktop or a browser chat box, type a word so the list is
@@ -217,11 +226,12 @@ browser:
 * No settings UI and no language-bar button. The taskbar language flyout
   uses the Windows built-in Bengali `বর্ণ` indicator for the profile.
 * The candidate window draws what `Session::suggestion` returns: the
-  `upodesh` dictionary words for the typed keys, `emojicon`'s emoji, the
-  user's autocorrect entry for the keys and the transliteration, ranked by
-  distance from the transliteration. The tables behind the autocorrect entry
-  and the picks are two files in the profile (R-D36); a word with no entry in
-  either commits the plain transliteration, and so does Tab.
+  transliteration the composition shows first, then the user's autocorrect
+  entry for the keys, then the `upodesh` dictionary words for the typed keys
+  and `emojicon`'s emoji, ranked by distance from the transliteration. The
+  first row is what Space and Enter commit, and nothing else is picked for the
+  user (R-D39). The tables behind the autocorrect entry and the picks are two
+  files in the profile (R-D36).
 * A host that connects to neither TSF nor IMM (a custom-drawn editor, many
   games) receives no input from the text service at all, and nothing in the
   service can change that. Every host checked so far draws the open word with

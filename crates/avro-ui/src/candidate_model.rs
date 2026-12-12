@@ -240,27 +240,22 @@ impl CandidateViewModel {
 
     /// Replaces the list, and highlights the item `active_global_idx` of it.
     ///
-    /// A shell calls this on every key, so the highlight is kept when the port
-    /// is the same word as before: a rebuilt list must not drag the highlight
-    /// back to the top while the user is choosing a row. An index past the end
-    /// of the list highlights the first row, which is what a fresh list wants.
+    /// A shell calls this on every key. The slot it asks for is the slot the
+    /// card shows: a new list means the typed word changed, so the highlight
+    /// belongs on that list's first row, and a slot carried over from an
+    /// earlier prefix can never survive into it. Keeping the previously
+    /// highlighted *word* instead was how `am` left `1 অম` selected for `amar`
+    /// while the composition under the caret showed `আমার` (R-D39).
+    ///
+    /// A shell that wants a highlight off the first row asks for it by index:
+    /// that is how an arrow key or a click keeps its row when the list is
+    /// rebuilt around the same words.
     pub fn set_items(&mut self, items: Vec<String>, active_global_idx: usize) {
-        // Remember the word, not its position: the list may have grown or
-        // shrunk around it, and the word is what the user is looking at.
-        let previous = self.selected_item().map(str::to_owned);
         self.items = items;
-        let target = match previous.and_then(|word| self.index_of(&word)) {
-            Some(found) => found,
-            None => active_global_idx.min(self.items.len().saturating_sub(1)),
-        };
+        let target = active_global_idx.min(self.items.len().saturating_sub(1));
         self.page = target / self.page_size();
         self.active_in_page = target % self.page_size();
         self.hovered_in_page = None;
-    }
-
-    /// The position of `word` in the list, if it is still there.
-    fn index_of(&self, word: &str) -> Option<usize> {
-        self.items.iter().position(|item| item == word)
     }
 
     /// The candidates, in the engine's order.
@@ -691,10 +686,16 @@ mod tests {
         assert_eq!(view.page(), 1);
         assert_eq!(view.selected_global_index(), Some(index));
 
-        // A list rebuilt with the same words keeps the row and its page.
-        view.set_items(items, 0);
+        // A list rebuilt with the same words keeps the row and its page: the
+        // shell passes back the selection it recorded.
+        view.set_items(items.clone(), index);
         assert_eq!(view.page(), 1);
         assert_eq!(view.selected_global_index(), Some(index));
+
+        // A rebuild that asks for the first row is a new word, and it starts
+        // the card over on page one - which is what typing must do.
+        view.set_items(items, 0);
+        assert_eq!((view.page(), view.active_in_page()), (0, 0));
     }
 
     #[test]
@@ -724,17 +725,43 @@ mod tests {
     }
 
     #[test]
-    fn the_list_keeps_the_highlight_on_the_same_word() {
+    fn a_new_list_starts_where_the_caller_asks_and_never_on_a_stale_slot() {
+        // The bug: a highlight left on the second row followed its *word* into
+        // the next prefix's list, so the card highlighted `2 আমারই` while the
+        // composition under the caret showed `আমার`.
         let mut view = CandidateViewModel::new();
-        let mut list = eighteen();
-        view.set_items(list.clone(), 0);
-        view.select_page_slot(3);
-        let chosen = view.selected_item().map(str::to_owned);
-        // A rebuilt list with a word added in front keeps the same word
-        // highlighted instead of jumping back to the first row.
-        list.insert(0, "আলো".to_owned());
-        view.set_items(list, 0);
-        assert_eq!(view.selected_item().map(str::to_owned), chosen);
+        view.set_items(words(&["আমার", "আমারই", "হামার"]), 1);
+        assert_eq!(view.selected_item(), Some("আমারই"));
+        // The next list still holds that word, one row further down. A new list
+        // starts on its first row regardless.
+        view.set_items(words(&["অমার", "আমারই", "হামার"]), 0);
+        assert_eq!((view.page(), view.active_in_page()), (0, 0));
+        assert_eq!(view.selected_item(), Some("অমার"));
+
+        // A shell that keeps a row across a rebuild asks for it by index.
+        view.set_items(words(&["আমার", "আমারই"]), 1);
+        assert_eq!(view.selected_item(), Some("আমারই"));
+    }
+
+    #[test]
+    fn a_typing_sequence_always_starts_on_page_one_slot_one() {
+        // Every keystroke rebuilds the list. Each rebuild starts on the first
+        // row of the first page, whatever the previous list was showing.
+        let mut view = CandidateViewModel::new();
+        let steps: &[(&[&str], usize)] = &[
+            (&["আ", "হআ", "আহ"], 0),
+            (&["আম", "আমা", "এম"], 2),
+            (&["আমা", "আমার", "আমায়"], 1),
+            (&["আমার", "আমারই", "হামার"], 0),
+        ];
+        for (items, _) in steps {
+            view.set_items(words(items), 0);
+            assert_eq!(
+                (view.page(), view.active_in_page()),
+                (0, 0),
+                "{items:?} must start on #1"
+            );
+        }
     }
 
     #[test]

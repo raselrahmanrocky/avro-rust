@@ -11,6 +11,14 @@
 //! Dictionary words are ranked by how far they sit from the transliteration,
 //! so `bhal` puts `ভাল` above `বহাল`.
 //!
+//! Two rows are pinned in front of that ranking (R-D39). The very first
+//! candidate is always the transliteration, because that is the word the
+//! composition under the caret already shows: a popup that highlighted anything
+//! else would invite the user to commit a word they are not looking at. The
+//! autocorrect entry comes next, and the word the user picked for these keys
+//! after that. Neither is ever pre-selected; a shell's Space commits the first
+//! row unless the user moved the highlight themselves.
+//!
 //! The emoji tables are `emojicon`'s, the crate `riti` already uses (R-D27):
 //! the whole typed term as an emoticon (`:)`), otherwise the roman word as a
 //! GitHub shortcode (`smile`), otherwise the Bengali names of the dictionary
@@ -104,8 +112,8 @@ pub struct SuggestionOptions<'a> {
     /// Offer emoji (§ R-D27). Bongo's window shows them; an ANSI-mode shell
     /// draws no window at all, so this costs it nothing.
     pub include_emoji: bool,
-    /// Put the transliteration first even when the dictionary has a match.
-    /// Bongo's default; Avro's own window leaves it off.
+    /// Retained for the C ABI (`avro-ffi`); the transliteration is always the
+    /// first row now, so this changes nothing (R-D39).
     pub phonetic_first: bool,
     /// How many candidates to keep. Zero is treated as one.
     pub limit: usize,
@@ -130,6 +138,11 @@ impl Default for SuggestionOptions<'_> {
 }
 
 /// The list a candidate window shows, with one entry selected.
+///
+/// The first candidate is always the word the composition already shows, so a
+/// shell that highlights [`selected`](Self::selected) never disagrees with the
+/// text under the caret. The highlight starts there and only a shell's user
+/// moves it (R-D39).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     phonetic: String,
@@ -210,7 +223,8 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
         };
     }
 
-    if let Some(word) = options.autocorrect.and_then(|table| table.get(keys)) {
+    let autocorrect = options.autocorrect.and_then(|table| table.get(keys));
+    if let Some(word) = autocorrect {
         push(&mut candidates, word, Origin::AutoCorrect, 0);
     }
 
@@ -258,37 +272,77 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
 
     push(&mut candidates, &phonetic, Origin::Phonetic, 10);
 
+    // The word the user picked for these keys stays on offer, so a spelling
+    // chosen once can be chosen again. It is only an offer: the highlight is
+    // the first row whatever the table says.
+    let picked = options.picks.and_then(|table| table.get(keys));
+    if let Some(word) = picked {
+        push(&mut candidates, word, Origin::Dictionary, 0);
+    }
+
     if options.include_english && keys != phonetic {
         push(&mut candidates, keys, Origin::English, 0);
     }
 
     candidates.sort();
 
-    // `phonetic_first` is a display choice, not a rank: the transliteration is
-    // moved to the top after ranking rather than being scored differently.
-    if options.phonetic_first {
-        if let Some(index) = candidates
-            .iter()
-            .position(|candidate| candidate.text == phonetic)
-        {
-            let first = candidates.remove(index);
-            candidates.insert(0, first);
-        }
+    // The first rows are fixed whatever the ranking says: the word the
+    // composition already shows leads, the autocorrect entry follows it, and a
+    // remembered pick follows that. See [`pin`] for why the first row cannot be
+    // left to the ranking.
+    let mut pinned: Vec<(&str, Origin)> = Vec::with_capacity(3);
+    pinned.push((phonetic.as_str(), Origin::Phonetic));
+    if let Some(word) = autocorrect {
+        pinned.push((word.as_str(), Origin::AutoCorrect));
     }
-
+    if let Some(word) = picked {
+        pinned.push((word.as_str(), Origin::Dictionary));
+    }
+    pin(&mut candidates, &pinned);
     candidates.truncate(options.limit.max(1));
-
-    let selected = options
-        .picks
-        .and_then(|table| table.get(keys))
-        .and_then(|picked| candidates.iter().position(|c| c.text == *picked))
-        .unwrap_or(0);
 
     Suggestion {
         phonetic,
         candidates,
-        selected,
+        // The first row, always: the list starts where the composition is, and
+        // moves only when the user moves it (R-D39).
+        selected: 0,
     }
+}
+
+/// Puts `pinned` at the front of `candidates`, in the order given, and leaves
+/// the ranking of the rest untouched.
+///
+/// The first row is the word the composition already shows. A popup whose
+/// highlight disagrees with the text under the caret invites the user to commit
+/// a word they are not looking at, so the transliteration leads even when the
+/// dictionary ranks another spelling closer. The autocorrect entry and the
+/// remembered pick keep the rows after it, which is where the user can reach
+/// them with the arrow keys.
+fn pin(candidates: &mut Vec<Candidate>, pinned: &[(&str, Origin)]) {
+    let mut ordered: Vec<Candidate> = Vec::with_capacity(candidates.len() + pinned.len());
+    for (text, origin) in pinned {
+        if text.is_empty() || ordered.iter().any(|candidate| candidate.text == *text) {
+            continue;
+        }
+        match candidates
+            .iter()
+            .position(|candidate| candidate.text == *text)
+        {
+            Some(index) => ordered.push(candidates.remove(index)),
+            // A row no other source offered - an autocorrect entry whose word
+            // the dictionary does not spell for these keys - still belongs in
+            // the list.
+            None => ordered.push(Candidate::new(
+                (*text).to_owned(),
+                *origin,
+                0,
+                ordered.len(),
+            )),
+        }
+    }
+    ordered.append(candidates);
+    *candidates = ordered;
 }
 
 /// Adds the emoji `riti` offers for the keys: the whole term as an emoticon,
@@ -480,19 +534,21 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_word_offers_dictionary_words_before_the_transliteration() {
+    fn the_typed_word_leads_and_the_dictionary_follows_it() {
         let list = suggest("bhalo", &SuggestionOptions::default());
-        let origins: Vec<Origin> = list.candidates().iter().map(Candidate::origin).collect();
-        assert!(origins.contains(&Origin::Dictionary), "{:?}", list);
+        // The transliteration is `ভাল`, which is also a dictionary word, so
+        // the dedup keeps one row and the pin puts it first.
+        assert_eq!(list.phonetic(), "ভাল");
+        assert_eq!(list.candidates()[0].text(), "ভাল");
+        assert_eq!(list.selected_text(), Some("ভাল"));
+        // The dictionary's own words are still offered, below the pinned row.
         assert!(
-            origins.windows(2).all(|pair| pair[0] <= pair[1]),
+            list.candidates()[1..]
+                .iter()
+                .any(|candidate| candidate.origin() == Origin::Dictionary),
             "{:?}",
             list
         );
-        // The transliteration is `ভাল`, which is also a dictionary word, so the
-        // dedup keeps the dictionary entry and there is no phonetic one.
-        assert_eq!(list.phonetic(), "ভাল");
-        assert_eq!(list.selected_text(), Some("ভাল"));
     }
 
     #[test]
@@ -540,38 +596,108 @@ mod tests {
     }
 
     #[test]
-    fn an_autocorrect_entry_comes_first() {
+    fn every_prefix_starts_on_the_row_the_editor_shows() {
+        // The popup and the composition must never disagree about the word
+        // Space commits: `am` grows into `amar`, and every step starts on the
+        // transliteration, page one, slot one.
+        for keys in ["a", "am", "ama", "amar", "bhalo", "kkhet", "shadhinota"] {
+            let list = suggest(keys, &SuggestionOptions::default());
+            assert_eq!(list.selected(), 0, "{keys}");
+            assert_eq!(
+                list.candidates()[0].text(),
+                list.phonetic(),
+                "{keys} leads with the word under the caret"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_candidate_is_the_preedit_the_engine_shows() {
+        // The invariant the popup relies on: row one and the composition under
+        // the caret are the same string, so highlighting row one can never
+        // invite the user to commit a word they are not looking at.
+        use crate::engine::Engine;
+        use crate::{KeyEvent, PhoneticEngine};
+
+        for keys in ["a", "am", "ama", "amar", "bhalo", "shadhinota"] {
+            let mut engine = PhoneticEngine::default();
+            for ch in keys.chars() {
+                let _ = engine.key(KeyEvent::text(ch));
+            }
+            let list = suggest(keys, &SuggestionOptions::default());
+            assert_eq!(
+                list.candidates()[0].text(),
+                engine.preview(),
+                "{keys}: the first row must be the preedit"
+            );
+        }
+    }
+
+    #[test]
+    fn an_autocorrect_entry_is_offered_after_the_typed_word() {
+        // `bhalo` spells `ভাল`; the table asks for `ভালো`. The entry is on
+        // offer right behind the typed word and is never the first row, so
+        // Space commits `ভাল` and only an explicit move reaches `ভালো`.
+        let table = BTreeMap::from([("bhalo".to_owned(), "ভালো".to_owned())]);
+        let options = SuggestionOptions {
+            autocorrect: Some(&table),
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        assert_eq!(list.selected(), 0);
+        assert_eq!(list.candidates()[0].text(), "ভাল");
+        assert_eq!(list.candidates()[1].text(), "ভালো");
+        assert_eq!(list.candidates()[1].origin(), Origin::AutoCorrect);
+        assert!(
+            list.texts().any(|text| text == "ভালো"),
+            "the entry stays in the list"
+        );
+    }
+
+    #[test]
+    fn a_remembered_pick_is_offered_but_not_selected() {
+        // A pick from an earlier session is a row in the list, not the
+        // highlight: typing still starts on the word the composition shows.
+        let picks = BTreeMap::from([("bhalo".to_owned(), "ভালো".to_owned())]);
+        let options = SuggestionOptions {
+            picks: Some(&picks),
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        assert_eq!(list.selected(), 0);
+        assert_eq!(list.candidates()[0].text(), "ভাল");
+        assert!(list.texts().any(|text| text == "ভালো"));
+    }
+
+    #[test]
+    fn an_autocorrect_entry_that_spells_the_typed_word_keeps_the_first_row() {
+        // Here the table entry and the transliteration are the same word, so
+        // the dedup keeps one row and it leads. That is the requirement's
+        // "unless #1 already equals it": there is no second spelling to offer.
         let table = keys();
         let options = SuggestionOptions {
             autocorrect: Some(&table),
             ..SuggestionOptions::default()
         };
         let list = suggest("kkhet", &options);
+        assert_eq!(list.selected(), 0);
         assert_eq!(list.candidates()[0].text(), "ক্ষেত");
+        assert_eq!(list.phonetic(), "ক্ষেত");
         assert_eq!(list.candidates()[0].origin(), Origin::AutoCorrect);
     }
 
     #[test]
-    fn phonetic_first_puts_the_transliteration_on_top() {
-        let options = SuggestionOptions {
-            phonetic_first: true,
-            ..SuggestionOptions::default()
-        };
-        let list = suggest("shadhinota", &options);
-        assert_eq!(list.selected_text(), Some("শাধিনতা"));
-        assert_eq!(list.candidates()[0].text(), "শাধিনতা");
-    }
-
-    #[test]
-    fn a_remembered_pick_is_selected() {
-        let picks = BTreeMap::from([("bhalo".to_owned(), "ভাল".to_owned())]);
-        let options = SuggestionOptions {
-            picks: Some(&picks),
-            ..SuggestionOptions::default()
-        };
-        let list = suggest("bhalo", &options);
-        if list.texts().any(|text| text == "ভাল") {
-            assert_eq!(list.selected_text(), Some("ভাল"));
+    fn the_transliteration_leads_with_or_without_the_old_flag() {
+        // `phonetic_first` used to be what pinned the row. The pin is the
+        // built-in order now, and the flag is kept only for the C ABI.
+        for phonetic_first in [false, true] {
+            let options = SuggestionOptions {
+                phonetic_first,
+                ..SuggestionOptions::default()
+            };
+            let list = suggest("shadhinota", &options);
+            assert_eq!(list.selected_text(), Some("শাধিনতা"), "{phonetic_first}");
+            assert_eq!(list.candidates()[0].text(), "শাধিনতা");
         }
     }
 
