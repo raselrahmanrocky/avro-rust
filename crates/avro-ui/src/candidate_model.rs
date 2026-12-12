@@ -105,6 +105,12 @@ impl Rgba {
     pub const fn with_alpha(self, a: u8) -> Self {
         Self::new(self.r, self.g, self.b, a)
     }
+
+    /// The four channels in the order a bitmap stores them.
+    #[must_use]
+    pub const fn rgba(self) -> [u8; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
 }
 
 /// The colours one theme draws the candidate card in.
@@ -123,6 +129,9 @@ pub struct Palette {
     pub row_active: Rgba,
     /// The hint a row shows while the pointer is over it.
     pub row_hover: Rgba,
+    /// The soft halo drawn just under the active row, so the pill lifts off
+    /// the surface.
+    pub row_shadow: Rgba,
     /// A plain row's word.
     pub text: Rgba,
     /// The active row's word.
@@ -142,10 +151,13 @@ impl Palette {
 
     /// The soft cool off-white card over a light desktop.
     pub const LIGHT: Self = Self {
+        // `rgba(239, 243, 247, 0.96)` from the reference card.
         surface: Rgba::new(0xef, 0xf3, 0xf7, 0xf5),
         border: Rgba::new(0x00, 0x00, 0x00, 0x14),
         row_active: Rgba::rgb(0xff, 0xff, 0xff),
         row_hover: Rgba::new(0xff, 0xff, 0xff, 0x94),
+        // `0 1px 3px rgba(15, 23, 42, 0.07)` under the white pill.
+        row_shadow: Rgba::new(0x0f, 0x17, 0x2a, 0x12),
         text: Rgba::rgb(0x1e, 0x29, 0x3b),
         text_active: Rgba::rgb(0x0f, 0x17, 0x2a),
         index: Rgba::rgb(0x64, 0x74, 0x8b),
@@ -155,10 +167,13 @@ impl Palette {
 
     /// The soft dark slate card over a dark desktop.
     pub const DARK: Self = Self {
-        surface: Rgba::new(0x22, 0x26, 0x2e, 0xf2),
+        // `rgba(34, 38, 46, 0.94)` from the reference card.
+        surface: Rgba::new(0x22, 0x26, 0x2e, 0xf0),
         border: Rgba::new(0xff, 0xff, 0xff, 0x17),
         row_active: Rgba::rgb(0x33, 0x3a, 0x47),
         row_hover: Rgba::new(0xff, 0xff, 0xff, 0x0f),
+        // `0 1px 4px rgba(0, 0, 0, 0.25)` under the raised pill.
+        row_shadow: Rgba::new(0x00, 0x00, 0x00, 0x40),
         text: Rgba::rgb(0xe2, 0xe8, 0xf0),
         text_active: Rgba::rgb(0xff, 0xff, 0xff),
         index: Rgba::rgb(0x94, 0xa3, 0xb8),
@@ -166,6 +181,10 @@ impl Palette {
         dot: Rgba::rgb(0x52, 0x5b, 0x6b),
     };
 }
+
+/// One wheel notch, the unit `WM_MOUSEWHEEL` counts in on Windows and the unit
+/// a precise touchpad trickles its deltas out in.
+pub const WHEEL_DELTA: i32 = 120;
 
 /// The rows a page holds unless the caller asks for another count.
 pub const DEFAULT_PAGE_SIZE: usize = 6;
@@ -406,16 +425,48 @@ impl CandidateViewModel {
         self.hovered_in_page = None;
     }
 
-    /// Turns the wheel over the card: a notch down is the next page, a notch up
-    /// the previous one, and a part of a notch does nothing.
-    pub fn on_wheel(&mut self, delta_y: i32) {
-        // Windows sends a multiple of `WHEEL_DELTA` (120) per notch, and other
-        // platforms a small delta per event, so the sign is the whole message.
-        if delta_y < 0 {
+    /// Turns the wheel over the card into page flips, one page at a time.
+    ///
+    /// `delta_y` is the raw wheel delta in the platform's units, where
+    /// [`WHEEL_DELTA`] is one notch: negative is away from the user, which
+    /// shows the next page. `carry` is the part of a notch that has not added
+    /// up yet, kept by the caller across events with `0` at the start of a
+    /// gesture.
+    ///
+    /// A precise touchpad sends several `WM_MOUSEWHEEL` messages of less than a
+    /// notch for one flick, so a fraction is carried until it makes a notch. A
+    /// whole notch then moves the card by **exactly one page**, and whatever is
+    /// left of the delta is spent rather than carried: a driver that packs three
+    /// notches into one message, or a host that delivers the same notch twice,
+    /// must not turn one turn of the wheel into three pages with the pages in
+    /// between never shown. The next message continues from where this one
+    /// stopped, so the card still walks `1 → 2 → 3`.
+    ///
+    /// The card clamps at the first and last page instead of wrapping, so a
+    /// scroll past the end cannot come back in at the other end.
+    ///
+    /// Answers how many pages the card moved: positive for later pages,
+    /// negative for earlier ones, and zero when the delta has not added up to a
+    /// notch or the card is already at the end the wheel asks for.
+    pub fn on_wheel(&mut self, delta_y: i32, carry: &mut i32) -> isize {
+        *carry = carry.saturating_add(delta_y);
+        // A fraction of a notch is remembered, not acted on. `unsigned_abs`
+        // rather than `abs`, which has no answer for the most negative integer
+        // and would have to panic there.
+        if (*carry).unsigned_abs() < WHEEL_DELTA.unsigned_abs() {
+            return 0;
+        }
+        let forward = *carry < 0;
+        // One notch, one page: the rest of the delta is dropped so that no
+        // single event can skip the page between.
+        *carry = 0;
+        let before = self.page;
+        if forward {
             self.next_page();
-        } else if delta_y > 0 {
+        } else {
             self.prev_page();
         }
+        self.page as isize - before as isize
     }
 
     /// Highlights the row at `slot`, counted from `1` as the card numbers it.
@@ -562,19 +613,100 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_pages_by_its_sign() {
+    fn the_wheel_walks_three_pages_one_notch_at_a_time() {
+        // Three pages, six rows each. The card is the bug report's shape: one
+        // notch must show the page in between, so the walk is 1 -> 2 -> 3 and
+        // back 3 -> 2 -> 1, never 1 -> 3 or 3 -> 1.
         let mut view = CandidateViewModel::new();
         view.set_items(eighteen(), 0);
-        view.on_wheel(-120);
-        assert_eq!(view.page(), 1);
-        view.on_wheel(-120);
+        assert_eq!(view.total_pages(), 3);
+        let mut carry = 0;
+
+        assert_eq!(view.page(), 0, "the first page");
+        assert_eq!(view.on_wheel(-WHEEL_DELTA, &mut carry), 1);
+        assert_eq!(view.page(), 1, "one notch down is the second page");
+        assert_eq!(view.on_wheel(-WHEEL_DELTA, &mut carry), 1);
+        assert_eq!(view.page(), 2, "the second notch reaches the last page");
+        // The last page is the last: a further notch is spent, not wrapped.
+        assert_eq!(view.on_wheel(-WHEEL_DELTA, &mut carry), 0);
         assert_eq!(view.page(), 2);
-        view.on_wheel(-120);
+        assert_eq!(carry, 0);
+
+        assert_eq!(view.on_wheel(WHEEL_DELTA, &mut carry), -1);
+        assert_eq!(view.page(), 1, "one notch up shows the middle page");
+        assert_eq!(view.on_wheel(WHEEL_DELTA, &mut carry), -1);
+        assert_eq!(view.page(), 0, "the second notch returns to the first page");
+        assert_eq!(view.on_wheel(WHEEL_DELTA, &mut carry), 0);
+        assert_eq!(view.page(), 0, "the first page does not wrap to the last");
+        assert_eq!(carry, 0);
+    }
+
+    #[test]
+    fn a_touchpad_trickle_adds_up_to_one_page() {
+        let mut view = CandidateViewModel::new();
+        view.set_items(eighteen(), 0);
+        let mut carry = 0;
+        // A precise touchpad sends fractions of a notch. Two of them are still
+        // short of a notch and move nothing; the third completes it and moves
+        // exactly one page.
+        assert_eq!(view.on_wheel(-40, &mut carry), 0);
+        assert_eq!(view.on_wheel(-40, &mut carry), 0);
+        assert_eq!(view.page(), 0);
+        assert_eq!(view.on_wheel(-40, &mut carry), 1);
+        assert_eq!(view.page(), 1);
+        assert_eq!(carry, 0, "the notch was spent, not carried");
+    }
+
+    #[test]
+    fn a_burst_in_one_message_still_moves_one_page() {
+        // A driver that packs three notches into one `WM_MOUSEWHEEL`, or a host
+        // that hands the same notch over twice, must not jump the card across
+        // the page in between: one event is one page.
+        let mut view = CandidateViewModel::new();
+        view.set_items(eighteen(), 0);
+        let mut carry = 0;
+        assert_eq!(view.on_wheel(-3 * WHEEL_DELTA, &mut carry), 1);
+        assert_eq!(view.page(), 1, "not the third page");
+        assert_eq!(carry, 0, "the rest of the burst is dropped");
+        // The next event continues from where that one stopped.
+        assert_eq!(view.on_wheel(-3 * WHEEL_DELTA, &mut carry), 1);
         assert_eq!(view.page(), 2);
-        view.on_wheel(120);
+    }
+
+    #[test]
+    fn a_repaint_does_not_reset_the_page_the_wheel_chose() {
+        // A page flip reports its row to the engine and then repaints. Neither
+        // may rebuild the list in a way that puts the card back on page one -
+        // that was the second half of the "wheel jumps around" report.
+        let mut view = CandidateViewModel::new();
+        let items = eighteen();
+        view.set_items(items.clone(), 0);
+        let mut carry = 0;
+        assert_eq!(view.on_wheel(-WHEEL_DELTA, &mut carry), 1);
         assert_eq!(view.page(), 1);
-        view.on_wheel(0);
+        let index = view.selected_global_index().expect("a row is highlighted");
+
+        // The engine is told which row the new page shows.
+        view.select_global(index);
         assert_eq!(view.page(), 1);
+        assert_eq!(view.selected_global_index(), Some(index));
+
+        // A list rebuilt with the same words keeps the row and its page.
+        view.set_items(items, 0);
+        assert_eq!(view.page(), 1);
+        assert_eq!(view.selected_global_index(), Some(index));
+    }
+
+    #[test]
+    fn a_turn_the_other_way_cancels_a_partial_notch() {
+        let mut view = CandidateViewModel::new();
+        view.set_items(eighteen(), 0);
+        let mut carry = 0;
+        // Half a notch one way and half the other is no notch at all.
+        assert_eq!(view.on_wheel(-60, &mut carry), 0);
+        assert_eq!(view.on_wheel(60, &mut carry), 0);
+        assert_eq!(view.page(), 0);
+        assert_eq!(carry, 0);
     }
 
     #[test]
@@ -648,10 +780,15 @@ mod tests {
     fn the_two_palettes_are_exact_twins_of_one_design() {
         assert_eq!(Palette::LIGHT.accent, Palette::DARK.accent);
         assert_eq!(Palette::LIGHT.surface.a, 245);
-        assert_eq!(Palette::DARK.surface.a, 242);
+        assert_eq!(Palette::DARK.surface.a, 240);
         assert_eq!(Palette::LIGHT.surface.r, 0xef);
         assert_eq!(Palette::DARK.surface.b, 0x2e);
         assert_eq!(Palette::LIGHT.dot.r, 0xbc);
         assert_eq!(Palette::DARK.dot.r, 0x52);
+        // The reference card's exact values for the two themes.
+        assert_eq!(Palette::LIGHT.surface.rgba(), [0xef, 0xf3, 0xf7, 245]);
+        assert_eq!(Palette::DARK.surface.rgba(), [0x22, 0x26, 0x2e, 240]);
+        assert_eq!(Palette::DARK.row_active.rgba(), [0x33, 0x3a, 0x47, 255]);
+        assert_eq!(Palette::LIGHT.index.rgba(), [0x64, 0x74, 0x8b, 255]);
     }
 }

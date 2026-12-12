@@ -1632,15 +1632,59 @@ in `key::composition_boundary`, because a host may keep the key for itself, and
 a WPF text box does exactly that, which is why there the list waits for a
 boundary key (the README checklist records the host difference).
 
-**How a commit started from the popup reaches the document.** A click arrives
+**The wheel belongs to the card under it.** Windows sends `WM_MOUSEWHEEL` to
+the focus window, and a `WS_EX_NOACTIVATE` popup is never the focus window, so
+the popup's own message handler cannot see the wheel: Word scrolls the document
+under the card instead, runs its layout and focus bookkeeping, and the list was
+dismissed instead of paged. While the card is visible the shell therefore
+installs a thread-local `WH_GETMESSAGE` hook (`SetWindowsHookExW(...,
+GetCurrentThreadId())`) and removes it the moment the card hides or the service
+deactivates, so a hidden card costs the message pump nothing. A
+`WM_MOUSEWHEEL` whose cursor is inside the popup's rectangle is paged by the
+card and then made into `WM_NULL`, so the host never scrolls or reflows under
+it. A card with a single page leaves the wheel to the document. The page flip
+only moves the card and the engine's list (`follow_card_selection`, a
+`try_lock` and no COM): a page is not a choice, and Word refuses an edit
+session from a message hook or a window procedure, so the composition keeps
+the word it shows until Space, Enter or an arrow rewrites it.
+The composition is never hidden by a layout change: the shell implements no
+`ITfTextLayoutSink`, and the 200 ms timer re-probes the caret and re-shows the
+card rather than dropping it.
+
+**A notch is one page, and only the removing pass counts.** `GetMsgProc` is
+called for `PeekMessage(PM_NOREMOVE)` as well as for the `GetMessage` /
+`PeekMessage(PM_REMOVE)` that really takes the message off the queue, and the
+peek hands the caller a copy while leaving the queue untouched (MSDN,
+`GetMsgProc`, `wParam`). A hook that paged both passes stepped twice for one
+physical notch: on a three-page list that is `1 -> 3` and `3 -> 1`, with the
+page between never shown. The hook therefore acts only when
+`wParam & PM_REMOVE` is set, and only that pass is neutralised, because that is
+the copy the host is about to dispatch. `CandidateViewModel::on_wheel` is the
+second half of the guarantee: it carries a fraction of a notch so a precision
+touchpad still needs a whole one, then moves exactly one page per event and
+drops whatever is left of the delta, so neither a driver that packs several
+notches into one message nor a duplicated delivery can skip a page. The card
+clamps at the first and last page instead of wrapping. The popup's own
+`WM_MOUSEWHEEL` arm is gated on the hook being absent, so the hook and the
+window procedure can never both page one notch.
+
+**How a commit started from anywhere reaches the document.** A click arrives
 in the popup's window procedure, and Word refuses a synchronous
 `RequestEditSession` from there; the queued path
 (`TF_ES_ASYNCDONTCARE | TF_ES_READWRITE`, which answers `TF_S_ASYNC`) is the
 one that commits. The service tries the synchronous session first and falls
-back to the queued one, so Notepad and a WinForms box keep the shorter path. The
-list itself is rebuilt from the session on every key and the chosen row is kept
-when the rebuilt list holds the same words, so a refresh cannot move the
-highlight back to the first row while the user is choosing another one.
+back to the queued one, so Notepad and a WinForms box keep the shorter path.
+Keyboard and mouse commits are one edit (`CompositionAction::Commit`): the
+units the word on screen occupies are replaced in the composition's own range
+and the composition ends in the same session, so the host never sits between a
+replacement and an end with its caret at the composition start, and Space
+writes the space it would have typed into the same range. The erase count is
+the *displayed* word's length, never the typed keys' preview: after an arrow
+previewed `আমহাঁড়ি` the keys still spell `আমার`, and a four-unit erase left
+`আমহ` in front of the row (`আমহআমহাঁড়ি`). The list itself is rebuilt from the
+session on every key and the chosen row is kept when the rebuilt list holds the
+same words, so a refresh cannot move the highlight back to the first row while
+the user is choosing another one.
 
 **Measured in the host.** Word (64-bit), the Windows 11 Notepad, a WPF text box
 in a 64-bit and in a 32-bit PowerShell host, and a WinForms text box all show

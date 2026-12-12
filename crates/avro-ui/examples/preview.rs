@@ -52,6 +52,42 @@ const BATCHES: &[Batch] = &[
         policy: WidthSizingPolicy::FitVisiblePage,
     },
     Batch {
+        name: "short-page",
+        // Seven candidates are two pages, and the second page holds one row:
+        // the card must still show all its dots without clipping.
+        items: &["আলো", "আমা", "আজ", "আগামী", "আমহাঁড়ি", "আনন্দ", "আকাশ"],
+        active: 6,
+        policy: WidthSizingPolicy::FitVisiblePage,
+    },
+    Batch {
+        name: "deep-page",
+        // Four pages, the last one a single row: the rail is taller than one
+        // row, so the card grows to it instead of clipping the dots.
+        items: &[
+            "আলো",
+            "আমা",
+            "আজ",
+            "আগামী",
+            "আমহাঁড়ি",
+            "আনন্দ",
+            "আকাশ",
+            "আগুন",
+            "আমার",
+            "আমরা",
+            "আশা",
+            "আলাপ",
+            "আম",
+            "আমি",
+            "আর",
+            "আসা",
+            "আহা",
+            "আকা",
+            "অমর্ত্য",
+        ],
+        active: 18,
+        policy: WidthSizingPolicy::FitVisiblePage,
+    },
+    Batch {
         name: "paged",
         items: &[
             "আলো",

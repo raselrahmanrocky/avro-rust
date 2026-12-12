@@ -9,6 +9,7 @@
 //! it from `CLSID` are the live ones; the provider test builds the object
 //! without the registry.
 
+use avro_ui::candidate_model::{CandidateViewModel, WHEEL_DELTA};
 use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_F1, VK_LEFT, VK_LWIN, VK_MENU, VK_OEM_1,
@@ -21,12 +22,194 @@ use windows::core::Interface;
 use super::candidates;
 use super::display;
 use super::service::{
-    TextService, chosen_space_word, empty_replacement_buffer, is_dead_key_position, modifier_bits,
-    preview_replacement, shortcut_allowed, variant_from_flag,
+    TextService, chosen_space_word, commit_plan, committed_word_units, empty_replacement_buffer,
+    is_dead_key_position, modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::KeyboardState;
 use crate::plan::CompositionAction;
+
+/// A string's length in UTF-16 units, the unit a TSF range counts in.
+fn units_of(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).expect("a word fits in a range")
+}
+
+/// Applies a plan the way a host does: `erase` units go from the end of the
+/// text and `insert` takes their place.
+fn replaced(shown: &str, erase: u32, insert: &str) -> String {
+    let units: Vec<u16> = shown.encode_utf16().collect();
+    let kept = units.len() - erase as usize;
+    String::from_utf16(&units[..kept]).expect("a prefix of valid text") + insert
+}
+
+/// The first `units` UTF-16 units of `text`.
+fn prefix_of(text: &str, units: u32) -> String {
+    let units: Vec<u16> = text.encode_utf16().take(units as usize).collect();
+    String::from_utf16(&units).expect("a prefix of valid text")
+}
+
+#[test]
+fn arrow_navigation_then_space_commits_the_whole_row() {
+    // `amar` spells `আমার`; the list holds rows of several lengths, and the
+    // sixth step lands on `আমহাঁড়ি`, which is longer than the word the keys
+    // spell. Committing the row used to leave the head of `আমার` in front of
+    // it, and the document read `আমহআমহাঁড়ি`.
+    let rows = [
+        "আমার",
+        "আমারই",
+        "হামার",
+        "হামারি",
+        "আময়াঁড়ি",
+        "অমরত্ম্য",
+        "আমহাঁড়ি",
+        "আমি",
+        "আমরা",
+        "আলো",
+        "আকাশ",
+        "আনন্দ",
+    ];
+    let mut view = CandidateViewModel::new();
+    view.set_items(rows.iter().map(|row| (*row).to_owned()).collect(), 0);
+    let mut shown = "আমার".to_owned();
+    let mut composition = units_of(&shown);
+    let mut previewed: Option<String> = None;
+    for _ in 0..6 {
+        view.move_down();
+        let row = view
+            .selected_item()
+            .expect("the list always highlights a row")
+            .to_owned();
+        let plan = preview_replacement(&shown, &row).expect("every row differs");
+        composition = composition - plan.erase + units_of(&plan.insert);
+        shown = replaced(&shown, plan.erase, &plan.insert);
+        previewed = Some(row);
+    }
+    assert_eq!(
+        view.page(),
+        1,
+        "the sixth step crossed onto the second page"
+    );
+    assert_eq!(shown, "আমহাঁড়ি");
+    assert_eq!(composition, units_of("আমহাঁড়ি"));
+    assert!(composition > units_of("আমার"), "the row is the longer word");
+
+    // Space commits the row the document shows: the erase covers the whole word
+    // on screen, not the units the typed keys still spell.
+    let erase = committed_word_units(previewed.as_deref(), composition);
+    assert_eq!(erase, units_of(&shown));
+    let plan = commit_plan(erase, format!("{shown} "));
+    assert_eq!(plan.composition, CompositionAction::Commit);
+    assert_eq!(plan.erase, composition);
+    let committed = replaced(&shown, plan.erase, &plan.insert);
+    assert_eq!(committed, format!("{shown} "));
+
+    // The regression itself, pinned: measuring the keys' preview instead leaves
+    // the head of the shorter word in front of the longer row.
+    let left_behind = units_of(&shown) - units_of("আমার");
+    let stale = replaced(&shown, units_of("আমার"), &format!("{shown} "));
+    assert_eq!(
+        stale,
+        format!("{}{shown} ", prefix_of(&shown, left_behind)),
+        "the typing-length erase duplicates the head of the row"
+    );
+    assert_ne!(stale, committed);
+}
+
+#[test]
+fn a_scaled_card_is_placed_by_its_physical_size() {
+    // The renderer reports the card's design size in logical pixels and its
+    // bitmap in physical ones. A 150% monitor grows the bitmap but not the
+    // design size, so measuring the card against the work area at the design's
+    // scale would let it hang past the screen edge.
+    let work = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 1024,
+    };
+    let caret = windows::Win32::Foundation::RECT {
+        left: 1200,
+        top: 500,
+        right: 1210,
+        bottom: 520,
+    };
+    // The same card at 96 and at 150%: the bitmap slides back by its own width.
+    let (x, y) = candidates::place(&caret, (200, 140), (0, 0), 6, &work);
+    assert_eq!((x, y), (1280 - 200, 520 + 6));
+    let (x, y) = candidates::place(&caret, (300, 210), (0, 0), 9, &work);
+    assert_eq!((x, y), (1280 - 300, 520 + 9));
+}
+
+#[test]
+fn a_commit_over_a_short_composition_never_erases_past_it() {
+    // A row longer than the composition falls back to the whole composition,
+    // so a narrow range can never delete text the user already committed.
+    assert_eq!(committed_word_units(Some("আমহাঁড়ি"), 3), 3);
+    // No word at all means the composition is the word.
+    assert_eq!(committed_word_units(None, 5), 5);
+    // A word shorter than the composition is exactly the word that goes.
+    assert_eq!(committed_word_units(Some("আমার"), 9), 4);
+}
+
+#[test]
+fn the_candidate_commit_is_one_editing_session() {
+    // The word and its trailing space reach the host in one edit, and the
+    // composition ends there: no second session sits between the replacement
+    // and the end, where a host's caret can still be at the composition start.
+    let plan = commit_plan(7, "আমহাঁড়ি ".to_owned());
+    assert_eq!(plan.composition, CompositionAction::Commit);
+    assert_eq!(plan.erase, 7);
+    assert_eq!(plan.insert, "আমহাঁড়ি ");
+    assert!(!plan.pass_to_host);
+    assert!(plan.replaces_text());
+}
+
+#[test]
+fn the_wheel_delta_is_the_high_word_as_a_signed_short() {
+    assert_eq!(candidates::wheel_delta(120usize << 16), 120);
+    assert_eq!(
+        candidates::wheel_delta(0xff88_0000usize),
+        -120,
+        "a notch towards the user is negative"
+    );
+    assert_eq!(candidates::wheel_delta(0), 0);
+}
+
+#[test]
+fn only_the_pass_that_removed_the_message_pages_the_card() {
+    // `GetMsgProc` runs once for `PeekMessage(PM_NOREMOVE)` and once for the
+    // `GetMessage`/`PeekMessage(PM_REMOVE)` that really takes the message out.
+    // The peek hands back a copy and leaves the queue alone, so paging both
+    // passes stepped twice per physical notch and a three-page list jumped
+    // `1 -> 3` and `3 -> 1`. Only the removing pass owns the wheel.
+    assert!(!candidates::took_from_queue(0), "PM_NOREMOVE is a peek");
+    assert!(candidates::took_from_queue(1), "PM_REMOVE took the message");
+    // `PM_NOYIELD` travels alongside `PM_REMOVE`; the removing bit is the one
+    // that decides.
+    assert!(candidates::took_from_queue(3), "PM_REMOVE | PM_NOYIELD");
+}
+
+#[test]
+fn a_three_page_list_walks_one_page_per_notch() {
+    // The end-to-end shape of the bug: three pages of six, one notch at a
+    // time, through the same view model the popup paints.
+    let mut view = CandidateViewModel::new();
+    view.set_items((1..=18).map(|index| format!("শব্দ{index}")).collect(), 0);
+    assert_eq!(view.total_pages(), 3);
+    let mut carry = 0;
+    let mut walk = Vec::new();
+    for _ in 0..2 {
+        view.on_wheel(-WHEEL_DELTA, &mut carry);
+        walk.push(view.page());
+    }
+    assert_eq!(walk, [1, 2], "down: 1 -> 2 -> 3, never 1 -> 3");
+    let mut back = Vec::new();
+    for _ in 0..2 {
+        view.on_wheel(WHEEL_DELTA, &mut carry);
+        back.push(view.page());
+    }
+    assert_eq!(back, [1, 0], "up: 3 -> 2 -> 1, never 3 -> 1");
+}
 
 #[test]
 fn the_candidate_highlight_wraps_at_both_ends() {

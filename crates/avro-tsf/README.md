@@ -163,12 +163,16 @@ browser:
     row. Enter commits the highlighted word, closes the list, and then reaches
     the host, so a chat box sends the message and an editor starts the next
     line; Space commits the word the tables give for the keys, or the plain
-    transliteration when they give none (item 19). Clicking a row commits that
-    row and the document keeps the focus. In Word the click is handed to a
-    queued edit session, because Word refuses a synchronous one from a window
-    procedure. Moving the highlight rewrites the word in the document: the
-    chosen row is the whole of it, so `amar` and the fifth row leave
-    `আমহাঁড়ি`, never the typed word in front of it.
+    transliteration when they give none (item 19), and commits the highlighted
+    row once an arrow, a wheel notch or a dot moved the highlight. Clicking a
+    row commits that row and the document keeps the focus. In Word the click is
+    handed to a queued edit session, because Word refuses a synchronous one
+    from a window procedure. A keyboard commit, a click and a number key are
+    the same edit: the whole word the document shows is replaced and the
+    composition ends in that one session, so Space writes its own space with
+    the row and the host never types a second one. Moving the highlight
+    rewrites the word in the document, so `amar` and five Downs leave
+    `আমহাঁড়ি ` and never `আমহআমহাঁড়ি `.
 18. Press Escape with a word in progress: Notepad, Word and a WinForms box drop
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
@@ -188,12 +192,23 @@ browser:
     dots on its right once the list has more than one page. `PageDown` and
     `PageUp` flip a page, the mouse wheel over the card does the same, clicking
     a dot jumps to that page, and the number row `1`–`6` commits the row with
-    that number on the page being shown. A wheel notch and a dot move the
-    highlight onto the new page too, so an arrow key after them steps from the
-    row you can see instead of jumping back to the page you left. The card is as wide as the words it
-    shows: type `a`, then a long compound word, and watch it widen instead of
-    clipping. The card is painted by `avro-ui` and only blitted here, so it
-    looks the same on every platform that hosts that crate (R-D38).
+    that number on the page being shown. The wheel is taken from the host by a
+    `WH_GETMESSAGE` hook that exists only while the card is visible, so Word
+    neither scrolls the page nor drops the list under the cursor; the hook acts
+    on the pass that removes the message (a `PM_NOREMOVE` peek runs it too and
+    must not page anything), so one notch is one page — `1 -> 2 -> 3` down and
+    `3 -> 2 -> 1` up, never `1 -> 3`. A precise touchpad's fractions add up to
+    one notch before a page flips, a burst inside one message still moves only
+    one page, and the card clamps at the first and last page instead of
+    wrapping. A card with a single page leaves the wheel to the document. A
+    wheel notch and a dot move the highlight onto the new page too, so an
+    arrow key after them steps from the row you can see instead of jumping
+    back to the page you left. A page with one or two rows grows the card until
+    the whole dot stack fits (a list of many pages never clips its rail), and
+    the card is as wide as the words it shows: type `a`, then a long compound
+    word, and watch it widen instead of clipping. The card is painted by
+    `avro-ui` and only blitted here, so it looks the same on every platform
+    that hosts that crate (R-D38).
 
 ## Known limits
 

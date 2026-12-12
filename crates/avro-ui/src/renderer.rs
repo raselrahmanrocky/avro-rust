@@ -21,6 +21,8 @@ pub const CARD_RADIUS: f32 = 12.0;
 pub const CARD_PADDING: f32 = 6.0;
 /// The narrowest card, so a page of one-letter words still looks balanced.
 pub const MIN_LOGICAL_WIDTH: f32 = 136.0;
+/// The shortest card. A page of one row is still a card, not a sliver.
+pub const MIN_LOGICAL_HEIGHT: f32 = 44.0;
 /// The widest card; a word wider than this is truncated with an ellipsis.
 pub const MAX_LOGICAL_WIDTH: f32 = 420.0;
 /// The padding a row keeps on its left, before the index column.
@@ -35,8 +37,13 @@ pub const INDEX_WORD_GAP: f32 = 5.0;
 /// kept narrow, so a row reaches almost the card's edge and the dots sit in
 /// their own small column.
 pub const RIGHT_RAIL_WIDTH: f32 = 13.0;
+/// The room a paged card keeps between the end of a row and its right edge:
+/// the row's own padding plus the dot rail. The reference card keeps 18 px
+/// there; this is 19, inside the 18-26 px range that leaves the dots clear of
+/// the words.
+pub const RIGHT_RAIL_MARGIN: f32 = ITEM_RIGHT_PAD + RIGHT_RAIL_WIDTH;
 /// The padding above and below a row's line, so the row reads as a pill.
-pub const ROW_VERTICAL_PAD: f32 = 5.0;
+pub const ROW_VERTICAL_PAD: f32 = 6.0;
 /// The gap between two rows.
 pub const ROW_GAP: f32 = 2.0;
 /// The active row's corner radius.
@@ -61,9 +68,11 @@ pub const INDEX_FONT_SIZE: f32 = 12.0;
 /// the baseline, so a row is roomier than a Latin one would need.
 pub const LINE_HEIGHT_SCALE: f32 = 1.48;
 /// The font weight a plain row's word is set in.
-pub const FONT_WEIGHT: u16 = 500;
+pub const FONT_WEIGHT: u16 = 400;
 /// The font weight the active row's word is set in.
-pub const FONT_WEIGHT_ACTIVE: u16 = 600;
+pub const FONT_WEIGHT_ACTIVE: u16 = 500;
+/// The font weight a row's index number is set in.
+pub const INDEX_FONT_WEIGHT: u16 = 500;
 
 /// The fonts the card is set in, best first. Every name is a hint: the shaper
 /// falls back to whatever the system does have and still shapes Bengali
@@ -215,6 +224,9 @@ struct CardLayout {
     card_width: f32,
     card_height: f32,
     row_height: f32,
+    /// The height the visible rows take, which is what a card draws when the
+    /// page rail asks for nothing more.
+    rows_height: f32,
     /// The widest word the card can show before it truncates.
     word_width: f32,
 }
@@ -282,6 +294,20 @@ fn round_rect(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Pa
         );
         builder.close();
     })
+}
+
+/// The height of the page rail's stack: every dot, with the current page's
+/// drawn taller, and the gaps between them, in logical pixels.
+fn page_dot_stack_height(pages: usize, current: usize) -> f32 {
+    let dot_height = |page: usize| {
+        if page == current {
+            PAGE_DOT_ACTIVE
+        } else {
+            PAGE_DOT
+        }
+    };
+    let dots: f32 = (0..pages).map(dot_height).sum();
+    dots + PAGE_DOT_GAP * pages.saturating_sub(1) as f32
 }
 
 /// A scale a bitmap can be asked for: finite and within reason.
@@ -386,11 +412,8 @@ impl CandidateRenderer {
     ) -> CardLayout {
         // The rail is a page count's business, not a page's: a one-page list
         // keeps the symmetric padding however many rows it has.
-        let rail = if view.has_pages() {
-            RIGHT_RAIL_WIDTH
-        } else {
-            0.0
-        };
+        let paged = view.has_pages();
+        let rail = if paged { RIGHT_RAIL_WIDTH } else { 0.0 };
         let chrome =
             CARD_PADDING + ITEM_LEFT_PAD + INDEX_COL_WIDTH + INDEX_WORD_GAP + ITEM_RIGHT_PAD;
         let widest = match width_policy {
@@ -405,10 +428,24 @@ impl CandidateRenderer {
         let card_width = (chrome + widest + rail).clamp(MIN_LOGICAL_WIDTH, MAX_LOGICAL_WIDTH);
         let rows = view.visible_slice().len().max(1) as f32;
         let row_height = FONT_SIZE * LINE_HEIGHT_SCALE + ROW_VERTICAL_PAD * 2.0;
+        let rows_height = rows * row_height + (rows - 1.0) * ROW_GAP;
+        // The pager is one vertical stack and a page of one or two rows is
+        // shorter than it. The card grows to the stack, so the dots and the
+        // padding around them stay inside the bitmap: a paged card never
+        // clips its rail, however short the page it is showing.
+        let dots_height = if paged {
+            page_dot_stack_height(view.total_pages(), view.page()) + CARD_PADDING * 2.0
+        } else {
+            0.0
+        };
+        let card_height = (CARD_PADDING * 2.0 + rows_height)
+            .max(dots_height)
+            .max(MIN_LOGICAL_HEIGHT);
         CardLayout {
             card_width,
-            card_height: CARD_PADDING * 2.0 + rows * row_height + (rows - 1.0) * ROW_GAP,
+            card_height,
             row_height,
+            rows_height,
             // The room the word column really has, which is what a word is cut
             // to: the card's own width, not the width the words asked for.
             word_width: card_width - chrome - rail,
@@ -570,9 +607,13 @@ impl Canvas<'_> {
         } else {
             0.0
         };
+        // The rows are centred in the card, so a card that grew to fit the page
+        // rail keeps the list in the middle instead of pinning it to the top.
+        let rows_height = layout.rows_height * scale;
+        let rows_top = card.top() + (card.height() - rows_height) / 2.0;
         let words = view.visible_slice();
         for (row, word) in words.iter().enumerate() {
-            let top = card.top() + CARD_PADDING * scale + step * row as f32;
+            let top = rows_top + step * row as f32;
             // The row keeps the card's padding on its left and stops just
             // before the rail, so the pager keeps its own column and no word
             // runs under the dots.
@@ -592,6 +633,19 @@ impl Canvas<'_> {
                 None
             };
             if let Some(colour) = fill_colour {
+                // A soft halo one pixel below the pill: the active row lifts
+                // off the surface instead of sitting flat on it.
+                if active {
+                    if let Some(halo) = round_rect(
+                        row_rect.left(),
+                        row_rect.top() + scale,
+                        row_rect.width(),
+                        row_rect.height() + scale,
+                        ROW_RADIUS * scale,
+                    ) {
+                        fill(self.pixmap, &halo, self.palette.row_shadow);
+                    }
+                }
                 if let Some(path) = round_rect(
                     row_rect.left(),
                     row_rect.top(),
@@ -614,7 +668,7 @@ impl Canvas<'_> {
             // many digits the page count has.
             let index_left = row_rect.left() + ITEM_LEFT_PAD * scale;
             let index_size = INDEX_FONT_SIZE * scale;
-            let (index, _) = self.shape(&(row + 1).to_string(), index_size, FONT_WEIGHT);
+            let (index, _) = self.shape(&(row + 1).to_string(), index_size, INDEX_FONT_WEIGHT);
             let index_y = top + (row_height - index_size * LINE_HEIGHT_SCALE) / 2.0;
             paint_text(
                 self.pixmap,
@@ -685,8 +739,11 @@ impl Canvas<'_> {
         let scale = self.scale;
         let pages = view.total_pages();
         let current = view.page();
-        let rail_left = card.right() - RIGHT_RAIL_WIDTH * scale;
-        let centre_x = rail_left + RIGHT_RAIL_WIDTH * scale / 2.0;
+        // The dots sit in the band the card keeps clear on its right: the row
+        // stops at that band's inner edge, so the stack is centred in the
+        // margin the reference card calls its right padding.
+        let rail_left = card.right() - RIGHT_RAIL_MARGIN * scale;
+        let centre_x = rail_left + RIGHT_RAIL_MARGIN * scale / 2.0;
         let dot = PAGE_DOT * scale;
         let active = PAGE_DOT_ACTIVE * scale;
         let gap = PAGE_DOT_GAP * scale;
@@ -717,15 +774,27 @@ impl Canvas<'_> {
                     );
                 }
                 // A dot is small, so its click region is grown around it for
-                // the pointer's sake; the gap keeps two regions apart.
+                // the pointer's sake; the gap keeps two regions apart. The
+                // region is clipped to the bitmap, so a dot at either end of
+                // the stack can never answer a click outside the card.
                 let reach = (dot + gap / 2.0).max(12.0 * scale);
-                hit_regions.push(HitRegion {
-                    target: HitTarget::PageDot(page),
-                    x: (centre_x - reach / 2.0).round() as i32,
-                    y: (top + tall / 2.0 - reach / 2.0).round() as i32,
-                    width: reach.round().max(1.0) as i32,
-                    height: reach.round().max(1.0) as i32,
-                });
+                let left = (centre_x - reach / 2.0).floor().max(0.0);
+                let right = (centre_x + reach / 2.0)
+                    .ceil()
+                    .min(self.pixmap.width() as f32);
+                let region_top = (top + tall / 2.0 - reach / 2.0).floor().max(0.0);
+                let region_bottom = (top + tall / 2.0 + reach / 2.0)
+                    .ceil()
+                    .min(self.pixmap.height() as f32);
+                if right > left && region_bottom > region_top {
+                    hit_regions.push(HitRegion {
+                        target: HitTarget::PageDot(page),
+                        x: left as i32,
+                        y: region_top as i32,
+                        width: (right - left).max(1.0) as i32,
+                        height: (region_bottom - region_top).max(1.0) as i32,
+                    });
+                }
             }
             top += tall + gap;
         }
@@ -1123,6 +1192,93 @@ mod tests {
                 .filter(|region| matches!(region.target, HitTarget::Row(_)))
                 .count(),
             6
+        );
+    }
+
+    #[test]
+    fn a_short_page_keeps_every_page_dot_inside_the_card() {
+        let mut renderer = CandidateRenderer::new();
+        // One item and two items on a page whose list still has several pages:
+        // the shape that showed a clipped rail and a cramped card.
+        for (items, short_page) in [(7usize, 1usize), (8, 2), (13, 1), (40, 4)] {
+            let mut view = CandidateViewModel::new();
+            view.set_items((1..=items).map(|index| format!("শব্দ{index}")).collect(), 0);
+            let pages = view.total_pages();
+            assert!(pages > 1, "{items} items must page");
+            view.go_to_page(pages - 1);
+            assert_eq!(view.visible_slice().len(), short_page);
+
+            let popup = renderer.render(&view, RenderOptions::new(ThemeMode::Dark));
+            let (width, height) = (popup.width_px as i32, popup.height_px as i32);
+            let dots: Vec<&HitRegion> = popup
+                .hit_regions
+                .iter()
+                .filter(|region| matches!(region.target, HitTarget::PageDot(_)))
+                .collect();
+            assert_eq!(dots.len(), pages, "every page keeps its dot");
+            for dot in &dots {
+                assert!(dot.x >= 0 && dot.y >= 0, "{dot:?} starts outside the card");
+                assert!(
+                    dot.x + dot.width <= width && dot.y + dot.height <= height,
+                    "{dot:?} ends outside the {width}x{height} card"
+                );
+            }
+            // The rail itself fits, with the card's padding above and below it.
+            let stack = page_dot_stack_height(pages, view.page());
+            assert!(
+                popup.logical_card_size.1 >= stack + CARD_PADDING * 2.0 - 0.01,
+                "the card is {} tall but its rail needs {stack}",
+                popup.logical_card_size.1
+            );
+            // The rows are inside the card too, on a page that made it grow.
+            for row in popup
+                .hit_regions
+                .iter()
+                .filter(|region| matches!(region.target, HitTarget::Row(_)))
+            {
+                assert!(row.y + row.height <= height, "{row:?} runs past the card");
+            }
+            // Every dot is painted: its centre pixel carries the dot or accent
+            // colour, not the transparent bitmap.
+            for page in 0..pages {
+                let dot = popup
+                    .hit_regions
+                    .iter()
+                    .find(|region| region.target == HitTarget::PageDot(page))
+                    .expect("the dot has a region");
+                let pixel = popup
+                    .pixel(
+                        (dot.x + dot.width / 2) as u32,
+                        (dot.y + dot.height / 2) as u32,
+                    )
+                    .expect("the region is inside the bitmap");
+                assert!(pixel[3] > 0, "page {page} has no painted dot");
+            }
+        }
+    }
+
+    #[test]
+    fn a_paged_card_keeps_the_reference_rail_margin() {
+        // The reference card keeps 18 px between the end of a row and the
+        // card's right edge; this design keeps the same band, narrow enough
+        // that a row reaches almost the edge and wide enough that no word runs
+        // under the dots.
+        assert!(
+            (18.0..=26.0).contains(&RIGHT_RAIL_MARGIN),
+            "the rail margin is {RIGHT_RAIL_MARGIN}"
+        );
+        let mut renderer = CandidateRenderer::new();
+        let mut view = CandidateViewModel::new();
+        view.set_items(eighteen(), 0);
+        let popup = renderer.render(&view, RenderOptions::new(ThemeMode::Light));
+        let row = popup
+            .hit_regions
+            .iter()
+            .find(|region| matches!(region.target, HitTarget::Row(_)))
+            .expect("a paged card has rows");
+        assert_eq!(
+            popup.width_px as i32 - (row.x + row.width),
+            RIGHT_RAIL_MARGIN.round() as i32
         );
     }
 

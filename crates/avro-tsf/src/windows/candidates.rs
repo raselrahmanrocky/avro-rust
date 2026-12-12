@@ -17,6 +17,7 @@
 //! Nothing here decides a word: the items are the strings the session's
 //! suggestion already ranked.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr;
@@ -36,6 +37,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
@@ -44,11 +46,13 @@ use windows::Win32::UI::TextServices::{
     TF_ES_SYNC, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW,
-    IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassExW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-    WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
+    GetWindowLongPtrW, GetWindowRect, HC_ACTION, HHOOK, IDC_ARROW, IsWindowVisible, KillTimer,
+    LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SetTimer, SetWindowLongPtrW, SetWindowsHookExW, ShowWindow, ULW_ALPHA, UnhookWindowsHookEx,
+    UpdateLayeredWindow, WH_GETMESSAGE, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NULL, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, implement, w};
 
@@ -60,14 +64,42 @@ const TIMER_REPOSITION: usize = 1;
 const REPOSITION_MS: u32 = 200;
 /// The gap between the caret's line and the card, in logical pixels.
 const CARD_GAP: f32 = 4.0;
-/// One wheel notch, the unit `WM_MOUSEWHEEL` counts in.
-const WHEEL_DELTA: i32 = 120;
 /// The window class the popup registers.
 const CLASS_NAME: &str = "AvroTsfCandidates";
 /// A page of words the warm-up card is built from. They are common Bengali
 /// words, so the fonts and the glyphs a first suggestion needs are the ones
 /// the warm-up has already shaped.
 const SAMPLE_WORDS: &[&str] = &["আমি", "আমার", "আমরা", "আমাদের", "আমাকে", "আমারই"];
+
+/// The popup the wheel belongs to while its card is on screen.
+#[derive(Clone, Copy)]
+struct WheelTarget {
+    /// The popup's data block, on the thread that owns it.
+    data: usize,
+    /// The popup window, whose rectangle decides whether the cursor is on the
+    /// card.
+    hwnd: usize,
+}
+
+thread_local! {
+    /// The popup that owns the wheel, while that popup is visible.
+    ///
+    /// `WH_GETMESSAGE` runs on the thread that installed it, so the value is
+    /// thread-local by construction: no lock, no pointer handed to another
+    /// thread, and nothing leaks when the card hides.
+    static WHEEL_TARGET: Cell<Option<WheelTarget>> = const { Cell::new(None) };
+}
+
+/// The wheel movement in a `WM_MOUSEWHEEL` message, as signed `WHEEL_DELTA`
+/// units.
+///
+/// `GET_WHEEL_DELTA_WPARAM` reads the high word as a `SHORT`: a notch towards
+/// the user is `120`, one away from them is `-120`, and a precise touchpad
+/// sends smaller values that add up.
+#[must_use]
+pub(crate) fn wheel_delta(wparam: usize) -> i32 {
+    i32::from(((wparam >> 16) & 0xffff) as u16 as i16)
+}
 
 /// The theme Windows is set to, or `None` when the machine never chose one.
 fn system_light_apps() -> Option<bool> {
@@ -134,6 +166,160 @@ pub(crate) fn place(
         y = work.top;
     }
     (x - inset.0, y - inset.1)
+}
+
+/// Takes the wheel for the card while the card is on screen.
+///
+/// The popup is `WS_EX_NOACTIVATE`, so it is never the focus window and Windows
+/// sends `WM_MOUSEWHEEL` to the document instead: the popup's own handler never
+/// sees a wheel, and Word scrolls (and reflows) the page under the card while
+/// the user is trying to page the list. A `WH_GETMESSAGE` hook on the TSF
+/// thread sees the message before it is dispatched, so the card can take the
+/// wheel it is under. The hook lives only as long as the card is visible.
+fn install_wheel_hook(data: &mut WindowData, hwnd: HWND) {
+    if data.hook.is_some() {
+        return;
+    }
+    // SAFETY: the call takes no arguments and cannot fail.
+    let thread = unsafe { GetCurrentThreadId() };
+    // SAFETY: a null module handle asks for this process's own module.
+    let module = unsafe { GetModuleHandleW(None) }.map(HINSTANCE::from).ok();
+    // SAFETY: the procedure lives in this module and the hook is confined to
+    // the thread that owns the popup and pumps its messages.
+    let Ok(hook) = (unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(wheel_hook), module, thread) })
+    else {
+        return;
+    };
+    let target = WheelTarget {
+        data: data as *mut WindowData as usize,
+        hwnd: hwnd.0 as usize,
+    };
+    WHEEL_TARGET.with(|slot| slot.set(Some(target)));
+    data.hook = Some(hook);
+}
+
+/// Gives the wheel back and unhooks the thread.
+fn remove_wheel_hook(data: &mut WindowData) {
+    let Some(hook) = data.hook.take() else {
+        return;
+    };
+    let ours = data as *mut WindowData as usize;
+    WHEEL_TARGET.with(|slot| {
+        if slot.get().is_some_and(|current| current.data == ours) {
+            slot.set(None);
+        }
+    });
+    // SAFETY: the handle came from the successful install above and is removed
+    // once, on the thread that installed it.
+    unsafe {
+        let _ = UnhookWindowsHookEx(hook);
+    }
+}
+
+/// Flips the card by the wheel's notches and keeps the engine's list on the row
+/// the new page shows.
+///
+/// The document is not touched: a page flip is not a choice, and an edit
+/// session requested from the message pump (or from a window procedure) is
+/// refused by Word. The next key - Space, Enter or an arrow - rewrites the
+/// whole word the composition shows, so the page the user picked is what is
+/// committed.
+fn page_by_wheel(data: &mut WindowData, hwnd: HWND, delta: i32) {
+    if data.view.is_empty() {
+        return;
+    }
+    let moved = data.view.on_wheel(delta, &mut data.wheel);
+    if moved == 0 {
+        return;
+    }
+    if let Some(index) = data.view.selected_global_index() {
+        super::service::follow_card_selection(&data.service, data.id, index);
+    }
+    data.paint(hwnd);
+}
+
+/// `WH_GETMESSAGE`: takes the wheel that is over the card before the host sees
+/// it.
+///
+/// A wheel message over the card is paged by the popup and then turned into
+/// `WM_NULL`, so the document under the card neither scrolls nor runs the
+/// layout and selection notifications that used to take the card away.
+///
+/// The hook is called twice for every message an application peeks before it
+/// removes, and only the `PM_REMOVE` pass owns the message; [`took_from_queue`]
+/// is what keeps one physical notch from being paged twice.
+unsafe extern "system" fn wheel_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && took_from_queue(wparam.0) {
+        let message = lparam.0 as *mut MSG;
+        if !message.is_null() {
+            // SAFETY: a `WH_GETMESSAGE` hook is handed the live MSG the thread
+            // is about to dispatch, and may edit it.
+            let message = unsafe { &mut *message };
+            if message.message == WM_MOUSEWHEEL && take_wheel(message) {
+                // The message has left the queue, so neutralising this copy is
+                // what stops the host from scrolling: it dispatches `WM_NULL`,
+                // and nothing pages the same notch a second time.
+                message.message = WM_NULL;
+            }
+        }
+    }
+    // SAFETY: the arguments are the ones this hook was called with.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Whether a `WH_GETMESSAGE` notification is the pass that took the message out
+/// of the queue.
+///
+/// `GetMsgProc` runs twice for a message an application peeks before removing:
+/// once with `PM_NOREMOVE` and once with `PM_REMOVE`. A `PeekMessage` with
+/// `PM_NOREMOVE` hands back a *copy* and leaves the queue untouched, so an edit
+/// on that pass is thrown away and the real message arrives again on the
+/// `PM_REMOVE` pass. A card that paged both passes stepped twice for one
+/// physical notch - on a three-page list that is `1 -> 3` and `3 -> 1`, with the
+/// page in between never shown - so the hook owns only the pass that removed
+/// the message.
+#[must_use]
+pub(crate) fn took_from_queue(wparam: usize) -> bool {
+    wparam as u32 & PM_REMOVE.0 != 0
+}
+
+/// Answers whether the wheel belongs to the card, and pages it when it does.
+fn take_wheel(message: &MSG) -> bool {
+    let Some(target) = WHEEL_TARGET.with(Cell::get) else {
+        return false;
+    };
+    let hwnd = HWND(target.hwnd as *mut c_void);
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: the window is live while its hook is installed.
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return false;
+    }
+    // A wheel message carries the cursor's screen position; a synthesized one
+    // can leave it at zero, where the live cursor is the right answer.
+    let mut point = message.pt;
+    if point.x == 0 && point.y == 0 {
+        // SAFETY: the out pointer names a live POINT.
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return false;
+        }
+    }
+    if point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom
+    {
+        return false;
+    }
+    // SAFETY: the pointer is the data block of the popup that installed the
+    // hook; the hook runs on that popup's thread while its card is visible.
+    let data = unsafe { &mut *(target.data as *mut WindowData) };
+    if !data.view.has_pages() {
+        // A card with nothing to page leaves the wheel to the document, so a
+        // list of two words does not swallow a scroll it cannot use.
+        return false;
+    }
+    page_by_wheel(data, hwnd, wheel_delta(message.wParam.0));
+    true
 }
 
 /// A context that may cross an apartment boundary.
@@ -387,6 +573,8 @@ struct WindowData {
     service: Weak<StdMutex<State>>,
     timer: bool,
     tracking: bool,
+    /// The message hook that takes the wheel while the card is visible.
+    hook: Option<HHOOK>,
     /// The wheel movement not yet worth a page.
     wheel: i32,
     surface: Option<Surface>,
@@ -409,6 +597,7 @@ impl WindowData {
             service: Arc::downgrade(service),
             timer: false,
             tracking: false,
+            hook: None,
             wheel: 0,
             surface: None,
             popup: RenderedPopup::default(),
@@ -435,6 +624,11 @@ impl WindowData {
         let options = RenderOptions::new(theme).with_scale(scale);
         self.popup = self.renderer.render(&self.view, options);
 
+        // The size the bitmap is about to have. A page with fewer rows, or a
+        // page of shorter words, changes both numbers, so the cached `DIB`
+        // section is rebuilt to exactly this size before it is blitted: the
+        // window is never asked to show a bitmap of another size, and
+        // `UpdateLayeredWindow` is never given a stale one.
         let width = self.popup.width_px as i32;
         let height = self.popup.height_px as i32;
         let rebuild = self
@@ -449,10 +643,11 @@ impl WindowData {
         };
         surface.upload(&self.popup.to_premultiplied_bgra());
 
-        let card = (
-            self.popup.logical_card_size.0.round() as i32,
-            self.popup.logical_card_size.1.round() as i32,
-        );
+        // `place` works in physical pixels, which is what the window is sized
+        // in: a 150% monitor shows a card half again as large as the design, so
+        // measuring it against the work area at the design's scale would let it
+        // hang past the screen edge.
+        let card = (surface.width, surface.height);
         let gap = (CARD_GAP * scale).round() as i32;
         let (x, y) = place(
             &self.anchor,
@@ -463,8 +658,8 @@ impl WindowData {
         );
         let destination = POINT { x, y };
         let size = SIZE {
-            cx: width,
-            cy: height,
+            cx: surface.width,
+            cy: surface.height,
         };
         let source = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
@@ -557,6 +752,7 @@ unsafe fn follow_caret(hwnd: HWND, data: *mut WindowData) {
     // A timer queued before the list was hidden must not resurrect an empty
     // popup, and a window warmed up at activation has no context to ask yet.
     if data.view.is_empty() || data.context.is_none() {
+        remove_wheel_hook(data);
         // SAFETY: the window is live and this is its owner thread.
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_REPOSITION);
@@ -638,32 +834,16 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
+            // The hook owns the wheel while the card is visible: it pages the
+            // one pass that removed the message and turns that pass into
+            // `WM_NULL`, so this arm never sees a wheel the hook handled. It
+            // runs only when the hook could not be installed, which makes the
+            // two paths exclusive rather than a second handler for one notch.
             if !pointer.is_null() {
-                // SAFETY: as above. The borrow ends before the service is
-                // called: that path repaints through this same block.
-                let (moved, index) = {
-                    let data = unsafe { &mut *pointer.cast_mut() };
-                    let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
-                    data.wheel += delta;
-                    if data.wheel.abs() < WHEEL_DELTA {
-                        (None, None)
-                    } else {
-                        let notches = data.wheel / WHEEL_DELTA;
-                        data.wheel -= notches * WHEEL_DELTA;
-                        data.view.on_wheel(notches * WHEEL_DELTA);
-                        let moved = Some((data.service.clone(), data.id));
-                        (moved, data.view.selected_global_index())
-                    }
-                };
-                // The engine's highlight follows the page the wheel showed,
-                // so the next arrow key steps from the row the user sees
-                // instead of from the row on the page they left.
-                if let (Some((service, id)), Some(index)) = (moved, index) {
-                    if !super::service::select_candidate(&service, id, index) {
-                        // SAFETY: as above.
-                        let data = unsafe { &mut *pointer.cast_mut() };
-                        data.paint(hwnd);
-                    }
+                // SAFETY: as above.
+                let data = unsafe { &mut *pointer.cast_mut() };
+                if data.hook.is_none() {
+                    page_by_wheel(data, hwnd, wheel_delta(wparam.0));
                 }
             }
             LRESULT(0)
@@ -677,21 +857,14 @@ unsafe extern "system" fn window_proc(
                 match data.popup.hit_test(x, y) {
                     Some(HitTarget::PageDot(page)) => {
                         data.view.go_to_page(page);
-                        // A dot jumps the card to its page, and the engine's
-                        // highlight follows it: an arrow key then steps from
-                        // the page the user is looking at.
-                        let (id, service, index) = (
-                            data.id,
-                            data.service.clone(),
-                            data.view.selected_global_index(),
-                        );
-                        if let Some(index) = index {
-                            if !super::service::select_candidate(&service, id, index) {
-                                // SAFETY: as above.
-                                let data = unsafe { &mut *pointer.cast_mut() };
-                                data.paint(hwnd);
-                            }
+                        // A dot only flips the card: the page is not a choice,
+                        // so no document edit is attempted from a window
+                        // procedure. The row the card shows is what Space and
+                        // Enter commit, and those replace the whole word.
+                        if let Some(index) = data.view.selected_global_index() {
+                            super::service::follow_card_selection(&data.service, data.id, index);
                         }
+                        data.paint(hwnd);
                     }
                     Some(HitTarget::Row(row)) => {
                         if let Some(index) = data.view.global_for_slot(row) {
@@ -854,6 +1027,9 @@ impl SuggestionWindow {
             let set = unsafe { SetTimer(Some(hwnd), TIMER_REPOSITION, REPOSITION_MS, None) };
             data.timer = set != 0;
         }
+        // The wheel over the card belongs to the card from here until it
+        // hides.
+        install_wheel_hook(data, hwnd);
     }
 
     /// Moves the highlight to one row of the whole list and repaints.
@@ -919,6 +1095,9 @@ impl SuggestionWindow {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         if let Some(data) = self.block_mut() {
+            // The hook goes with the card: while it is hidden the thread's
+            // message pump pays nothing for a window nobody can point at.
+            remove_wheel_hook(data);
             data.timer = false;
             data.tracking = false;
             data.wheel = 0;

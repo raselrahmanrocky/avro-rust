@@ -285,7 +285,69 @@ const fn end_plan() -> RangePlan {
     }
 }
 
-/// The plan that shows `text` in the composition instead of the typed word.
+/// The word the composition shows at its end, in the session's output mode.
+///
+/// This is the row an arrow key previewed when one did, and the engine's own
+/// rendering of the typed keys otherwise. It is what the user is looking at,
+/// which is the only thing a replacement may measure itself against.
+fn displayed_word(context: &ContextState) -> Option<String> {
+    let word = context
+        .previewed
+        .clone()
+        .or_else(|| context.session.preview())?;
+    Some(rendered(&context.session, &word))
+}
+
+/// The UTF-16 units a commit replaces at the end of the composition.
+///
+/// The word the user sees is what goes. Measuring the typed keys' preview
+/// instead is what grew a leftover prefix into the document: after an arrow
+/// previewed `আমহাঁড়ি` the keys still spell `আমার`, so a commit that erased
+/// four units left `আমহ` in front of the chosen row and the document read
+/// `আমহআমহাঁড়ি`. A word longer than the composition, or no word at all, falls
+/// back to the whole composition, so the erase can never reach past it.
+#[must_use]
+pub(super) fn committed_word_units(shown: Option<&str>, composition_units: u32) -> u32 {
+    let Some(shown) = shown else {
+        return composition_units;
+    };
+    let units = units(shown);
+    if units == 0 || units > composition_units {
+        composition_units
+    } else {
+        units
+    }
+}
+
+/// [`committed_word_units`] for the context `id`, read from the state.
+fn displayed_word_units(state: &Arc<Mutex<State>>, id: usize) -> u32 {
+    let state = lock(state);
+    state.contexts.get(&id).map_or(0, |context| {
+        committed_word_units(
+            displayed_word(context).as_deref(),
+            context.composition_units,
+        )
+    })
+}
+
+/// The single edit a candidate commit applies.
+///
+/// The word the composition shows is replaced in the composition's own range
+/// and the composition ends in the same edit, so the host never sees a
+/// half-replaced word and never has to move its caret between two sessions.
+/// `insert` is the chosen text already rendered for the session's output mode,
+/// plus the space a Space key would have typed.
+#[must_use]
+pub(super) fn commit_plan(erase: u32, insert: String) -> RangePlan {
+    RangePlan {
+        erase,
+        insert,
+        composition: CompositionAction::Commit,
+        pass_to_host: false,
+    }
+}
+
+/// The edit that shows `text` in the composition instead of the typed word.
 ///
 /// The composition is the word in progress, and the list's highlight is what a
 /// commit would leave behind, so an arrow key is a preview: replace the units
@@ -300,14 +362,12 @@ const fn end_plan() -> RangePlan {
 /// The engine's key buffer is not touched: the typed keys still name the word,
 /// so Space and Enter commit and record the pick exactly as before.
 fn preview_plan(context: &ContextState, text: &str) -> Option<(String, RangePlan)> {
-    let keys = context.session.preview()?;
-    // What the composition holds right now: the row an earlier arrow put
-    // there, or the word the keys spell when no arrow has run yet.
-    let shown_word = context.previewed.as_deref().unwrap_or(&keys);
-    if shown_word.is_empty() || context.composition_units == 0 {
+    if context.composition_units == 0 {
         return None;
     }
-    let shown = rendered(&context.session, shown_word);
+    // What the composition holds right now: the row an earlier arrow put
+    // there, or the word the keys spell when no arrow has run yet.
+    let shown = displayed_word(context)?;
     let wanted = rendered(&context.session, text);
     // Only the word in progress is the service's to rewrite; the units before
     // it belong to earlier words in the same composition.
@@ -776,19 +836,24 @@ impl EventSink {
 
     /// Replaces the word in progress with the highlighted candidate.
     fn commit_candidate(&self, context: &ITfContext, id: usize, tid: u32) -> bool {
-        self.commit_candidate_row(context, id, tid, None)
+        self.commit_candidate_row(context, id, tid, None, "")
     }
 
-    /// Commits one row of the list, optionally choosing it first.
+    /// Commits one row of the list, optionally choosing it first, and appends
+    /// `suffix` to the committed word in the same edit.
     ///
-    /// A number-row shortcut passes `Some(index)`; Enter and a click pass
-    /// `None` because they already moved the highlight.
+    /// A number-row shortcut passes `Some(index)`; Enter, Space and a click
+    /// pass `None` because they already moved the highlight. Space passes
+    /// `" "`, which is the space the key would have typed: writing it with the
+    /// word is what keeps the host from typing a second one, and what makes
+    /// the keyboard commit the same edit a mouse click makes.
     fn commit_candidate_row(
         &self,
         context: &ITfContext,
         id: usize,
         tid: u32,
         index: Option<usize>,
+        suffix: &str,
     ) -> bool {
         let (selected, keys) = {
             let mut state = lock(&self.state);
@@ -813,7 +878,7 @@ impl EventSink {
         let Some(text) = selected else {
             return false;
         };
-        let committed = commit_candidate_text(&self.state, id, text.clone(), tid, context);
+        let committed = commit_candidate_text(&self.state, id, text.clone(), tid, context, suffix);
         if committed {
             if let Some(keys) = keys {
                 // The row the user chose is what these keys mean from now on
@@ -1157,6 +1222,17 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 arm_replay(&self.state, vk, keyboard);
                 return Ok(TRUE);
             }
+            if vk == VK_SPACE.0 as u32 && self.highlighted_space_word(id).is_some() {
+                // Space commits the row the user moved to, exactly as a click
+                // does: the whole word the composition shows is replaced and
+                // the key's own space is written in the same edit. Falling
+                // through to the table-word path below measured the erase on
+                // the *typed* keys, so a longer row such as `আমহাঁড়ি` left the
+                // head of `আমার` in front of it (`আমহআমহাঁড়ি`).
+                return Ok(BOOL::from(
+                    self.commit_candidate_row(&context, id, tid, None, " "),
+                ));
+            }
             if let Some(slot) = crate::key::candidate_index(vk, keyboard) {
                 // A plain number-row key picks the row carrying that number.
                 // The serial numbers restart on every page, so the number names
@@ -1166,7 +1242,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 // falls through and is typed normally.
                 let row = lock(&self.state).candidates.global_for_slot(slot);
                 if let Some(row) = row {
-                    if self.commit_candidate_row(&context, id, tid, Some(row)) {
+                    if self.commit_candidate_row(&context, id, tid, Some(row), "") {
                         return Ok(TRUE);
                     }
                 }
@@ -1374,8 +1450,10 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
 
         // Space and Enter finish the word, so the tables decide its text
         // (R-D36). Both are read before the engine clears the word: the keys
-        // name the entry and the preview says how many units of the
-        // composition the word occupies.
+        // name the entry and the shown word says how many units of the
+        // composition the word occupies. The shown word is the one the user
+        // sees - the row an arrow previewed when one did - and never the typed
+        // keys' preview, which after an arrow has a different length.
         let (chosen, word_units) = if vk == VK_SPACE.0 as u32 || vk == VK_RETURN.0 as u32 {
             let table = table_word(&self.state, &candidate);
             let highlighted = if vk == VK_SPACE.0 as u32 {
@@ -1385,7 +1463,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             };
             (
                 chosen_space_word(table, highlighted),
-                table_word_units(&candidate),
+                displayed_word_units(&self.state, id),
             )
         } else {
             (None, 0)
@@ -1414,37 +1492,27 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             }
         };
         if let Some(word) = chosen {
-            // An ending plan only appends after the composition, so the word
-            // from the tables is swapped in first as an update, exactly like a
-            // candidate choice (R-D36). Only the word's own units go, because
+            // The word and the key's own space go in one edit: the word the
+            // composition shows is replaced in its range and the composition
+            // ends, so the host never sees a half-replaced word and never has
+            // to type a second space. Only the word's own units go, because
             // the composition can still hold the words typed before it.
             if word_units > 0 && word_units <= composition {
-                let update = RangePlan {
-                    erase: word_units,
-                    insert: word,
-                    composition: CompositionAction::Update,
-                    pass_to_host: false,
-                };
-                let end = RangePlan {
-                    insert: if vk == VK_SPACE.0 as u32 {
-                        " ".to_owned()
-                    } else {
-                        String::new()
-                    },
-                    pass_to_host: vk != VK_SPACE.0 as u32,
-                    ..end_plan()
-                };
-                let pass_to_host = end.pass_to_host;
-                if !request_plan(&self.state, &context, tid, update)
-                    || !request_plan(&self.state, &context, tid, end)
-                {
+                let space = vk == VK_SPACE.0 as u32;
+                let mut insert = rendered(&candidate, &word);
+                if space {
+                    insert.push(' ');
+                }
+                if !request_plan(&self.state, &context, tid, commit_plan(word_units, insert)) {
                     let mut state = lock(&self.state);
                     state.reset_context(id);
                     return Ok(FALSE);
                 }
+                // Space is written here and consumed; Enter still belongs to
+                // the host, which inserts its newline after the composition.
                 store_context_session(&self.state, id, candidate, starts_pending);
                 self.refresh_candidates(&context, id, tid);
-                return Ok(BOOL::from(!pass_to_host));
+                return Ok(BOOL::from(space));
             }
         }
         if vk == VK_SPACE.0 as u32 {
@@ -1688,27 +1756,6 @@ fn store_context_session(
     }
 }
 
-/// Puts the host caret on a range.
-fn set_selection(context: &ITfContext, ec: u32, range: &ITfRange) -> Result<()> {
-    // A COM clone keeps the caller's range intact; the Rust clone would share
-    // the same range object and collapsing it would move the original.
-    let caret = unsafe { range.Clone() }?;
-    // SAFETY: the cookie is the edit session's.
-    unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
-    let mut selection = [TF_SELECTION {
-        range: ManuallyDrop::new(Some(caret)),
-        style: TF_SELECTIONSTYLE {
-            ase: TF_AE_NONE,
-            ..TF_SELECTIONSTYLE::default()
-        },
-    }];
-    // SAFETY: the selection array owns one range reference.
-    let set = unsafe { context.SetSelection(ec, &selection) };
-    // SAFETY: the slot was initialized above and is dropped exactly once here.
-    unsafe { ManuallyDrop::drop(&mut selection[0].range) };
-    set
-}
-
 /// Marks an open composition as uncommitted input.
 ///
 /// The host draws the preedit from this value; the atom names the display
@@ -1768,35 +1815,20 @@ fn commit_composition(
 ) -> bool {
     if vk == VK_RETURN.0 as u32 {
         // Enter finishes a word like Space does, so the tables decide its
-        // text (R-D36). The plan erases the word itself rather than the whole
-        // composition, which can still hold the words typed before it.
+        // text (R-D36). The plan erases the word the document shows rather
+        // than the whole composition, which can still hold the words typed
+        // before it.
         if let Some(word) = table_word(state, &session) {
-            let total = {
-                let state = lock(state);
-                state
-                    .contexts
-                    .get(&id)
-                    .map_or(0, |context| context.composition_units)
-            };
-            let units = table_word_units(&session);
-            if units > 0 && units <= total {
-                let update = RangePlan {
-                    erase: units,
-                    insert: word,
-                    composition: CompositionAction::Update,
-                    pass_to_host: false,
-                };
-                if request_plan(state, context, tid, update)
-                    && request_plan(state, context, tid, end_plan())
-                {
-                    let mut session = session;
-                    let event = key::event(vk, None, keyboard, Phase::Down);
-                    let _ = session.key(event);
-                    store_context_session(state, id, session, None);
-                    clear_candidates(state);
-                    arm_replay(state, vk, keyboard);
-                    return true;
-                }
+            let units = displayed_word_units(state, id);
+            let insert = rendered(&session, &word);
+            if units > 0 && request_plan(state, context, tid, commit_plan(units, insert)) {
+                let mut session = session;
+                let event = key::event(vk, None, keyboard, Phase::Down);
+                let _ = session.key(event);
+                store_context_session(state, id, session, None);
+                clear_candidates(state);
+                arm_replay(state, vk, keyboard);
+                return true;
             }
         }
     }
@@ -1977,14 +2009,6 @@ pub(super) fn chosen_space_word(
     highlighted.or(table)
 }
 
-/// The UTF-16 units the word in progress occupies at the end of the
-/// composition, or `0` when the engine renders no preview.
-fn table_word_units(candidate: &Session) -> u32 {
-    candidate.preview().map_or(0, |text| {
-        u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
-    })
-}
-
 /// Drops every candidate list and hides the popup.
 fn clear_candidates(state: &Arc<Mutex<State>>) {
     let mut state = lock(state);
@@ -1996,53 +2020,51 @@ fn clear_candidates(state: &Arc<Mutex<State>>) {
     state.candidates.hide();
 }
 
-/// Replaces the open composition with a chosen candidate and ends it.
+/// Replaces the word the composition shows with a chosen candidate and ends
+/// the composition, in one edit session.
 ///
-/// The replacement runs as a normal update first, so the host sees one text
-/// edit inside the composition; ending it is the same second edit session the
-/// punctuation boundary already uses.
+/// Keyboard and mouse commits both land here: Space, Enter, a number-row key
+/// and a click all replace the same units and end the composition the same
+/// way, and only the text they write differs (Space appends the space the key
+/// would have typed). Measuring the erase on the word the document shows is
+/// what keeps a shorter typed word from leaving its head in front of a longer
+/// chosen row.
 fn commit_candidate_text(
     state: &Arc<Mutex<State>>,
     id: usize,
     text: String,
     tid: u32,
     context: &ITfContext,
+    suffix: &str,
 ) -> bool {
-    let units = {
+    let (erase, session, open) = {
         let state = lock(state);
-        state
-            .contexts
-            .get(&id)
-            .map_or(0, |context| context.composition_units)
+        let Some(context_state) = state.contexts.get(&id) else {
+            return false;
+        };
+        let shown = displayed_word(context_state);
+        (
+            committed_word_units(shown.as_deref(), context_state.composition_units),
+            context_state.session.clone(),
+            context_state.composition.is_some(),
+        )
     };
-    if units == 0 {
+    // Without an open composition there is nothing for the row to replace; a
+    // plan that still erased would reach into text the user already committed.
+    if erase == 0 || !open {
         return false;
     }
-    let update = RangePlan {
-        erase: units,
-        insert: text,
-        composition: CompositionAction::Update,
-        pass_to_host: false,
-    };
-    let queued = if request_plan(state, context, tid, update.clone()) {
-        false
-    } else if request_plan_queued(state, context, tid, update) {
-        true
-    } else {
+    // A Bijoy session stores its words as Bijoy bytes, so the chosen row is
+    // rendered before it reaches the document, exactly like a preview is.
+    let mut insert = rendered(&session, &text);
+    insert.push_str(suffix);
+    let plan = commit_plan(erase, insert);
+    let applied = request_plan(state, context, tid, plan.clone())
+        || request_plan_queued(state, context, tid, plan);
+    if !applied {
         let mut state = lock(state);
         state.reset_context(id);
         return false;
-    };
-    let end: ITfEditSession = EditSession {
-        state: state.clone(),
-        context: Apartment(context.clone()),
-        plan: end_plan(),
-    }
-    .into();
-    if queued {
-        let _ = request_edit_queued(context, tid, &end);
-    } else {
-        let _ = request_edit(context, tid, &end);
     }
     let mut state = lock(state);
     if let Some(context) = state.contexts.get_mut(&id) {
@@ -2081,7 +2103,7 @@ pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: us
         let keys = context_state.session.keys().map(str::to_owned);
         (text, keys, tid, context_state.context.0.clone())
     };
-    if commit_candidate_text(&state, id, text.clone(), tid, &context) {
+    if commit_candidate_text(&state, id, text.clone(), tid, &context, "") {
         if let Some(keys) = keys {
             let store = lock(&state).store.clone();
             store.record_pick(&keys, &text);
@@ -2149,28 +2171,38 @@ fn select_row_in(
     true
 }
 
-/// Moves the engine's highlight onto a row the popup chose itself, and shows
-/// that row in the composition.
+/// Points the engine's list at the row the card shows, without writing to the
+/// document.
 ///
-/// The wheel and a page dot flip the card without a key callback reaching the
-/// service, so without this the engine still held the row of the page the user
-/// left: the next arrow key stepped from that row and dragged the card back to
-/// that page.
-///
-/// Answers whether the card already repainted the row, so the caller does not
-/// paint it a second time.
-pub(crate) fn select_candidate(service: &Weak<Mutex<State>>, id: usize, index: usize) -> bool {
+/// A wheel notch or a page dot flips the card from the message pump, and Word
+/// refuses an edit session there; a queued one is not right either, because
+/// the user has only turned a page, not chosen a word. So only the list moves:
+/// the composition keeps the word it shows until Space, Enter or an arrow
+/// rewrites it, and every one of those replaces the whole word the document
+/// can see rather than a guessed prefix.
+pub(crate) fn follow_card_selection(service: &Weak<Mutex<State>>, id: usize, index: usize) {
     let Some(state) = service.upgrade() else {
-        return false;
+        return;
     };
-    let (tid, context) = {
-        let guard = lock(&state);
-        let Some(context_state) = guard.contexts.get(&id) else {
-            return false;
-        };
-        (guard.tid, context_state.context.0.clone())
+    // The wheel hook runs from the message pump. An edit session that is in
+    // flight may be pumping the very message the hook is handling, so this
+    // never waits for the state: a page that cannot record its row is still a
+    // page the card shows, and the next key commits the word on screen.
+    let Ok(mut state) = state.try_lock() else {
+        return;
     };
-    select_row_in(&state, &context, id, tid, index)
+    let Some(context) = state.contexts.get_mut(&id) else {
+        return;
+    };
+    let Some(suggestion) = context.suggestion.as_mut() else {
+        return;
+    };
+    if index < suggestion.candidates().len() {
+        suggestion.select(index);
+        // The row the card shows is the row Space commits, not the plain
+        // transliteration.
+        context.suggestion_moved = true;
+    }
 }
 
 /// The UTF-16 buffer used for an empty range replacement.
@@ -2280,7 +2312,13 @@ fn apply_plan(
             Some(composition) => {
                 // SAFETY: the composition belongs to this context and edit cookie.
                 let range = unsafe { composition.GetRange() }?;
-                if matches!(plan.composition, CompositionAction::End) {
+                // The range is only shortened here; an `End` plan appends its
+                // text after the composition and a `Commit` plan writes it into
+                // the shortened range when the composition ends below.
+                if matches!(
+                    plan.composition,
+                    CompositionAction::End | CompositionAction::Commit
+                ) {
                     // Ending a composition may invalidate the range it owns. Keep
                     // an independent, collapsed range for terminal text and the
                     // caret before that happens.
@@ -2309,7 +2347,10 @@ fn apply_plan(
                 // text already committed in this context.
                 // SAFETY: the cookie is valid inside this edit session.
                 unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
-                if matches!(plan.composition, CompositionAction::End) {
+                if matches!(
+                    plan.composition,
+                    CompositionAction::End | CompositionAction::Commit
+                ) {
                     // There is no composition to invalidate this range, but the
                     // terminal text still needs an independent range after the
                     // end action.
@@ -2328,7 +2369,12 @@ fn apply_plan(
             }
         }
 
-        if plan.replaces_text() && !matches!(plan.composition, CompositionAction::End) {
+        if plan.replaces_text()
+            && !matches!(
+                plan.composition,
+                CompositionAction::End | CompositionAction::Commit
+            )
+        {
             // A delete-only edit has empty replacement text, but it still has to
             // replace the shifted range. Skipping SetText leaves the visible text
             // in place while the engine and composition length move forward.
@@ -2389,11 +2435,29 @@ fn apply_plan(
                     .ok_or_else(|| Error::from(E_FAIL))?;
                 set_range_text(after, ec, &text)?;
             }
-            if let Some(after) = range_after_composition.as_ref() {
-                // The caret belongs after the text the composition left
-                // behind.
-                set_selection(context, ec, after)?;
+        }
+        CompositionAction::Commit => {
+            // A candidate commit: the composition's range was shortened to the
+            // units being replaced, so the chosen word is written there and the
+            // composition ends in this same session. The word, its trailing
+            // space and the end of the composition all reach the host as one
+            // edit.
+            let mut caret = range_after_composition.take();
+            if plan.replaces_text() {
+                set_range_text(&range, ec, &text)?;
+                let end = unsafe { range.Clone() }?;
+                // SAFETY: the clone is this session's own range.
+                unsafe { end.Collapse(ec, TF_ANCHOR_END)? };
+                caret = Some(end);
             }
+            context_state.composition_units = 0;
+            if let Some(composition) = context_state.composition.take() {
+                unmark_composition(context, ec, &composition);
+                // SAFETY: the cookie is the edit session's and the composition
+                // was started by this shell in this document.
+                let _ = unsafe { composition.EndComposition(ec) };
+            }
+            range_after_composition = caret;
         }
         CompositionAction::None => {}
     }

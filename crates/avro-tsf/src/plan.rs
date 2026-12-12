@@ -30,6 +30,14 @@ pub enum CompositionAction {
     Update,
     /// The composition ends after the edit; the text stays on screen.
     End,
+    /// The edit replaces the units it erases with its text and then ends the
+    /// composition, in the same session.
+    ///
+    /// This is a candidate commit: the word the document shows and the key
+    /// that chose the row reach the host as one edit, so the host can never
+    /// process the end of the composition before the replacement and leave its
+    /// caret at the composition start.
+    Commit,
     /// Remove the visible composition text and end the composition.
     Clear,
 }
