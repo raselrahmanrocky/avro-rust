@@ -22,14 +22,15 @@ use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, GUID_TFCAT_TIP_KEYBOARD,
     IEnumTfDisplayAttributeInfo, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
     ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession,
-    ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfInsertAtSelection, ITfKeyEventSink,
-    ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfProperty, ITfRange, ITfSource, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
-    ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, TF_AE_NONE, TF_ANCHOR_END, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_ES_ASYNCDONTCARE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE,
-    TF_SELECTION, TF_SELECTIONSTYLE,
+    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditRecord,
+    ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfInsertAtSelection,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfProperty, ITfRange, ITfSource,
+    ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
+    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
+    ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
+    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE, TF_SELECTION,
+    TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
@@ -158,6 +159,8 @@ struct ContextState {
     composition_units: u32,
     /// A canonical punctuation sequence waiting for its partner key.
     pending_punctuation: Option<key::PendingPunctuation>,
+    /// Whether the text-edit sink is advised on this context (R-D45).
+    edit_advised: bool,
     /// The candidate list for the word being typed, kept between keys so the
     /// arrow keys move inside one list instead of rebuilding it.
     suggestion: Option<avro_core::Suggestion>,
@@ -224,6 +227,94 @@ impl State {
 
 fn context_id(context: &ITfContext) -> usize {
     context.as_raw() as usize
+}
+
+/// An activated-looking [`State`] with no contexts, for the tests that only
+/// need the cleanup paths.
+///
+/// It owns no COM object - every handle is `None` and the popup has no window -
+/// so the commit path's locks and scans run without a live host.
+#[cfg(test)]
+pub(crate) fn empty_state_for_tests() -> Arc<Mutex<State>> {
+    Arc::new(Mutex::new(State {
+        contexts: HashMap::new(),
+        tid: 0,
+        active: false,
+        thread_mgr: None,
+        profile_manager: None,
+        replay: None,
+        display_atom: None,
+        candidates: candidates::SuggestionWindow::new(),
+        store: Arc::new(store::Store::default()),
+    }))
+}
+
+/// Finalizes whatever the user is composing and takes the candidate card away.
+///
+/// This is the one answer to every "the user moved on" signal: an outside click
+/// (R-D45), a focus change, a popped context, or a host that ended the
+/// composition itself. It is **idempotent**: the work is the contexts that
+/// still own a composition, and the first call clears them, so a host that also
+/// runs `TerminateComposition` or `OnEndEdit` a moment later finds nothing left
+/// to do and cannot double-commit.
+///
+/// `id` limits the work to one context; `None` means every context, which is
+/// what a focus change wants.
+///
+/// The engine's word is forgotten *before* the end sessions run. A session that
+/// still believed it was composing is what leaves a host stuck in preedit with
+/// an orphaned card over the next widget.
+pub(crate) fn commit_and_dismiss(service: &Weak<Mutex<State>>, id: Option<usize>) {
+    let Some(state) = service.upgrade() else {
+        return;
+    };
+    let (targets, tid) = {
+        let mut guard = lock(&state);
+        let tid = guard.tid;
+        let mut targets = Vec::new();
+        for (context_key, context) in guard.contexts.iter_mut() {
+            if id.is_some_and(|want| want != *context_key) {
+                continue;
+            }
+            let composing = context.composition.is_some();
+            context.session.reset();
+            context.pending_punctuation = None;
+            context.suggestion = None;
+            context.suggestion_moved = false;
+            context.previewed = None;
+            if composing {
+                targets.push((*context_key, context.context.clone()));
+            }
+        }
+        (targets, tid)
+    };
+    for (context_key, context) in targets {
+        // Synchronous first: the click or the focus change is about to move the
+        // host's caret, and the composition has to be closed before that.
+        // `TF_ES_ASYNCDONTCARE` is the fallback for a host that refuses a
+        // synchronous session from a mouse message, which Word does.
+        if !request_plan(&state, &context.0, tid, end_plan()) {
+            let _ = request_plan_queued(&state, &context.0, tid, end_plan());
+        }
+        // A successful session has already cleared these as it ended the
+        // composition. If both were refused, the tracking is stale now - the
+        // engine's word is gone and the host is about to move on - so it is
+        // cleared here rather than left to make the next key think a
+        // composition is still open.
+        {
+            let mut guard = lock(&state);
+            if let Some(context_state) = guard.contexts.get_mut(&context_key) {
+                context_state.composition = None;
+                context_state.composition_units = 0;
+            }
+            guard.candidates.hide_for(context_key);
+        }
+    }
+    if id.is_none() {
+        // Nothing composing, but the card may still be up for a context that
+        // was already cleaned: take it away anyway.
+        lock(&state).candidates.hide();
+    }
 }
 
 /// Whether Avro is the profile Windows currently has selected for keyboards.
@@ -767,31 +858,11 @@ impl EventSink {
     }
 
     /// Drops every word in progress and ends every open composition.
+    ///
+    /// Routed through [`commit_and_dismiss`] so a focus change, a click and a
+    /// popped context all leave the host in exactly the same state.
     fn abandon(&self) {
-        let (contexts, tid) = {
-            let mut state = lock(&self.state);
-            // Only a context that still owns a composition needs an edit
-            // session. A session for a context without one would move the
-            // host's selection, and a focus change must not disturb what the
-            // host has selected.
-            let contexts = state
-                .contexts
-                .values()
-                .filter(|context| context.composition.is_some())
-                .map(|context| context.context.clone())
-                .collect::<Vec<_>>();
-            state.reset_typing();
-            (contexts, state.tid)
-        };
-        for context in contexts {
-            let session: ITfEditSession = EditSession {
-                state: self.state.clone(),
-                context: context.clone(),
-                plan: end_plan(),
-            }
-            .into();
-            let _ = request_edit(&context, tid, &session);
-        }
+        commit_and_dismiss(&Arc::downgrade(&self.state), None);
     }
 }
 
@@ -1230,6 +1301,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 composition: None,
                 composition_units: 0,
                 pending_punctuation: None,
+                edit_advised: false,
                 suggestion: None,
                 suggestion_moved: false,
                 previewed: None,
@@ -1646,12 +1718,20 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
         focus: Ref<'_, ITfDocumentMgr>,
         previous: Ref<'_, ITfDocumentMgr>,
     ) -> Result<()> {
-        let changed = previous.as_ref().is_some_and(|previous| {
-            focus
+        // The focus left our document manager if it is now nothing at all or a
+        // different one. `NULL` is the case a single-HWND host uses when the
+        // user moves from a text box to a widget that owns no input: the Win32
+        // window never changes, so this notification is the only warning the
+        // service gets, and ignoring it is what left a composition (and its
+        // card) orphaned over the next widget in Qt (R-D45).
+        let left = match previous.as_ref() {
+            Some(previous) => focus
                 .as_ref()
-                .is_none_or(|focus| focus.as_raw() != previous.as_raw())
-        });
-        if changed {
+                .is_none_or(|focus| focus.as_raw() != previous.as_raw()),
+            // A first focus has nothing of ours to finish.
+            None => false,
+        };
+        if left {
             self.abandon();
         }
         Ok(())
@@ -1666,6 +1746,11 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
             return Ok(());
         };
         let id = context_id(context);
+        // A host pops a context when it is done with it. If that context was
+        // still composing, the word has to be finished before its state goes
+        // away, or a host that ran the edit session afterwards would find no
+        // shell to end the composition (R-D45).
+        commit_and_dismiss(&Arc::downgrade(&self.state), Some(id));
         let mut state = lock(&self.state);
         state.contexts.remove(&id);
         // Hosts like Word push and pop contexts for their own UI; a pop must
@@ -1726,6 +1811,134 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
         // showing, so the card stays when it belongs to another one.
         state.candidates.hide_for(self.context_id);
         Ok(())
+    }
+}
+
+/// Watches the host's own edits, so a caret that leaves the word finishes it.
+///
+/// Word commits by itself when the user clicks away, but a single-HWND host
+/// like Qt only reports that the text store changed: the composition is still
+/// ours and the caret has moved out of it. Comparing the host's selection with
+/// the composition's range is what tells the two apart (R-D45).
+#[implement(ITfTextEditSink)]
+struct EditSink {
+    state: Arc<Mutex<State>>,
+    context_id: usize,
+}
+
+impl ITfTextEditSink_Impl for EditSink_Impl {
+    fn OnEndEdit(
+        &self,
+        context: Ref<'_, ITfContext>,
+        ecreadonly: u32,
+        record: windows::core::InRef<'_, ITfEditRecord>,
+    ) -> Result<()> {
+        let Some(context) = context.cloned() else {
+            return Ok(());
+        };
+        // Only a selection change can carry the caret out of the word; our own
+        // text edits leave it at the composition's end.
+        let selection_changed = record.as_ref().is_some_and(|record| {
+            // SAFETY: the record is the notification's own and is live here.
+            unsafe { record.GetSelectionStatus() }.is_ok_and(|changed| changed.as_bool())
+        });
+        if !selection_changed {
+            return Ok(());
+        }
+        // The session that produced this edit may still hold the lock. If it
+        // does, this notification is about our own edit and there is nothing to
+        // do - waiting for the lock here would deadlock the text service.
+        let Ok(state) = self.state.try_lock() else {
+            return Ok(());
+        };
+        let Some(context_state) = state.contexts.get(&self.context_id) else {
+            return Ok(());
+        };
+        let Some(composition) = context_state.composition.as_ref() else {
+            return Ok(());
+        };
+        let outside = selection_outside_composition(&context, ecreadonly, &composition.0);
+        drop(state);
+        if outside {
+            commit_and_dismiss(&Arc::downgrade(&self.state), Some(self.context_id));
+        }
+        Ok(())
+    }
+}
+
+/// Whether the host's selection now sits outside `composition`.
+///
+/// A caret before the composition's start, or an end after its end, means the
+/// user moved away from the word: the host no longer shows it as being typed,
+/// so the shell must finish it rather than leave an underline behind.
+fn selection_outside_composition(
+    context: &ITfContext,
+    ec: u32,
+    composition: &ITfComposition,
+) -> bool {
+    // SAFETY: the composition belongs to this context and `ec` is the read
+    // cookie of the notification that named it.
+    let Ok(composed) = (unsafe { composition.GetRange() }) else {
+        // A composition whose range cannot be read is one to finish.
+        return true;
+    };
+    let mut selection = [TF_SELECTION::default()];
+    let mut fetched = 0u32;
+    // SAFETY: one writable slot and a writable count.
+    if unsafe { context.GetSelection(ec, 0, &mut selection, &mut fetched) }.is_err() || fetched == 0
+    {
+        return true;
+    }
+    // SAFETY: the slot was filled by `GetSelection` and is taken exactly once.
+    let caret = unsafe { ManuallyDrop::take(&mut selection[0].range) };
+    let Some(caret) = caret else {
+        return false;
+    };
+    // SAFETY: both ranges belong to this context and the cookie is live.
+    let before = unsafe { caret.CompareStart(ec, &composed, TF_ANCHOR_START) };
+    // SAFETY: as above.
+    let after = unsafe { caret.CompareEnd(ec, &composed, TF_ANCHOR_END) };
+    match (before, after) {
+        (Ok(before), Ok(after)) => caret_outside(before, after),
+        // A refused comparison says nothing about the caret, so the word stays.
+        _ => false,
+    }
+}
+
+/// Whether a caret with these two comparisons sits outside the composition.
+///
+/// `CompareStart` answers negative when the caret starts before the composition
+/// and `CompareEnd` positive when it ends after it; either is the user having
+/// moved away from the word.
+#[must_use]
+pub(crate) fn caret_outside(before: i32, after: i32) -> bool {
+    before < 0 || after > 0
+}
+
+/// Advises the text-edit sink on a context, once.
+///
+/// The sink is what notices that the host moved its caret out of the word, which
+/// a single-HWND application reports no other way. A failure is not fatal: the
+/// mouse hook and the focus sinks still cover the common cases.
+fn advise_edit_sink(context_state: &mut ContextState, state: &Arc<Mutex<State>>, id: usize) {
+    if context_state.edit_advised {
+        return;
+    }
+    let Ok(source) = context_state.context.0.cast::<ITfSource>() else {
+        return;
+    };
+    let sink: ITfTextEditSink = EditSink {
+        state: state.clone(),
+        context_id: id,
+    }
+    .into();
+    let Ok(unknown) = sink.cast::<windows::core::IUnknown>() else {
+        return;
+    };
+    // SAFETY: the sink implements the interface named by the iid and stays
+    // referenced by the context for the cookie's life.
+    if unsafe { source.AdviseSink(&ITfTextEditSink::IID, &unknown) }.is_ok() {
+        context_state.edit_advised = true;
     }
 }
 
@@ -2407,6 +2620,9 @@ fn apply_plan(
         };
         context_state.composition = Some(Apartment(composition));
         context_state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        // The host's own edits are now interesting: one that moves the caret out
+        // of this range ends the word (R-D45). Advised once per context.
+        advise_edit_sink(context_state, state_arc, id);
         caret_range
     } else {
         let range = match context_state.composition.as_ref() {

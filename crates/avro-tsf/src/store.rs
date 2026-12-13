@@ -437,12 +437,14 @@ mod tests {
 
     #[test]
     fn a_broken_learned_file_reads_as_an_empty_store() {
-        // A corrupt cache costs one session of learning, never the IME.
+        // A corrupt cache costs one session of learning, never the IME. The
+        // learned file is named explicitly because the real one lives in the
+        // local profile, not beside the two tables.
         let dir = folder("learned-broken");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(LEARNED_FILE), "not json").unwrap();
         let store = Store::default();
-        store.reload(Some(dir.clone()));
+        store.reload_with(Some(dir.clone()), Some(dir.join(LEARNED_FILE)));
         assert!(store.learned().is_empty());
         // ...and a pick still records, replacing the broken file next time.
         assert!(store.learn("amar", "আমার").is_some());

@@ -201,7 +201,17 @@ browser:
 18. Press Escape with a word in progress: Notepad, Word and a WinForms box drop
     the open word and the list. A WPF text box never hands Escape to a text
     service, so there the list stays until a boundary key arrives.
-19. Put `{"bhalo": "ভালো"}` in `%APPDATA%\Avro\autocorrect.json`
+19. Type `amar` and, with `আমার` underlined and the list open, click somewhere
+    else: before the word, on empty document space, on another chat in the
+    Telegram sidebar, or in a different application. The word commits, the
+    underline goes, and the list disappears **before** the click lands, so the
+    caret or the chat switch happens on committed text and no card is left
+    floating over the next widget. The click itself is not swallowed. This is
+    what a single-window application (Qt, Chromium/Electron) needs: it reports
+    neither a Win32 focus change nor a composition end, and the click is the only
+    warning the service gets (R-D45). Clicking a row or a page dot inside the list
+    still selects, and Word's own commit-on-click is not done twice.
+20. Put `{"bhalo": "ভালো"}` in `%APPDATA%\Avro\autocorrect.json`
     and type `bhalo`: the list is `1 ভাল`, `2 bhalo`, `3 ভালো`, … Space commits
     `ভাল ` — the word the composition shows — because nothing is picked for the
     user; two Downs then Space commits `ভালো `. Type `amar`,
@@ -211,17 +221,17 @@ browser:
     `অ্যাম্বার`. `Tab` keeps the transliteration, and both tables are read when
     the profile is activated, so a file edited while it is active applies to
     the next activation.
-20. Type `ami`, `a` or `Avro` in Word: row two is always the keys exactly as
+21. Type `ami`, `a` or `Avro` in Word: row two is always the keys exactly as
     typed — `২ ami`, `২ a`, `২ Avro`, case and punctuation preserved — whatever
     the prefix spells. `2` on the number row, one Down, a click or a wheel notch
     reaches it, and choosing it commits the English text in place of the whole
     preedit, with no Bengali left behind. This row is phonetic-only: switch to
     Probhat or Jatiya and the list never offers ASCII (R-D40).
-21. In Telegram Desktop or a browser chat box, type a word so the list is
+22. In Telegram Desktop or a browser chat box, type a word so the list is
     open and press Enter once: the message is sent with the highlighted word.
     In Notepad the same Enter starts a new line after the committed word.
 
-21. The card shows six rows a page, each with its number, and a rail of page
+23. The card shows six rows a page, each with its number, and a rail of page
     dots on its right once the list has more than one page. `PageDown` and
     `PageUp` flip a page, the mouse wheel over the card does the same, clicking
     a dot jumps to that page, and the number row `1`–`6` commits the row with

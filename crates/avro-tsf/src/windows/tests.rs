@@ -24,9 +24,9 @@ use windows::core::Interface;
 use super::candidates;
 use super::display;
 use super::service::{
-    TextService, auto_pick_word, chosen_space_word, commit_plan, committed_word_units,
-    empty_replacement_buffer, is_dead_key_position, modifier_bits, preview_replacement,
-    shortcut_allowed, variant_from_flag,
+    TextService, auto_pick_word, caret_outside, chosen_space_word, commit_and_dismiss, commit_plan,
+    committed_word_units, empty_replacement_buffer, empty_state_for_tests, is_dead_key_position,
+    modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::{self, KeyboardState};
@@ -495,6 +495,127 @@ fn punctuation_commits_and_then_enter_is_the_hosts() {
     let before = sink.document.clone();
     assert!(!sink.press(0x0D), "Enter is the host's");
     assert_eq!(sink.document, before);
+}
+
+#[test]
+fn a_click_is_classified_by_where_its_coordinates_live() {
+    // R-D45: a client click carries the cursor in the target window's space and
+    // a non-client one on the screen; reading the wrong one puts the click in
+    // the card's rectangle that it never touched.
+    for client in [
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+        windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN,
+        windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN,
+    ] {
+        assert!(candidates::is_click(client), "{client:#x}");
+        assert!(!candidates::click_is_screen_coords(client), "{client:#x}");
+    }
+    for non_client in [
+        windows::Win32::UI::WindowsAndMessaging::WM_NCLBUTTONDOWN,
+        windows::Win32::UI::WindowsAndMessaging::WM_NCRBUTTONDOWN,
+    ] {
+        assert!(candidates::is_click(non_client), "{non_client:#x}");
+        assert!(
+            candidates::click_is_screen_coords(non_client),
+            "{non_client:#x}"
+        );
+    }
+    // Everything else is not a click and must leave the composition alone.
+    for other in [
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE,
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL,
+        windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
+        windows::Win32::UI::WindowsAndMessaging::WM_NULL,
+    ] {
+        assert!(!candidates::is_click(other), "{other:#x}");
+    }
+}
+
+#[test]
+fn a_click_coordinate_is_two_signed_words() {
+    // `lParam` is `MAKEPOINTS`: two 16-bit words, signed, so a click on a
+    // secondary monitor to the left of the origin is negative.
+    let pack = |x: i16, y: i16| -> isize {
+        isize::try_from(u32::from(x as u16) | (u32::from(y as u16) << 16)).expect("fits")
+    };
+    assert_eq!(candidates::click_point(pack(10, 20)), (10, 20));
+    assert_eq!(candidates::click_point(pack(-10, 20)), (-10, 20));
+    assert_eq!(candidates::click_point(pack(10, -20)), (10, -20));
+    assert_eq!(candidates::click_point(pack(-1, -1)), (-1, -1));
+    assert_eq!(candidates::click_point(0), (0, 0));
+}
+
+#[test]
+fn a_point_inside_the_card_is_the_cards_own_click() {
+    // The popup's rectangle is half-open, exactly like `PtInRect`: a click on
+    // the last column or row is outside it, which is what the host's window
+    // manager answers too.
+    let rect = windows::Win32::Foundation::RECT {
+        left: 100,
+        top: 200,
+        right: 300,
+        bottom: 400,
+    };
+    for inside in [(100, 200), (299, 399), (200, 300), (100, 399)] {
+        assert!(
+            !candidates::point_outside(inside, &rect),
+            "{inside:?} is inside the card"
+        );
+    }
+    for outside in [
+        (99, 300),
+        (300, 300),
+        (200, 199),
+        (200, 400),
+        (0, 0),
+        (1000, 1000),
+    ] {
+        assert!(
+            candidates::point_outside(outside, &rect),
+            "{outside:?} must count as outside"
+        );
+    }
+}
+
+#[test]
+fn only_a_caret_that_left_the_word_ends_it() {
+    // R-D45: `CompareStart` is negative when the caret starts before the word
+    // and `CompareEnd` positive when it ends after it. Both, and nothing else,
+    // mean the user moved away.
+    assert!(caret_outside(-1, 0), "caret before the word");
+    assert!(caret_outside(0, 1), "selection past the word");
+    assert!(caret_outside(-3, 2));
+    // A caret at either edge of the composition, or inside it, keeps the word.
+    for (before, after) in [(0, 0), (1, -1), (0, -1), (1, 0)] {
+        assert!(
+            !caret_outside(before, after),
+            "({before}, {after}) is inside the word"
+        );
+    }
+}
+
+#[test]
+fn finishing_with_nothing_open_is_harmless_and_repeatable() {
+    // The commit path is the answer to every "the user moved on" signal, and a
+    // host may send two: an outside click followed by its own
+    // `TerminateComposition`. It must be idempotent, and it must not touch a
+    // context that has nothing to finish.
+    let state = empty_state_for_tests();
+    let service = std::sync::Arc::downgrade(&state);
+    commit_and_dismiss(&service, None);
+    commit_and_dismiss(&service, None);
+    commit_and_dismiss(&service, Some(0x1234));
+    // A dead service is not a panic either.
+    drop(state);
+    commit_and_dismiss(&service, None);
+}
+
+#[test]
+fn a_click_is_classified_before_the_candidates_are_consulted() {
+    // The wheel is still the popup's; the click only ever finishes the word.
+    assert!(!candidates::is_click(
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL
+    ));
 }
 
 #[test]

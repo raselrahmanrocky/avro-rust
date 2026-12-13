@@ -30,9 +30,9 @@ use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints, MonitorFromPoint, ReleaseDC,
+    BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints, MonitorFromPoint, ReleaseDC,
     SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -50,9 +50,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowRect, HC_ACTION, HHOOK, IDC_ARROW, IsWindowVisible, KillTimer,
     LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
     SetTimer, SetWindowLongPtrW, SetWindowsHookExW, ShowWindow, ULW_ALPHA, UnhookWindowsHookEx,
-    UpdateLayeredWindow, WH_GETMESSAGE, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NULL, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    UpdateLayeredWindow, WH_GETMESSAGE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN, WM_NULL,
+    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, implement, w};
 
@@ -74,9 +75,9 @@ const CLASS_NAME: &str = "AvroTsfCandidates";
 /// the warm-up has already shaped.
 const SAMPLE_WORDS: &[&str] = &["আমি", "আমার", "আমরা", "আমাদের", "আমাকে", "আমারই"];
 
-/// The popup the wheel belongs to while its card is on screen.
+/// The popup whose card is on screen, and the data a click needs.
 #[derive(Clone, Copy)]
-struct WheelTarget {
+struct CardTarget {
     /// The popup's data block, on the thread that owns it.
     data: usize,
     /// The popup window, whose rectangle decides whether the cursor is on the
@@ -90,7 +91,7 @@ thread_local! {
     /// `WH_GETMESSAGE` runs on the thread that installed it, so the value is
     /// thread-local by construction: no lock, no pointer handed to another
     /// thread, and nothing leaks when the card hides.
-    static WHEEL_TARGET: Cell<Option<WheelTarget>> = const { Cell::new(None) };
+    static CARD_TARGET: Cell<Option<CardTarget>> = const { Cell::new(None) };
 }
 
 /// The wheel movement in a `WM_MOUSEWHEEL` message, as signed `WHEEL_DELTA`
@@ -236,7 +237,7 @@ pub(crate) fn place(
 /// the user is trying to page the list. A `WH_GETMESSAGE` hook on the TSF
 /// thread sees the message before it is dispatched, so the card can take the
 /// wheel it is under. The hook lives only as long as the card is visible.
-fn install_wheel_hook(data: &mut WindowData, hwnd: HWND) {
+fn install_message_hook(data: &mut WindowData, hwnd: HWND) {
     if data.hook.is_some() {
         return;
     }
@@ -246,25 +247,26 @@ fn install_wheel_hook(data: &mut WindowData, hwnd: HWND) {
     let module = unsafe { GetModuleHandleW(None) }.map(HINSTANCE::from).ok();
     // SAFETY: the procedure lives in this module and the hook is confined to
     // the thread that owns the popup and pumps its messages.
-    let Ok(hook) = (unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(wheel_hook), module, thread) })
+    let Ok(hook) =
+        (unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(message_hook), module, thread) })
     else {
         return;
     };
-    let target = WheelTarget {
+    let target = CardTarget {
         data: data as *mut WindowData as usize,
         hwnd: hwnd.0 as usize,
     };
-    WHEEL_TARGET.with(|slot| slot.set(Some(target)));
+    CARD_TARGET.with(|slot| slot.set(Some(target)));
     data.hook = Some(hook);
 }
 
 /// Gives the wheel back and unhooks the thread.
-fn remove_wheel_hook(data: &mut WindowData) {
+fn remove_message_hook(data: &mut WindowData) {
     let Some(hook) = data.hook.take() else {
         return;
     };
     let ours = data as *mut WindowData as usize;
-    WHEEL_TARGET.with(|slot| {
+    CARD_TARGET.with(|slot| {
         if slot.get().is_some_and(|current| current.data == ours) {
             slot.set(None);
         }
@@ -298,17 +300,22 @@ fn page_by_wheel(data: &mut WindowData, hwnd: HWND, delta: i32) {
     data.paint(hwnd);
 }
 
-/// `WH_GETMESSAGE`: takes the wheel that is over the card before the host sees
-/// it.
+/// `WH_GETMESSAGE`: takes the wheel that is over the card, and finishes the word
+/// when the user clicks away from it.
 ///
 /// A wheel message over the card is paged by the popup and then turned into
 /// `WM_NULL`, so the document under the card neither scrolls nor runs the
 /// layout and selection notifications that used to take the card away.
 ///
+/// A button-down anywhere else is **not** swallowed: the host still moves its
+/// caret, opens its menu or switches its chat. What the hook does is finish the
+/// composition and take the card away *before* the host processes the click,
+/// which is the only warning a single-HWND application gives (R-D45).
+///
 /// The hook is called twice for every message an application peeks before it
 /// removes, and only the `PM_REMOVE` pass owns the message; [`took_from_queue`]
 /// is what keeps one physical notch from being paged twice.
-unsafe extern "system" fn wheel_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && took_from_queue(wparam.0) {
         let message = lparam.0 as *mut MSG;
         if !message.is_null() {
@@ -320,11 +327,96 @@ unsafe extern "system" fn wheel_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 // what stops the host from scrolling: it dispatches `WM_NULL`,
                 // and nothing pages the same notch a second time.
                 message.message = WM_NULL;
+            } else if let Some((service, id)) = outside_click(message) {
+                // The click goes on to the host untouched; the word does not.
+                super::service::commit_and_dismiss(&service, Some(id));
             }
         }
     }
     // SAFETY: the arguments are the ones this hook was called with.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// The button-down messages that mean the user clicked somewhere.
+pub(crate) const CLICK_MESSAGES: [u32; 5] = [
+    WM_LBUTTONDOWN,
+    WM_RBUTTONDOWN,
+    WM_MBUTTONDOWN,
+    WM_NCLBUTTONDOWN,
+    WM_NCRBUTTONDOWN,
+];
+
+/// Whether `message` is a button-down.
+#[must_use]
+pub(crate) fn is_click(message: u32) -> bool {
+    CLICK_MESSAGES.contains(&message)
+}
+
+/// Whether a click message's `lParam` already holds screen coordinates.
+///
+/// A client message carries the cursor in the target window's own space, and a
+/// non-client one carries it on the screen. Reading the wrong one puts the click
+/// in the popup's rectangle that it never touched.
+#[must_use]
+pub(crate) fn click_is_screen_coords(message: u32) -> bool {
+    matches!(message, WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN)
+}
+
+/// The two words of a click message's `lParam`, as signed coordinates.
+#[must_use]
+pub(crate) fn click_point(lparam: isize) -> (i32, i32) {
+    let x = (lparam & 0xffff) as u16 as i16 as i32;
+    let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
+    (x, y)
+}
+
+/// Whether `point` is outside `rect`, using `PtInRect`'s half-open edges.
+#[must_use]
+pub(crate) fn point_outside(point: (i32, i32), rect: &RECT) -> bool {
+    point.0 < rect.left || point.0 >= rect.right || point.1 < rect.top || point.1 >= rect.bottom
+}
+
+/// The card whose popup the click landed outside of, with what the commit needs.
+///
+/// `None` when no card is showing, when the message is not a click, or when the
+/// click was inside the card - a click on a row or a page dot is the popup's
+/// own, and closing the card under it would make selection impossible.
+fn outside_click(message: &MSG) -> Option<(Weak<StdMutex<State>>, usize)> {
+    if !is_click(message.message) {
+        return None;
+    }
+    let target = CARD_TARGET.with(Cell::get)?;
+    let hwnd = HWND(target.hwnd as *mut c_void);
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: the window is live while its hook is installed.
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    let point = click_point(message.lParam.0);
+    let point = if click_is_screen_coords(message.message) {
+        point
+    } else {
+        let mut client = POINT {
+            x: point.0,
+            y: point.1,
+        };
+        // SAFETY: the window is live and the point is writable.
+        if !unsafe { ClientToScreen(message.hwnd, &mut client) }.as_bool() {
+            return None;
+        }
+        (client.x, client.y)
+    };
+    if !point_outside(point, &rect) {
+        return None;
+    }
+    // SAFETY: the pointer is the data block of the popup that installed the
+    // hook. Only the two fields the commit needs are copied out, because
+    // finishing the word hides the card and mutates that block.
+    let data = unsafe { &*(target.data as *const WindowData) };
+    Some((data.service.clone(), data.id))
 }
 
 /// Whether a `WH_GETMESSAGE` notification is the pass that took the message out
@@ -345,7 +437,7 @@ pub(crate) fn took_from_queue(wparam: usize) -> bool {
 
 /// Answers whether the wheel belongs to the card, and pages it when it does.
 fn take_wheel(message: &MSG) -> bool {
-    let Some(target) = WHEEL_TARGET.with(Cell::get) else {
+    let Some(target) = CARD_TARGET.with(Cell::get) else {
         return false;
     };
     let hwnd = HWND(target.hwnd as *mut c_void);
@@ -824,7 +916,7 @@ unsafe fn follow_caret(hwnd: HWND, data: *mut WindowData) {
     // A timer queued before the list was hidden must not resurrect an empty
     // popup, and a window warmed up at activation has no context to ask yet.
     if data.view.is_empty() || data.context.is_none() {
-        remove_wheel_hook(data);
+        remove_message_hook(data);
         // SAFETY: the window is live and this is its owner thread.
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_REPOSITION);
@@ -1127,7 +1219,7 @@ impl SuggestionWindow {
         }
         // The wheel over the card belongs to the card from here until it
         // hides.
-        install_wheel_hook(data, hwnd);
+        install_message_hook(data, hwnd);
     }
 
     /// Moves the highlight to one row of the whole list and repaints.
@@ -1195,7 +1287,7 @@ impl SuggestionWindow {
         if let Some(data) = self.block_mut() {
             // The hook goes with the card: while it is hidden the thread's
             // message pump pays nothing for a window nobody can point at.
-            remove_wheel_hook(data);
+            remove_message_hook(data);
             data.timer = false;
             data.tracking = false;
             data.wheel = 0;

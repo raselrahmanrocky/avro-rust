@@ -45,6 +45,7 @@ cannot see.
 | R-D42 | The card is as wide as its longest word, up to the screen | in force |
 | R-D43 | The key sink claims a key only when it owns text | in force |
 | R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
+| R-D45 | Every "the user moved on" signal finishes the word and takes the card away | in force |
 
 ---
 
@@ -2219,3 +2220,74 @@ capacity and eviction tests), `crates/avro-core/src/suggestion.rs`
 `crates/avro-ffi/src/abi.rs`, `crates/avro-ffi/c/avro.h`, and
 `crates/avro-tsf/src/store.rs` (`learned_path`, `save_learned_async`,
 `a_learned_word_is_remembered_and_written_atomically`).
+
+---
+
+## R-D45: Every "the user moved on" signal finishes the word and takes the card away
+
+**Decision.** `avro_tsf::windows::service::commit_and_dismiss` is the **one**
+answer to every signal that the user has left the word they were composing:
+an outside mouse click, a focus change, a popped context, or a host that ended
+the composition itself. It forgets the engine's word, requests an `End` plan for
+each context that still owns a composition (synchronous first, queued only if
+the host refuses, which is what Word answers to a session begun from a window
+procedure), and hides the candidate card. It is **idempotent**: the work is the
+contexts that still own a composition, and the first call clears them, so a host
+that also runs `TerminateComposition` or `OnEndEdit` a moment later finds
+nothing left to do.
+
+Four signals feed it:
+
+* **Outside clicks** — the thread-local `WH_GETMESSAGE` hook that already owns
+  the wheel now also watches `WM_LBUTTONDOWN`, `WM_RBUTTONDOWN`,
+  `WM_MBUTTONDOWN`, `WM_NCLBUTTONDOWN` and `WM_NCRBUTTONDOWN` on the `PM_REMOVE`
+  pass. A click whose cursor is outside the popup's rectangle finishes the word
+  *before* the host processes the click, and the click itself is **not**
+  swallowed: the caret still moves, the menu still opens, the chat still
+  switches.
+* **Focus** — `ITfThreadMgrEventSink::OnSetFocus` abandons when the focused
+  document manager becomes `NULL` or a different one. `NULL` is the case a
+  single-HWND host uses when the user clicks a widget that owns no input, and
+  ignoring it is what left a card over the next widget.
+* **Popped contexts** — `OnPopContext` finishes that context's word before its
+  state is dropped.
+* **The host's own edits** — `ITfTextEditSink::OnEndEdit` on a context compares
+  the host's selection with the composition's range. A caret before the
+  composition's start or after its end means the user moved away, so the word is
+  finished. The sink never waits for the state lock (`try_lock`): a contended
+  lock means the notification is about our own edit, and there is nothing to do.
+
+`ITfCompositionSink::OnCompositionTerminated` keeps clearing the same state for
+a composition the host ends itself, which is the fifth path.
+
+**Why.** Word commits on its own when the user clicks away, so the service never
+had to. A single-HWND framework — Qt (Telegram Desktop), Chromium/Electron —
+reports neither a Win32 focus change nor a composition termination: the window
+stays the same, the text store changes, and the shell was left with an open
+composition and a card floating over the next widget. The click hook is the only
+warning that arrives before the host has already moved the caret. The order
+matters: finish the word first, then let the click through.
+
+**What it binds.** The hook exists only while the card is visible, which is
+coincident with a composition in practice (a list needs two rows). A click inside
+the popup's rectangle is left alone, so selecting a candidate or a page dot still
+works. `commit_and_dismiss` must never be called while holding the state lock:
+the edit session it requests takes that lock to apply the plan.
+`selection_outside_composition` treats a refused `GetSelection` or `Compare*` as
+"keep the word", because a host that will not answer has told us nothing.
+
+**What would change it.** A host that reports composition termination reliably
+would not need the click hook; the other three signals would still be wanted for
+the states it does not report.
+
+**Evidence.** `crates/avro-tsf/src/windows/candidates.rs` (`message_hook`,
+`outside_click`, `is_click`, `click_is_screen_coords`, `click_point`,
+`point_outside`), `crates/avro-tsf/src/windows/service.rs`
+(`commit_and_dismiss`, `selection_outside_composition`, `caret_outside`,
+`advise_edit_sink`, `EditSink`, and the `OnSetFocus`/`OnPopContext` arms), and
+the `a_click_is_classified_by_where_its_coordinates_live`,
+`a_click_coordinate_is_two_signed_words`,
+`a_point_inside_the_card_is_the_cards_own_click`,
+`only_a_caret_that_left_the_word_ends_it` and
+`finishing_with_nothing_open_is_harmless_and_repeatable` tests in
+`crates/avro-tsf/src/windows/tests.rs`.
