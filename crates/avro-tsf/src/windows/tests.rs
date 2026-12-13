@@ -29,7 +29,7 @@ use super::service::{
     shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
-use crate::key::KeyboardState;
+use crate::key::{self, KeyboardState};
 use crate::plan::CompositionAction;
 
 /// A string's length in UTF-16 units, the unit a TSF range counts in.
@@ -298,6 +298,203 @@ fn a_wide_card_is_limited_by_the_monitor_and_slides_inside_it() {
     let (x, _) = candidates::place(&caret, (widest as i32, 120), (0, 0), 4, &work);
     assert_eq!(x + widest as i32, work.right, "the card ends at the edge");
     assert!(x >= work.left, "a card that wide starts inside the screen");
+}
+
+/// A stand-in for one TSF context, so a whole typing sequence can be driven
+/// without COM: the engine's `Session`, the composition length the shell tracks,
+/// and the decisions the key sink makes (R-D43).
+struct Sink {
+    session: avro_core::Session,
+    composition_units: u32,
+    /// What the document shows, so a test can check the committed text.
+    document: String,
+    state: KeyboardState,
+}
+
+impl Sink {
+    fn new() -> Self {
+        let mut session = avro_core::Session::new(avro_core::layout::Layout::new(
+            avro_core::layout::LayoutId::from(avro_core::dispatch::PHONETIC_LAYOUT_ID),
+            "Avro Phonetic",
+        ))
+        .expect("the phonetic layout always opens");
+        // The service starts in Bangla mode, because activating an IME is the
+        // user's choice to type Bengali.
+        session.set_keyboard_mode(avro_core::dispatch::KeyboardMode::Bangla);
+        Self {
+            session,
+            composition_units: 0,
+            document: String::new(),
+            state: KeyboardState::default(),
+        }
+    }
+
+    /// Whether the sink would claim `vk` in the state it is in, which is the
+    /// answer both `OnTestKeyDown` and `OnKeyDown` give.
+    fn claims(&self, vk: u32) -> bool {
+        key::claims_key(vk, self.state, self.composition_units > 0, false)
+    }
+
+    /// Presses one key the way `OnKeyDown` does, and applies its edit to the
+    /// document. Answers whether the sink consumed the key.
+    ///
+    /// Only the branches these sequences reach are modelled: a word key, the
+    /// punctuation boundary, `Space` and `Enter`. Everything else - the
+    /// candidate list, the replay timer - is out of scope here, and the
+    /// question the test asks is the one that broke: does the sink take a key
+    /// it has no text for?
+    fn press(&mut self, vk: u32) -> bool {
+        if !self.claims(vk) {
+            // The host keeps the key, and the document does not change.
+            return false;
+        }
+        let mut edit = self
+            .session
+            .key(avro_core::KeyEvent::key(vk, avro_core::Phase::Down));
+        // The shell owns the composition boundary for ordinary punctuation.
+        let ends_on_punctuation = key::is_punctuation(vk)
+            && key::starts_pending_punctuation(vk, None, self.state).is_none();
+        if ends_on_punctuation {
+            edit.commit = true;
+            edit.composing = false;
+        }
+        let mut plan = crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
+        if vk == 0x20 {
+            // `OnKeyDown` writes the space the key would have typed, so the host
+            // never types a second one, and consumes the key.
+            plan.insert.push(' ');
+            plan.pass_to_host = false;
+        }
+        if vk == 0x0D {
+            // Committing with `Enter` ends the composition and hands the key
+            // back through the replay timer, so the original is consumed.
+            plan.pass_to_host = false;
+        }
+        self.apply(&plan);
+        if ends_on_punctuation {
+            // The punctuation is committed; the next key starts a new word.
+            self.session.finish_word();
+        }
+        !plan.pass_to_host
+    }
+
+    /// Applies a range plan the way `avro_tsf`'s edit session does: erase the
+    /// units before the caret, insert the text, then end the composition.
+    fn apply(&mut self, plan: &crate::plan::RangePlan) {
+        let units: Vec<u16> = self.document.encode_utf16().collect();
+        let keep = units.len().saturating_sub(plan.erase as usize);
+        let mut text = String::from_utf16(&units[..keep]).expect("a valid prefix");
+        if plan.composition == crate::plan::CompositionAction::Start {
+            self.composition_units = 0;
+        }
+        text.push_str(&plan.insert);
+        self.composition_units = match plan.composition {
+            crate::plan::CompositionAction::Start => {
+                u32::try_from(plan.insert.encode_utf16().count()).unwrap_or(0)
+            }
+            crate::plan::CompositionAction::Update => self
+                .composition_units
+                .saturating_sub(plan.erase)
+                .saturating_add(u32::try_from(plan.insert.encode_utf16().count()).unwrap_or(0)),
+            crate::plan::CompositionAction::End
+            | crate::plan::CompositionAction::Commit
+            | crate::plan::CompositionAction::Clear => 0,
+            crate::plan::CompositionAction::None => self.composition_units,
+        };
+        self.document = text;
+    }
+}
+
+#[test]
+fn amar_then_space_then_enter_sends_the_message() {
+    // The Telegram bug: after `amar` + `Space` the sink still claimed `Enter`,
+    // so the message was never sent and the trailing space was rewritten.
+    let mut sink = Sink::new();
+    for vk in [0x41, 0x4D, 0x41, 0x52] {
+        assert!(sink.press(vk), "typing is the service's");
+    }
+    assert_eq!(sink.document, "আমার");
+    assert!(sink.session.is_composing(), "the word is open");
+
+    // Space commits the word and its space, and the key is consumed.
+    assert!(sink.press(0x20), "Space is the sink's while composing");
+    assert_eq!(sink.document, "আমার ", "the whole word and one space");
+    assert_eq!(sink.composition_units, 0, "no composition is left open");
+    assert!(
+        !sink.session.is_composing(),
+        "the engine holds no word after Space"
+    );
+
+    // Enter now belongs to the application, and the text is untouched.
+    let before = sink.document.clone();
+    assert!(!sink.press(0x0D), "Enter must reach the host");
+    assert_eq!(sink.document, before, "Enter must not edit the document");
+    // Pressing it again changes nothing either.
+    assert!(!sink.press(0x0D));
+    assert_eq!(sink.document, "আমার ");
+}
+
+#[test]
+fn enter_directly_commits_and_then_belongs_to_the_host() {
+    // The working path, for contrast: `amar` + `Enter` with the list open.
+    let mut sink = Sink::new();
+    for vk in [0x41, 0x4D, 0x41, 0x52] {
+        sink.press(vk);
+    }
+    assert!(sink.press(0x0D), "Enter commits the open word");
+    assert_eq!(sink.document, "আমার");
+    assert_eq!(sink.composition_units, 0);
+    // The next Enter is the host's, exactly as after Space.
+    assert!(!sink.press(0x0D));
+    assert_eq!(sink.document, "আমার");
+}
+
+#[test]
+fn multi_word_typing_keeps_enter_for_the_host() {
+    // `amar` Space `nam` Space Enter: two words, then a clean send.
+    let mut sink = Sink::new();
+    for vk in [0x41, 0x4D, 0x41, 0x52] {
+        sink.press(vk);
+    }
+    assert!(sink.press(0x20));
+    for vk in [0x4E, 0x41, 0x4D] {
+        assert!(sink.press(vk), "a new word starts after the space");
+    }
+    assert!(sink.session.is_composing(), "the second word is open");
+    assert!(sink.press(0x20));
+    assert_eq!(sink.document, "আমার নাম ");
+    assert_eq!(sink.composition_units, 0);
+    assert!(!sink.session.is_composing());
+
+    assert!(!sink.press(0x0D), "Enter sends the message");
+    assert_eq!(sink.document, "আমার নাম ", "and edits nothing");
+}
+
+#[test]
+fn a_space_with_nothing_composing_is_typed_by_the_host() {
+    // A bare Space must not be written through an edit session: the host types
+    // it, exactly like the host sends `Enter`.
+    let mut sink = Sink::new();
+    assert!(!sink.claims(0x20), "no word: the host owns Space");
+    assert!(!sink.press(0x20));
+    assert_eq!(sink.document, "", "the service wrote nothing");
+    assert_eq!(sink.composition_units, 0);
+}
+
+#[test]
+fn punctuation_commits_and_then_enter_is_the_hosts() {
+    // The same rule after a punctuation boundary: `amar` `.` commits, and the
+    // `Enter` that follows is Telegram's.
+    let mut sink = Sink::new();
+    for vk in [0x41, 0x4D, 0x41, 0x52] {
+        sink.press(vk);
+    }
+    assert!(sink.press(0xBE), "the period boundary");
+    assert_eq!(sink.composition_units, 0, "the composition ended");
+    assert!(!sink.session.is_composing());
+    let before = sink.document.clone();
+    assert!(!sink.press(0x0D), "Enter is the host's");
+    assert_eq!(sink.document, before);
 }
 
 #[test]

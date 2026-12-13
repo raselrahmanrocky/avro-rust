@@ -145,6 +145,18 @@ impl PhoneticEngine {
         avro_phonetic::translate(&self.keys)
     }
 
+    /// Whether a word is in progress: keys typed and not yet committed, or a
+    /// word still on screen.
+    ///
+    /// A shell asks this to decide whether a boundary key has anything to
+    /// finish. After `Space` or `Enter` the answer is `false`, because the
+    /// engine has already cleared both buffers in `finish_word`; a shell that
+    /// still believed otherwise would eat the key that follows (R-D43).
+    #[must_use]
+    pub fn is_composing(&self) -> bool {
+        !self.keys.is_empty() || !self.shown.is_empty()
+    }
+
     /// Tells the engine that `text` is what the document now shows for the
     /// word in progress, without changing the keys.
     ///

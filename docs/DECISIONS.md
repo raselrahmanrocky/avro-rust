@@ -43,6 +43,7 @@ cannot see.
 | R-D40 | In phonetic mode the raw keys are the second candidate | in force |
 | R-D41 | The card has no shadow, and its theme follows Windows | in force |
 | R-D42 | The card is as wide as its longest word, up to the screen | in force |
+| R-D43 | The key sink claims a key only when it owns text | in force |
 
 ---
 
@@ -2112,3 +2113,50 @@ would need a maximum width chosen up front; it would pass that through
 `max_card_width`, and the `paint` call site), and
 `crates/avro-tsf/src/windows/tests.rs`
 (`a_wide_card_is_limited_by_the_monitor_and_slides_inside_it`).
+
+---
+
+## R-D43: The key sink claims a key only when it owns text
+
+**Decision.** `avro_tsf::key::claims_key(vk, keyboard, composing, list_shown)` is
+the single answer both `ITfKeyEventSink` callbacks use. While a word is in
+progress or the candidate list is on screen it is the permissive answer —
+`wants_key` plus the composition boundary, plus the list's own navigation keys.
+With **neither**, the sink owns no text, so only a key that can start a word
+(`starts_word`: letters, digits, numpad, OEM punctuation) is claimed; `Enter`,
+`Space`, `Backspace` and `Tab` are returned to the host as `pfEaten = FALSE`,
+untouched. `avro_core::Session::is_composing` answers whether the engine still
+holds a word, and every commit — `Space`, `Enter`, `Tab`, `Escape`, punctuation —
+leaves it `false` because `finish_word` clears both buffers.
+
+**Why.** `wants_key` answers "could this key ever produce text", and it includes
+`0x0D` and `0x20`. The sink asked that question, so `OnTestKeyDown(Enter)`
+answered "mine" with no composition open. In Telegram Desktop (Qt) that was
+enough to lose the key: the message was never sent, and the space committed a
+moment earlier came back as `আমার|`. Worse, `OnKeyDown` then ran `Enter` and
+`Space` through the range planner against a document it did not own — `Space`
+with no composition took the `plan.insert.push(' ')` branch and *typed the space
+through an edit session*, resetting the selection on text that was already
+committed. Two questions had one answer; they now have two.
+
+**What it binds.** The two callbacks must ask `claims_key` and nothing else, so
+they cannot disagree about a key. `wants_key` stays the coarse "could produce
+text" predicate and its doc says so. A candidate list is only ever shown while a
+composition is open (`refresh_candidates` clears it when `composition_units` is
+zero), so `list_shown` is a belt-and-braces term, not a second state.
+
+**What would change it.** A shell that wants `Enter` to commit a word even with
+no composition open would have to make that word exist first; there is nothing
+for the sink to finish otherwise.
+
+**Evidence.** `crates/avro-tsf/src/key.rs` (`starts_word`, `claims_key`,
+`is_list_key`, and the `enter_and_space_belong_to_the_host_when_nothing_is_being_composed`,
+`an_open_word_claims_the_keys_that_finish_it`,
+`the_two_sink_callbacks_ask_the_same_question` tests),
+`crates/avro-tsf/src/windows/service.rs` (`OnTestKeyDown` and `OnKeyDown` both
+start with the filter), `crates/avro-core/src/session.rs`
+(`is_composing`, and the `space_ends_the_word_and_leaves_the_session_with_nothing_in_progress`,
+`every_commit_leaves_the_session_with_nothing_in_progress` tests), and the
+`Sink` sequences in `crates/avro-tsf/src/windows/tests.rs`
+(`amar_then_space_then_enter_sends_the_message`,
+`multi_word_typing_keeps_enter_for_the_host`).

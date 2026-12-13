@@ -69,7 +69,11 @@ regsvr32 /s C:\Windows\SysWOW64\avro_tsf.dll   # 32-bit hosts
   instead: the visible word is removed, the application never sees the key,
   and the text committed before it stays untouched. Space commits the word and
   is written by the shell right after it, so the space never lands in front of
-  the word.
+  the word. Every one of those keys is only the shell's while it has a word to
+  finish: with no composition open, `Enter` and `Space` go straight to the
+  application, untouched (R-D43). That is what makes `amar`, `Space`, `Enter`
+  send a message in Telegram Desktop — the `Enter` after a `Space` is the
+  application's key, and the space stays where it was written.
 * The word in progress carries a display attribute: a dotted underline named
   as uncommitted input. Word draws it under the open word and drops it when
   Space commits the word; the text, font, size and colour of the document stay

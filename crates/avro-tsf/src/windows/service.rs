@@ -1082,8 +1082,8 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             let Some(context_state) = state.contexts.get(&id) else {
                 // The first key event can arrive before OnKeyDown has created
                 // the context state. There is no composition to boundary yet,
-                // so continue through the ordinary key classification.
-                return Ok(BOOL::from(key::wants_key(vk, keyboard)));
+                // so only a key that starts a word is ours.
+                return Ok(BOOL::from(key::claims_key(vk, keyboard, false, false)));
             };
             (
                 id,
@@ -1092,6 +1092,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.composition_units,
             )
         };
+
+        // No word in progress and no list: `Enter` sends, `Space` types a space.
+        // Claiming either is what swallowed `Enter` in Telegram Desktop (R-D43).
+        if !key::claims_key(vk, keyboard, composition > 0, self.list_shown(id)) {
+            return Ok(FALSE);
+        }
 
         if composition > 0
             && self.list_shown(id)
@@ -1132,7 +1138,16 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         }
 
-        Ok(BOOL::from(key::wants_key(vk, keyboard)))
+        // The list and the boundaries above have already had their say; what is
+        // left is an ordinary word key, which is ours only because it can start
+        // one. `claims_key` is the same answer `OnKeyDown` gives, so the two
+        // callbacks can never disagree about a key.
+        Ok(BOOL::from(key::claims_key(
+            vk,
+            keyboard,
+            composition > 0,
+            false,
+        )))
     }
 
     fn OnTestKeyUp(
@@ -1198,7 +1213,15 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.pending_punctuation,
             )
         };
-        if self.list_shown(id) {
+        let list_shown = self.list_shown(id);
+        // The same filter the test phase uses. Without it `OnKeyDown` would run
+        // `Enter` or `Space` through the range planner with no composition open,
+        // which reset the selection on a word already committed - the space
+        // after `আমার` came back as a bare `আমার|` (R-D43).
+        if !key::claims_key(vk, keyboard, composition > 0, list_shown) {
+            return Ok(FALSE);
+        }
+        if list_shown {
             if vk == VK_UP.0 as u32 {
                 self.move_in_list(&context, id, tid, -1);
                 return Ok(TRUE);

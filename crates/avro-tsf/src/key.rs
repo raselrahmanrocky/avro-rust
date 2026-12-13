@@ -334,13 +334,18 @@ pub fn candidate_index(vk: u32, state: KeyboardState) -> Option<usize> {
     }
 }
 
-/// Whether OnTestKeyDown should claim a key for the engine.
+/// Whether a key could ever produce text for the engine.
+///
+/// This is the **coarse** question — "may the engine see this key at all" — and
+/// it is deliberately permissive: it includes `Space`, `Enter` and `Backspace`,
+/// which only mean something while a composition is open. Whether this key, in
+/// this state, is actually the service's to take is [`claims_key`]'s question,
+/// and the sink must ask that one (R-D43).
 ///
 /// The test callback must not call `ToUnicodeEx`: that call is stateful (a dead
 /// key changes what the next call returns), so the shell cannot safely translate
 /// a key just to ask. It asks this coarse question instead, and only OnKeyDown
-/// translates for real. Claiming too much is harmless: OnKeyDown lets the host
-/// have the key when the engine returns a no-op.
+/// translates for real.
 ///
 /// AltGr arrives as Ctrl+Alt and is claimed for fixed layouts; plain shortcuts
 /// (Ctrl and the Windows key) and menu accelerators (Alt) are not.
@@ -366,6 +371,70 @@ pub fn wants_key(vk: u32, state: KeyboardState) -> bool {
             | 0xDB..=0xDE // Brackets, backslash and quotes
             | 0xE2 // ISO extra key; backslash on many European layouts
     )
+}
+
+/// Whether a key may start a word, which is the only thing the sink may claim
+/// when it holds no composition.
+///
+/// `Space`, `Enter`, `Backspace` and `Tab` are the host's keys while no word is
+/// in progress: `Enter` sends a message and `Space` types a space, and neither
+/// has anything for the engine to finish. [`wants_key`] answers "could this key
+/// ever produce text", which is a different question.
+#[must_use]
+pub fn starts_word(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x30..=0x39 // Digits
+            | 0x41..=0x5A // Letters
+            | 0x60..=0x6F // Numpad
+            | 0xBA..=0xC0 // OEM punctuation and tilde
+            | 0xDB..=0xDE // Brackets, backslash and quotes
+            | 0xE2 // ISO extra key; backslash on many European layouts
+    )
+}
+
+/// The navigation keys the candidate list owns while it is on screen.
+///
+/// These are not in [`wants_key`] because they never produce text, but an open
+/// list still takes them: `Up`/`Down` walk the rows, `PageUp`/`PageDown` flip a
+/// page and `Enter` commits the highlighted row.
+#[must_use]
+fn is_list_key(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x26 // Up
+            | 0x28 // Down
+            | 0x21 // PageUp
+            | 0x22 // PageDown
+            | 0x0D // Enter
+    )
+}
+
+/// Whether the key sink has any business with `vk`.
+///
+/// `composing` is whether an open composition holds the word in progress and
+/// `list_shown` whether the candidate list is on screen.
+///
+/// **With no word in progress the sink owns no text**, so a control key belongs
+/// to the host: `Enter` must reach the application and `Space` must be typed by
+/// it. Claiming them anyway is what broke `amar`, `Space`, `Enter` in Telegram
+/// Desktop — the test phase said "mine" for `Enter`, the host never saw the key,
+/// and the message was never sent. `wants_key` knows those keys can produce
+/// text; this function knows whether *this* key, in *this* state, is the
+/// service's to take (R-D43).
+#[must_use]
+pub fn claims_key(vk: u32, state: KeyboardState, composing: bool, list_shown: bool) -> bool {
+    if list_shown && (wants_key(vk, state) || is_list_key(vk)) {
+        // An open list owns its navigation, its commit keys and every key that
+        // could narrow it.
+        return true;
+    }
+    if composing {
+        // An open word finishes, cancels or extends on any key it claims.
+        return wants_key(vk, state) || composition_boundary(vk, state).is_some();
+    }
+    // No word: only a key that can start one is the service's.
+    wants_key(vk, state) && starts_word(vk)
 }
 
 #[cfg(test)]
@@ -618,6 +687,100 @@ mod tests {
         };
         assert!(!wants_key(u32::from(b'B'), shortcut));
         assert!(wants_key(u32::from(b'E'), shortcut));
+    }
+
+    #[test]
+    fn enter_and_space_belong_to_the_host_when_nothing_is_being_composed() {
+        // R-D43, the Telegram bug: `wants_key` says `Enter` can produce text, so
+        // a sink that asked it claimed `Enter` even with no word in progress.
+        // The application then never saw the key and the message was not sent.
+        let plain = KeyboardState::default();
+        for vk in [0x0D, 0x20, 0x08] {
+            assert!(
+                wants_key(vk, plain),
+                "{vk:#x} can produce text for an open word"
+            );
+            assert!(
+                !claims_key(vk, plain, false, false),
+                "{vk:#x} must reach the host when no word is open"
+            );
+        }
+        // `Tab` is a boundary key but never produces text, so it is never
+        // wanted — and never claimed while no word is open.
+        assert!(!wants_key(0x09, plain));
+        assert!(!claims_key(0x09, plain, false, false));
+        // A letter still starts a word, and is the service's.
+        assert!(claims_key(0x41, plain, false, false));
+        // So does punctuation the engine maps.
+        assert!(claims_key(0xBA, plain, false, false));
+    }
+
+    #[test]
+    fn an_open_word_claims_the_keys_that_finish_it() {
+        // While composing, `Enter`, `Space` and the caret keys are the list's and
+        // the composition's: that is the working `amar` -> `Enter` path.
+        let plain = KeyboardState::default();
+        for vk in [0x0D, 0x20, 0x08, 0x25, 0x27] {
+            assert!(
+                claims_key(vk, plain, true, false),
+                "{vk:#x} finishes or moves an open word"
+            );
+        }
+        // Ctrl+Z cancels an open composition, so it is claimed too.
+        let ctrl = KeyboardState {
+            ctrl: true,
+            ..plain
+        };
+        assert!(claims_key(0x5A, ctrl, true, false));
+        // ...but not when there is nothing to cancel.
+        assert!(!claims_key(0x5A, ctrl, false, false));
+    }
+
+    #[test]
+    fn a_shown_candidate_list_claims_its_own_keys() {
+        // The list owns the arrows and `Enter` even in the moment before the
+        // composition flag is set, so the two never disagree.
+        let plain = KeyboardState::default();
+        assert!(claims_key(0x0D, plain, false, true));
+        assert!(claims_key(0x28, plain, false, true));
+    }
+
+    #[test]
+    fn the_two_sink_callbacks_ask_the_same_question() {
+        // `OnTestKeyDown` and `OnKeyDown` must answer the same way for every
+        // key and state; a key claimed by one and refused by the other is how a
+        // keystroke is swallowed with no edit behind it.
+        let plain = KeyboardState::default();
+        for composing in [false, true] {
+            for list_shown in [false, true] {
+                for vk in [
+                    0x08, 0x09, 0x0D, 0x1B, 0x20, 0x25, 0x28, 0x30, 0x41, 0x5A, 0xBA, 0xE2,
+                ] {
+                    let claimed = claims_key(vk, plain, composing, list_shown);
+                    // No state may claim a control key while it owns no text.
+                    if !composing && !list_shown && matches!(vk, 0x08 | 0x09 | 0x0D | 0x20) {
+                        assert!(!claimed, "{vk:#x} must be the host's");
+                    }
+                    // A word key is always the service's.
+                    if matches!(vk, 0x30 | 0x41 | 0xBA | 0xE2) {
+                        assert!(claimed, "{vk:#x} starts a word");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_word_key_starts_a_word_but_the_control_keys_do_not() {
+        for vk in 0x30..=0x39 {
+            assert!(starts_word(vk), "{vk:#x}");
+        }
+        for vk in 0x41..=0x5A {
+            assert!(starts_word(vk), "{vk:#x}");
+        }
+        for vk in [0x08, 0x09, 0x0D, 0x1B, 0x20, 0x25, 0x26, 0x27, 0x28] {
+            assert!(!starts_word(vk), "{vk:#x} is a control key");
+        }
     }
 
     #[test]

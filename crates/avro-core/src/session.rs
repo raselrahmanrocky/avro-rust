@@ -202,6 +202,24 @@ impl Session {
         }
     }
 
+    /// Whether the session holds a word in progress.
+    ///
+    /// This is the question a shell's key sink asks before it takes a boundary
+    /// key: with no word in progress there is nothing to finish, so `Enter`
+    /// belongs to the application and `Space` is typed by it. It is `false`
+    /// after `Space`, `Enter`, `Escape` and every other commit, because the
+    /// engine clears its buffers there (R-D43).
+    ///
+    /// A fixed layout keeps no buffer at all, so it always answers `false`:
+    /// its keys are typed straight from the table.
+    #[must_use]
+    pub fn is_composing(&self) -> bool {
+        match &self.engine {
+            ActiveEngine::Phonetic(engine) => engine.is_composing(),
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => false,
+        }
+    }
+
     /// The text the engine would put on screen for the word in progress.
     ///
     /// The open composition ends with this text: earlier words can share the
@@ -392,6 +410,10 @@ mod tests {
     use super::*;
     use crate::SuggestionOptions;
 
+    /// The Win32 virtual keys the engine reads directly.
+    const VK_RETURN: u32 = 0x0D;
+    const VK_SPACE: u32 = 0x20;
+
     const VK_J: u32 = 0x4A;
 
     fn layout() -> Layout {
@@ -494,6 +516,62 @@ mod tests {
         assert_eq!(session.key(down(0x4B)).insert, "ক");
         assert_eq!(session.key(down(0x4F)), Edit::swallow());
         assert_eq!(session.key(down(0x54)).insert, "ত");
+    }
+
+    #[test]
+    fn space_ends_the_word_and_leaves_the_session_with_nothing_in_progress() {
+        // The Telegram bug: after `amar` + `Space` the shell must be able to say
+        // "I hold nothing", so the next `Enter` is the host's. A session that
+        // still reported a word in progress would eat it (R-D43).
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        for vk in [0x41, 0x4D, 0x41, 0x52] {
+            session.key(down(vk));
+        }
+        assert_eq!(session.preview().as_deref(), Some("আমার"));
+        assert!(session.is_composing(), "the word is in progress");
+
+        let edit = session.key(down(VK_SPACE));
+        assert!(edit.commit, "Space finishes the word");
+        assert_eq!(edit.erase, 0, "the word stays on screen");
+        assert!(
+            !session.is_composing(),
+            "nothing is in progress after Space"
+        );
+        assert_eq!(session.keys(), Some(""), "the key buffer is empty");
+        assert_eq!(session.preview().as_deref(), Some(""));
+        // A second Space, and the Enter after it, have nothing to finish.
+        assert!(!session.is_composing());
+    }
+
+    #[test]
+    fn every_commit_leaves_the_session_with_nothing_in_progress() {
+        // `Space`, `Enter`, `Tab` and `Escape` all end the word, so none of them
+        // may leave a buffer a later boundary key would still want to finish.
+        for commit_key in [VK_SPACE, VK_RETURN, 0x09] {
+            let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+            session.set_keyboard_mode(KeyboardMode::Bangla);
+            for vk in [0x41, 0x4D] {
+                session.key(down(vk));
+            }
+            assert!(session.is_composing());
+            session.key(down(commit_key));
+            assert!(
+                !session.is_composing(),
+                "{commit_key:#x} must clear the word in progress"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_layout_never_reports_a_word_in_progress() {
+        // A fixed layout types straight from its table, so it has no buffer for
+        // a boundary key to finish.
+        let mut session = Session::new(layout()).expect("fixed layout");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        assert!(!session.is_composing());
+        session.key(down(VK_J));
+        assert!(!session.is_composing());
     }
 
     #[test]
