@@ -385,6 +385,131 @@ fn a_phonetic_engine_hands_its_candidates_through_buffers() {
 }
 
 #[test]
+fn the_learned_store_crosses_the_abi_and_survives_a_bad_file() {
+    // R-D44 through the raw pointers: record, read the JSON out, load it into a
+    // second engine, and refuse a file that is not this shape.
+    let first = engine(avro_style::MODERN);
+    let mut buf = [0i8; 4];
+    let mut written = 0usize;
+    // SAFETY: the handle is live, `buf` is writable and `written` is writable.
+    assert_eq!(
+        unsafe { avro_engine_learned_json(first, buf.as_mut_ptr(), buf.len(), &mut written) },
+        avro_status::OK
+    );
+    assert_eq!(written, 2, "an empty store is {{}}");
+
+    // A fixed layout keeps no key buffer, so `learn` records nothing...
+    let word = "আমার";
+    // SAFETY: the handle is live and the pointer is readable for its length.
+    assert_eq!(
+        unsafe { avro_engine_learn(first, word.as_ptr(), word.len()) },
+        avro_status::OK
+    );
+    // ...and the explicit form records the word for a prefix.
+    let keys = "amar";
+    let chosen = "হামার";
+    // SAFETY: the handle is live and both pointers are readable for their lengths.
+    assert_eq!(
+        unsafe {
+            avro_engine_learn_for(
+                first,
+                keys.as_ptr(),
+                keys.len(),
+                chosen.as_ptr(),
+                chosen.len(),
+            )
+        },
+        avro_status::OK
+    );
+
+    // Read the JSON out with a buffer big enough for it.
+    let mut written = 0usize;
+    // SAFETY: a NULL buffer with zero capacity only asks for the length.
+    assert_eq!(
+        unsafe { avro_engine_learned_json(first, std::ptr::null_mut(), 0, &mut written) },
+        avro_status::OK
+    );
+    let mut json = vec![0i8; written + 1];
+    // SAFETY: `json` is writable for `written + 1` bytes.
+    assert_eq!(
+        unsafe { avro_engine_learned_json(first, json.as_mut_ptr(), json.len(), &mut written) },
+        avro_status::OK
+    );
+
+    // A second engine loads it.
+    let second = engine(avro_style::MODERN);
+    // SAFETY: the handle is live and the JSON buffer is readable for `written`.
+    assert_eq!(
+        unsafe { avro_engine_load_learned_json(second, json.as_ptr().cast(), written) },
+        avro_status::OK
+    );
+    let mut reloaded = vec![0i8; json.len()];
+    let mut reloaded_len = 0usize;
+    // SAFETY: `reloaded` is writable for its length.
+    assert_eq!(
+        unsafe {
+            avro_engine_learned_json(
+                second,
+                reloaded.as_mut_ptr(),
+                reloaded.len(),
+                &mut reloaded_len,
+            )
+        },
+        avro_status::OK
+    );
+    assert_eq!(&reloaded[..reloaded_len], &json[..written]);
+
+    // A file that is not this shape is refused, and the store stays.
+    let broken = "not json";
+    // SAFETY: the handle is live and the pointer is readable for its length.
+    assert_eq!(
+        unsafe { avro_engine_load_learned_json(second, broken.as_ptr(), broken.len()) },
+        avro_status::BAD_ARGUMENT
+    );
+    let mut kept = vec![0i8; json.len()];
+    let mut kept_len = 0usize;
+    // SAFETY: `kept` is writable for its length.
+    assert_eq!(
+        unsafe { avro_engine_learned_json(second, kept.as_mut_ptr(), kept.len(), &mut kept_len) },
+        avro_status::OK
+    );
+    assert_eq!(&kept[..kept_len], &json[..written]);
+
+    // A NULL handle is the documented NULL status for all four.
+    // SAFETY: every pointer is null or valid; the calls only check for NULL.
+    unsafe {
+        assert_eq!(
+            avro_engine_learned_json(std::ptr::null(), std::ptr::null_mut(), 0, &mut kept_len),
+            avro_status::NULL
+        );
+        assert_eq!(
+            avro_engine_learn(std::ptr::null_mut(), word.as_ptr(), word.len()),
+            avro_status::NULL
+        );
+        assert_eq!(
+            avro_engine_learn_for(
+                std::ptr::null_mut(),
+                keys.as_ptr(),
+                keys.len(),
+                chosen.as_ptr(),
+                chosen.len()
+            ),
+            avro_status::NULL
+        );
+        assert_eq!(
+            avro_engine_load_learned_json(std::ptr::null_mut(), broken.as_ptr(), broken.len()),
+            avro_status::NULL
+        );
+    }
+
+    // SAFETY: both handles came from `avro_engine_new` and are freed once here.
+    unsafe {
+        avro_engine_free(first);
+        avro_engine_free(second);
+    }
+}
+
+#[test]
 fn a_fixed_layout_suggests_nothing_and_readers_are_empty() {
     let engine = engine(avro_style::MODERN);
     let mut count = 99;

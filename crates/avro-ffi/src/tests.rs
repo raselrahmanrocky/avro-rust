@@ -12,6 +12,12 @@ use crate::*;
 
 const JATIYA: &str = include_str!("../../../tests/fixtures/national-jatiya.avrolayout");
 
+/// The same document renamed to the phonetic id, which is the only way the
+/// shipped fixtures reach the phonetic engine.
+fn phonetic_layout() -> String {
+    JATIYA.replace("National (Jatiya)", avro_core::dispatch::PHONETIC_LAYOUT_ID)
+}
+
 fn engine(style: avro_style) -> EngineHandle {
     EngineHandle::new(JATIYA, style, "").expect("a shipped layout")
 }
@@ -130,6 +136,55 @@ fn settings_round_trip_and_a_change_keeps_the_safe_defaults() {
             ..TypingSettings::default()
         }
     );
+}
+
+#[test]
+fn a_learned_choice_round_trips_through_the_abi() {
+    // R-D44: the host asks for JSON after a commit and gives one back at
+    // activation. The library never opens a file.
+    let mut engine = EngineHandle::new(
+        &phonetic_layout(),
+        avro_style::MODERN,
+        avro_core::dispatch::PHONETIC_LAYOUT_ID,
+    )
+    .expect("the phonetic layout");
+    engine.set_keyboard_mode(avro_keyboard_mode::BANGLA);
+    assert_eq!(engine.learned_json(), "{}", "a fresh handle knows nothing");
+
+    // A fixed layout keeps no key buffer, so `learn` records nothing there and
+    // the explicit form is what a host uses.
+    assert!(!engine.learn("আমার"));
+    assert!(engine.learn_for("amar", "হামার"));
+    assert!(engine.learn_for("amar", "হামার"));
+
+    let json = engine.learned_json();
+    assert!(json.contains("হামার"), "{json}");
+
+    // A second handle loads it and ranks the word the first one learned.
+    let mut restored = EngineHandle::new(
+        &phonetic_layout(),
+        avro_style::MODERN,
+        avro_core::dispatch::PHONETIC_LAYOUT_ID,
+    )
+    .expect("the phonetic layout");
+    restored.set_keyboard_mode(avro_keyboard_mode::BANGLA);
+    assert!(restored.load_learned_json(&json));
+    for vk in [0x41, 0x4D, 0x41, 0x52] {
+        restored.key(key(vk)).expect("typed");
+    }
+    let (count, selected) = restored.suggest(&avro_core::SuggestionOptions {
+        limit: 40,
+        ..avro_core::SuggestionOptions::default()
+    });
+    assert!(count > 2, "the list is there");
+    assert_eq!(selected, 0, "row one is still the preedit");
+    assert_eq!(restored.candidate(0), Some("আমার"));
+    assert_eq!(restored.candidate(1), Some("হামার"), "the learned word");
+
+    // A file that is not this shape is refused and leaves the store alone.
+    let kept = restored.learned_json();
+    assert!(!restored.load_learned_json("not json"));
+    assert_eq!(restored.learned_json(), kept);
 }
 
 #[test]

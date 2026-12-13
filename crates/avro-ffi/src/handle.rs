@@ -146,6 +146,32 @@ impl EngineHandle {
             .map_or("", avro_core::Suggestion::phonetic)
     }
 
+    /// Records a committed candidate against the keys typed so far (R-D44).
+    ///
+    /// Answers whether the store changed: a fixed layout keeps no key buffer, so
+    /// it records nothing here and a host uses [`learn_for`](Self::learn_for)
+    /// with the prefix it remembers.
+    pub fn learn(&mut self, word: &str) -> bool {
+        self.session.learn(word)
+    }
+
+    /// Records a committed candidate against an explicit prefix.
+    pub fn learn_for(&mut self, keys: &str, word: &str) -> bool {
+        self.session.learn_for(keys, word)
+    }
+
+    /// The learned store as JSON, which is what a host writes to disk.
+    #[must_use]
+    pub fn learned_json(&self) -> String {
+        self.session.learned_json()
+    }
+
+    /// Replaces the learned store from JSON. Answers whether it parsed; a
+    /// refused file leaves the previous store in place.
+    pub fn load_learned_json(&mut self, json: &str) -> bool {
+        self.session.load_learned_json(json)
+    }
+
     /// The output encoding.
     #[must_use]
     pub fn mode(&self) -> avro_output_mode {

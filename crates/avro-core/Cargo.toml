@@ -8,11 +8,16 @@ license.workspace = true
 
 # Dependency edges of plan §3.2. No OS crate, no async runtime, no I/O crate
 # may ever be added here.
+#
+# `serde_json` is a data codec, not an I/O crate: it turns the learned-word
+# store into `&str` and back, and `avro-dict` already carries it for
+# `suffix.json`. A shell still does every read and every write (R-D44).
 [dependencies]
 avro-ansi.workspace = true
 avro-dict.workspace = true
 avro-layout.workspace = true
 avro-phonetic.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

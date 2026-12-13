@@ -22,6 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard};
 
+use avro_core::LearnedWords;
 use avro_ui::candidate_model::ThemePreference;
 
 /// The file the autocorrect table is read from.
@@ -37,7 +38,56 @@ pub const PICKS_FILE: &str = "picks.json";
 /// a file written by a later version still loads (R-D41).
 pub const SETTINGS_FILE: &str = "settings.json";
 
-/// The folder the shell keeps its tables in.
+/// The file the learned words are read from and written to.
+pub const LEARNED_FILE: &str = "learned.json";
+
+/// The folder the shell's own files live in, under `%LOCALAPPDATA%`.
+///
+/// Local rather than roaming: learning is a cache of what this machine's user
+/// has typed, so it is not worth a slow profile sync (R-D44).
+#[must_use]
+pub fn learned_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join("AvroRust"))
+}
+
+/// The full path of the learned file, or `None` when the profile has none.
+#[must_use]
+pub fn learned_path() -> Option<PathBuf> {
+    learned_dir().map(|dir| dir.join(LEARNED_FILE))
+}
+
+/// Writes `json` to `path` on a background thread, safely.
+///
+/// Learning happens on a commit, which is inside a key callback: a host must not
+/// wait for a disk there, and a profile on a slow or read-only volume must not
+/// fail the commit. The write goes to a unique temporary file and is renamed
+/// over the target, so a crash or a concurrent write can never leave half a
+/// store behind; the thread is detached, because a lost save only costs the last
+/// pick.
+pub fn save_learned_async(path: PathBuf, json: String) {
+    std::thread::spawn(move || {
+        let _ = write_atomically(&path, &json);
+    });
+}
+
+/// Writes `text` to `path` through a temporary file and a rename.
+fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // One temporary name per write, so two saves in flight cannot collide.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let temp = path.with_extension(format!("json.{stamp}.tmp"));
+    fs::write(&temp, text)?;
+    fs::rename(&temp, path)
+}
+
+/// The folder the shell keeps its two tables in.
 ///
 /// It is the folder the Pascal Avro keeps its data in, so an existing
 /// `autocorrect.json` is picked up as it is. `None` means the profile has no
@@ -57,6 +107,8 @@ struct Inner {
     picks: BTreeMap<String, String>,
     /// What the user asked the candidate card to look like.
     theme: ThemePreference,
+    /// The words the user has committed for prefixes (R-D44).
+    learned: LearnedWords,
 }
 
 /// Both tables, read-only, for as long as the value is alive.
@@ -88,12 +140,21 @@ pub struct Store {
 }
 
 impl Store {
-    /// Points the store at `dir` and loads both files from it.
+    /// Points the store at `dir` and loads the two tables and the settings.
     ///
     /// A missing folder, a missing file and a file that is not a JSON object of
     /// strings all leave the table empty: a broken table must not stop the
     /// user from typing.
     pub fn reload(&self, dir: Option<PathBuf>) {
+        self.reload_with(dir, learned_path());
+    }
+
+    /// [`reload`](Self::reload) with the learned file named explicitly.
+    ///
+    /// The two tables live in the roaming profile and the learned store in the
+    /// local one, so a single folder cannot name both; this is the form a test
+    /// and a shell with its own layout use.
+    pub fn reload_with(&self, dir: Option<PathBuf>, learned: Option<PathBuf>) {
         let (autocorrect, picks, theme) = match dir.as_deref() {
             Some(dir) => (
                 read_table(&dir.join(AUTOCORRECT_FILE)),
@@ -102,6 +163,7 @@ impl Store {
             ),
             None => (BTreeMap::new(), BTreeMap::new(), ThemePreference::Auto),
         };
+        let learned = read_learned(learned.as_deref());
         let mut inner = self
             .inner
             .write()
@@ -110,6 +172,7 @@ impl Store {
         inner.autocorrect = autocorrect;
         inner.picks = picks;
         inner.theme = theme;
+        inner.learned = learned;
     }
 
     /// The theme the user asked the candidate card to be drawn in.
@@ -134,6 +197,33 @@ impl Store {
                 .read()
                 .unwrap_or_else(|poison| poison.into_inner()),
         }
+    }
+
+    /// The words the user has committed for prefixes, which a session is
+    /// seeded with at activation (R-D44).
+    #[must_use]
+    pub fn learned(&self) -> LearnedWords {
+        self.inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .learned
+            .clone()
+    }
+
+    /// Records a committed candidate and answers the JSON to persist.
+    ///
+    /// `None` means nothing was learned - an empty prefix or word - so a caller
+    /// has no file to write. The store is updated here, in memory, and the
+    /// caller decides when the bytes reach a disk.
+    pub fn learn(&self, keys: &str, word: &str) -> Option<String> {
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner
+            .learned
+            .record(keys, word)
+            .then(|| inner.learned.to_json())
     }
 
     /// The word a finished word commits for `keys`.
@@ -216,6 +306,18 @@ fn read_theme(path: &Path) -> ThemePreference {
         .unwrap_or_default()
 }
 
+/// Reads the learned store, treating every failure as an empty store.
+///
+/// The file is this shell's own, written by [`save_learned_async`]; a missing
+/// file, an unreadable one and one that is not the shape `LearnedWords` writes
+/// all leave the store empty, so a corrupt cache costs one session of learning
+/// rather than the IME (R-D44).
+fn read_learned(path: Option<&Path>) -> LearnedWords {
+    path.and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| LearnedWords::from_json(&text))
+        .unwrap_or_default()
+}
+
 /// Writes one table next to its target and then moves it into place, so a
 /// crash cannot leave a half-written table behind.
 fn write_table(path: &Path, table: &BTreeMap<String, String>) -> io::Result<()> {
@@ -289,7 +391,66 @@ mod tests {
     }
 
     #[test]
-    fn the_tables_are_read_from_their_files() {
+    fn a_learned_word_is_remembered_and_written_atomically() {
+        // R-D44: the shell owns the file. The store records the pick in memory,
+        // answers the JSON, and writes it through a temporary file so a crash
+        // cannot leave half a store behind.
+        let dir = folder("learned");
+        let store = Store::default();
+        store.reload_with(Some(dir.clone()), Some(dir.join(LEARNED_FILE)));
+
+        // Nothing learned yet.
+        assert!(store.learned().is_empty());
+        assert!(store.learn("amar", "হামার").is_some());
+        assert_eq!(store.learned().count("amar", "হামার"), 1);
+        // A choice with no prefix or no word is not a choice.
+        assert!(store.learn("", "হামার").is_none());
+        assert!(store.learn("amar", "").is_none());
+
+        let json = store.learn("amar", "হামার").expect("the second pick");
+        let path = dir.join(LEARNED_FILE);
+        save_learned_async(path.clone(), json);
+
+        // The write is on a background thread, so wait for the file to appear.
+        let mut waited = 0;
+        while !path.exists() && waited < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            waited += 1;
+        }
+        assert!(path.exists(), "the learned file was written");
+
+        // A fresh store reads it back.
+        let reloaded = Store::default();
+        reloaded.reload_with(Some(dir.clone()), Some(dir.join(LEARNED_FILE)));
+        assert_eq!(reloaded.learned().count("amar", "হামার"), 2);
+        assert!(reloaded.learned().count("amar", "আমার") == 0);
+
+        // No temporary file is left behind.
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("the folder is readable")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_learned_file_reads_as_an_empty_store() {
+        // A corrupt cache costs one session of learning, never the IME.
+        let dir = folder("learned-broken");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(LEARNED_FILE), "not json").unwrap();
+        let store = Store::default();
+        store.reload(Some(dir.clone()));
+        assert!(store.learned().is_empty());
+        // ...and a pick still records, replacing the broken file next time.
+        assert!(store.learn("amar", "আমার").is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_two_tables_are_read_from_their_files() {
         let dir = folder("read");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(AUTOCORRECT_FILE), r#"{"kemon": "কেমন"}"#).unwrap();

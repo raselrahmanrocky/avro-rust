@@ -227,6 +227,43 @@ avro_status avro_engine_phonetic_text(const avro_engine *engine, char *buf,
 avro_status avro_engine_set_ansi_mapping_json(avro_engine *engine,
                                               const uint8_t *json, size_t len);
 
+/* ==========================================================================
+ * Learned words (R-D44)
+ *
+ * The engine remembers which candidate the user committed for a prefix, so the
+ * word they chose ranks above one they never chose the next time the same keys
+ * are typed. The two pinned rows are never affected: the first stays the word
+ * the composition shows and the second the raw keys in phonetic mode.
+ *
+ * The library does no I/O. A host calls avro_engine_learned_json after a commit
+ * and writes the bytes to its own file; at activation it reads the file and
+ * hands the bytes to avro_engine_load_learned_json.
+ * ========================================================================== */
+
+/* Records `word` for the keys typed so far. Both are UTF-8.
+ *
+ * A handle with no word in progress records nothing and still answers OK: a
+ * fixed layout keeps no key buffer, so its host uses avro_engine_learn_for. */
+avro_status avro_engine_learn(avro_engine *engine, const uint8_t *word,
+                              size_t word_len);
+
+/* Records `word` for an explicit prefix `keys`, both UTF-8. This is the form a
+ * host with several documents uses, where it remembers the prefix itself. */
+avro_status avro_engine_learn_for(avro_engine *engine, const uint8_t *keys,
+                                  size_t keys_len, const uint8_t *word,
+                                  size_t word_len);
+
+/* Copies the learned store as JSON into `buf`, NUL-terminated. `*written` is the
+ * full length, so a short buffer is detected the same way as for the other text
+ * getters. */
+avro_status avro_engine_learned_json(const avro_engine *engine, char *buf,
+                                     size_t cap, size_t *written);
+
+/* Replaces the learned store from JSON. A file that is not that shape answers
+ * AVRO_STATUS_BAD_ARGUMENT and leaves the previous store in place. */
+avro_status avro_engine_load_learned_json(avro_engine *engine,
+                                          const uint8_t *json, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

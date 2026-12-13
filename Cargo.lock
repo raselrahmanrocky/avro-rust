@@ -45,6 +45,7 @@ dependencies = [
  "avro-dict",
  "avro-layout",
  "avro-phonetic",
+ "serde_json",
 ]
 
 [[package]]

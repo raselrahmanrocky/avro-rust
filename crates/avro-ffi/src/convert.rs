@@ -166,6 +166,10 @@ impl avro_suggestion_options {
             limit: usize::try_from(self.limit).unwrap_or(usize::MAX).max(1),
             autocorrect: None,
             picks: None,
+            // The engine handle passes its own learned store to
+            // `Session::suggestion`, which fills this in; the C options struct
+            // has no pointer to one (R-D44).
+            learned: None,
         })
     }
 }

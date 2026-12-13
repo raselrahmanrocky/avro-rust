@@ -34,6 +34,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::learned::LearnedWords;
+
 /// Where a candidate came from. The variants are ordered, and that order is
 /// the order a candidate window shows them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +61,12 @@ pub struct Candidate {
     /// is the edit distance to the transliteration, which is what makes `ভালো`
     /// beat `ভাল` for `bhalo`.
     rank: u16,
+    /// How many times the user has committed this word for these keys.
+    ///
+    /// It sorts **before** [`rank`](Self::rank) inside an origin, so a word the
+    /// user has chosen comes back above a word the dictionary merely ranks
+    /// closer (R-D44). Zero for a word nobody has chosen.
+    learned: u32,
     /// The position the candidate was added in. It breaks a rank tie, so the
     /// dictionary's own order (common words first) survives: `kotha` keeps
     /// `কথা` above `কটা` although both sit one edit from the transliteration.
@@ -71,6 +79,7 @@ impl Candidate {
             text,
             origin,
             rank,
+            learned: 0,
             order,
         }
     }
@@ -86,12 +95,21 @@ impl Candidate {
     pub fn origin(&self) -> Origin {
         self.origin
     }
+
+    /// How many times the user has committed this word for these keys.
+    #[must_use]
+    pub fn learned(&self) -> u32 {
+        self.learned
+    }
 }
 
 impl Ord for Candidate {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.origin
             .cmp(&other.origin)
+            // More often chosen sorts first, so a learned word beats a word
+            // the distance ranking likes better.
+            .then(other.learned.cmp(&self.learned))
             .then(self.rank.cmp(&other.rank))
             .then(self.order.cmp(&other.order))
             .then_with(|| self.text.cmp(&other.text))
@@ -128,6 +146,13 @@ pub struct SuggestionOptions<'a> {
     /// What the user picked the last time this prefix was typed, so their
     /// choice survives the next keystroke.
     pub picks: Option<&'a BTreeMap<String, String>>,
+    /// The words the user has committed for prefixes, so a chosen word ranks
+    /// above one nobody has chosen (R-D44).
+    ///
+    /// A shell puts the store it loaded here; `Session::suggestion` fills it in
+    /// from the store the session owns, so a caller that holds no store (the C
+    /// ABI's first version) still gets the plain ranking.
+    pub learned: Option<&'a LearnedWords>,
 }
 
 impl Default for SuggestionOptions<'_> {
@@ -139,6 +164,7 @@ impl Default for SuggestionOptions<'_> {
             limit: 10,
             autocorrect: None,
             picks: None,
+            learned: None,
         }
     }
 }
@@ -284,6 +310,30 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
     let picked = options.picks.and_then(|table| table.get(keys));
     if let Some(word) = picked {
         push(&mut candidates, word, Origin::Dictionary, 0);
+    }
+
+    // Bring in what the user has committed for these keys. A learned word that
+    // no other source offered is added, so a choice survives a dictionary that
+    // no longer ranks it, and every learned word carries its count into the
+    // order below (R-D44). The two pinned rows are decided after this and do
+    // not read it: the first row stays the composition's word and the second
+    // the raw keys.
+    let learned = options.learned.and_then(|store| store.words_for(keys));
+    if let Some(words) = learned {
+        for (word, count) in words {
+            match candidates
+                .iter_mut()
+                .find(|candidate| candidate.text == *word)
+            {
+                Some(candidate) => candidate.learned = *count,
+                None => {
+                    push(&mut candidates, word, Origin::Dictionary, u16::MAX);
+                    if let Some(added) = candidates.last_mut() {
+                        added.learned = *count;
+                    }
+                }
+            }
+        }
     }
 
     candidates.sort();
@@ -671,6 +721,155 @@ mod tests {
             "{:?}",
             list.texts().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_learned_word_outranks_one_nobody_chose() {
+        // R-D44: `amar` ranks `আমার` above `হামার` by distance. Once the user
+        // has committed `হামার` a few times, it leads the Bengali rows - but
+        // never the two pinned ones.
+        let plain = suggest("amar", &SuggestionOptions::default());
+        let plain_hamar = plain
+            .texts()
+            .position(|text| text == "হামার")
+            .expect("the dictionary offers হামার");
+        let plain_amar = plain
+            .texts()
+            .position(|text| text == "আমার")
+            .expect("the dictionary offers আমার");
+        assert!(
+            plain_amar < plain_hamar,
+            "{:?}",
+            plain.texts().collect::<Vec<_>>()
+        );
+
+        let mut learned = LearnedWords::new();
+        learned.record("amar", "হামার");
+        learned.record("amar", "হামার");
+        let options = SuggestionOptions {
+            learned: Some(&learned),
+            ..SuggestionOptions::default()
+        };
+        let ranked = suggest("amar", &options);
+        let texts: Vec<&str> = ranked.texts().collect();
+        let hamar = texts.iter().position(|text| *text == "হামার").expect("হামার");
+        let amar = texts.iter().position(|text| *text == "আমার").expect("আমার");
+        assert_eq!(
+            ranked.candidates()[0].text(),
+            ranked.phonetic(),
+            "row one is still the composition"
+        );
+        // `আমার` is the preedit and holds row one; the learned word leads
+        // everything after it, which is where it was third before.
+        assert_eq!(amar, 0, "the preedit keeps row one");
+        assert_eq!(hamar, 1, "the learned word leads the rest: {texts:?}");
+        assert!(
+            hamar < plain_hamar,
+            "learning moved it up: {hamar} was {plain_hamar}"
+        );
+        assert_eq!(ranked.candidates()[hamar].learned(), 2);
+        assert_eq!(ranked.candidates()[amar].learned(), 0);
+    }
+
+    #[test]
+    fn learning_never_moves_the_two_pinned_rows() {
+        // The rule the learned store must not break: row one is the word the
+        // composition shows and row two the raw keys, however often another
+        // word was chosen.
+        let keys = "amar";
+        let options = SuggestionOptions {
+            include_english: true,
+            ..SuggestionOptions::default()
+        };
+        let mut learned = LearnedWords::new();
+        for _ in 0..5 {
+            learned.record(keys, "হামার");
+            learned.record(keys, "আমারই");
+        }
+        let options = SuggestionOptions {
+            learned: Some(&learned),
+            ..options
+        };
+        let list = suggest(keys, &options);
+        assert_eq!(list.candidates()[0].text(), "আমার", "row one is the preedit");
+        assert_eq!(
+            list.candidates()[1].text(),
+            "amar",
+            "row two is the raw keys"
+        );
+        assert_eq!(list.selected(), 0);
+    }
+
+    #[test]
+    fn a_learned_word_no_dictionary_carries_is_still_offered() {
+        // A word the user chose once must not vanish because the shipping
+        // dictionary changed: it is offered, at the ranking its choice earned.
+        let mut learned = LearnedWords::new();
+        learned.record("amar", "কোনোঅভিধানেনেই");
+        let options = SuggestionOptions {
+            learned: Some(&learned),
+            limit: 40,
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("amar", &options);
+        let texts: Vec<&str> = list.texts().collect();
+        assert!(
+            texts.contains(&"কোনোঅভিধানেনেই"),
+            "the learned word is offered: {texts:?}"
+        );
+        assert_eq!(list.candidates()[0].text(), "আমার");
+        let found = list
+            .candidates()
+            .iter()
+            .find(|candidate| candidate.text() == "কোনোঅভিধানেনেই")
+            .expect("found");
+        assert_eq!(found.learned(), 1);
+        assert_eq!(found.origin(), Origin::Dictionary);
+    }
+
+    #[test]
+    fn a_learned_count_beats_a_closer_dictionary_rank() {
+        // Two dictionary words: the closer one wins by distance, unless the
+        // user has chosen the farther one.
+        let mut learned = LearnedWords::new();
+        learned.record("bhalo", "ভঅল");
+        let options = SuggestionOptions {
+            learned: Some(&learned),
+            ..SuggestionOptions::default()
+        };
+        let list = suggest("bhalo", &options);
+        let texts: Vec<&str> = list.texts().collect();
+        let chosen = texts.iter().position(|text| *text == "ভঅল").expect("ভঅল");
+        let closer = texts.iter().position(|text| *text == "ভালো").expect("ভালো");
+        assert!(chosen < closer, "{texts:?}");
+    }
+
+    #[test]
+    fn a_learned_store_for_another_prefix_changes_nothing() {
+        let mut learned = LearnedWords::new();
+        learned.record("bhalo", "ভালো");
+        let plain = suggest("amar", &SuggestionOptions::default());
+        let options = SuggestionOptions {
+            learned: Some(&learned),
+            ..SuggestionOptions::default()
+        };
+        let with_store = suggest("amar", &options);
+        assert_eq!(
+            plain.texts().collect::<Vec<_>>(),
+            with_store.texts().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn an_empty_learned_store_is_the_plain_ranking() {
+        let learned = LearnedWords::new();
+        let plain = suggest("bhalo", &SuggestionOptions::default());
+        let options = SuggestionOptions {
+            learned: Some(&learned),
+            ..SuggestionOptions::default()
+        };
+        let with_store = suggest("bhalo", &options);
+        assert_eq!(plain, with_store);
     }
 
     #[test]

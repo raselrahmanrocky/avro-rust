@@ -17,6 +17,7 @@
 use avro_layout::{Layout, LayoutError, LayoutId, TypingStyle};
 
 use crate::dispatch::{self, EngineRoute, KeyboardMode};
+use crate::learned::LearnedWords;
 use crate::typing::{AnsiMapping, TypingSettings};
 use crate::{Edit, Engine, KeyEvent, ModernEngine, OldEngine, OutputMode, Phase, PhoneticEngine};
 
@@ -29,6 +30,10 @@ use crate::{Edit, Engine, KeyEvent, ModernEngine, OldEngine, OutputMode, Phase, 
 pub struct Session {
     state: SessionState,
     engine: ActiveEngine,
+    /// The words the user has committed for prefixes (R-D44). It lives on the
+    /// session, not in a file, so `avro-core` still does no I/O: a shell loads
+    /// it, hands it over, and persists what it hands back.
+    learned: LearnedWords,
 }
 
 /// Everything a shell can set. Kept apart from the engine so a rebuild (a
@@ -173,7 +178,11 @@ impl Session {
         }
         let mut engine = ActiveEngine::build(&state);
         engine.configure(&state);
-        Ok(Self { state, engine })
+        Ok(Self {
+            state,
+            engine,
+            learned: LearnedWords::new(),
+        })
     }
 
     /// Handles one key event through the active engine.
@@ -250,11 +259,79 @@ impl Session {
     ///
     /// Only the phonetic engine has one: a fixed layout types what its layout
     /// says, so there is nothing to choose between and the answer is `None`.
+    ///
+    /// The session's own [`LearnedWords`] are filled into the options, so a word
+    /// the user has committed for these keys outranks a word nobody has chosen
+    /// (R-D44). The two rows [`suggest`](crate::suggestion::suggest) pins are
+    /// decided afterwards: the first stays the word the composition shows and
+    /// the second the raw keys, so learning can never move the row that Space
+    /// commits or the row a user reaches for English.
     #[must_use]
     pub fn suggestion(&self, options: &crate::SuggestionOptions<'_>) -> Option<crate::Suggestion> {
         match &self.engine {
-            ActiveEngine::Phonetic(engine) => Some(engine.suggestion(options)),
+            ActiveEngine::Phonetic(engine) => {
+                let options = crate::SuggestionOptions {
+                    learned: Some(&self.learned),
+                    ..options.clone()
+                };
+                Some(engine.suggestion(&options))
+            }
             ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+        }
+    }
+
+    /// The words the user has committed for prefixes.
+    #[must_use]
+    pub fn learned_words(&self) -> &LearnedWords {
+        &self.learned
+    }
+
+    /// Replaces the learned store, which is what a shell does at activation.
+    pub fn set_learned_words(&mut self, learned: LearnedWords) {
+        self.learned = learned;
+    }
+
+    /// Records `word` as the user's choice for the keys typed so far.
+    ///
+    /// A shell calls this when the user picks a candidate, **before** it resets
+    /// the engine, so the keys are still the prefix the word was chosen for.
+    /// Answers whether the store changed: an empty buffer or an empty word is
+    /// not a choice.
+    pub fn learn(&mut self, word: &str) -> bool {
+        let Some(keys) = self
+            .keys()
+            .filter(|keys| !keys.is_empty())
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        self.learned.record(&keys, word)
+    }
+
+    /// Records `word` as the user's choice for `keys`, which is what a shell
+    /// with its own prefix source (a stored suggestion) calls.
+    pub fn learn_for(&mut self, keys: &str, word: &str) -> bool {
+        self.learned.record(keys, word)
+    }
+
+    /// The learned store as the JSON a shell writes to disk.
+    #[must_use]
+    pub fn learned_json(&self) -> String {
+        self.learned.to_json()
+    }
+
+    /// Loads a learned store from the JSON a previous activation wrote.
+    ///
+    /// A file that is not this shape is refused and leaves the session
+    /// unchanged, so a hand-edited typo costs one session of learning rather
+    /// than stopping the shell.
+    pub fn load_learned_json(&mut self, text: &str) -> bool {
+        match LearnedWords::from_json(text) {
+            Some(learned) => {
+                self.learned = learned;
+                true
+            }
+            None => false,
         }
     }
 
@@ -561,6 +638,102 @@ mod tests {
                 "{commit_key:#x} must clear the word in progress"
             );
         }
+    }
+
+    #[test]
+    fn a_committed_choice_is_learned_and_ranks_next_time() {
+        // R-D44 end to end: pick a candidate, and the next time the same keys
+        // are typed that word leads the rows below the two pinned ones.
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        for vk in [0x41, 0x4D, 0x41, 0x52] {
+            session.key(down(vk));
+        }
+        assert_eq!(session.keys(), Some("amar"));
+        let options = SuggestionOptions {
+            limit: 40,
+            ..SuggestionOptions::default()
+        };
+        let before = session.suggestion(&options).expect("a list");
+        let chosen = "হামার";
+        assert!(
+            before.texts().any(|text| text == chosen),
+            "the dictionary offers it"
+        );
+
+        // The shell records the pick before it resets the engine.
+        assert!(session.learn(chosen));
+        assert_eq!(session.learned_words().count("amar", chosen), 1);
+        // A second pick of the same word counts twice.
+        assert!(session.learn(chosen));
+        assert_eq!(session.learned_words().count("amar", chosen), 2);
+
+        // The same keys, a fresh list: the chosen word now leads the rest.
+        let after = session.suggestion(&options).expect("a list");
+        assert_eq!(
+            after.candidates()[0].text(),
+            "আমার",
+            "row one is the preedit"
+        );
+        assert_eq!(after.candidates()[1].text(), chosen, "the learned word");
+    }
+
+    #[test]
+    fn learning_needs_a_word_in_progress() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        // Nothing typed: there is no prefix to remember a word for.
+        assert!(!session.learn("আমার"));
+        assert!(session.learned_words().is_empty());
+        // `learn_for` is the explicit form a shell with its own prefix uses.
+        assert!(session.learn_for("amar", "আমার"));
+        assert_eq!(session.learned_words().count("amar", "আমার"), 1);
+        assert!(!session.learn_for("amar", ""));
+        assert!(!session.learn_for("", "আমার"));
+    }
+
+    #[test]
+    fn a_learned_store_round_trips_through_the_session() {
+        // This is the whole persistence contract `avro-core` has: a shell asks
+        // for a string and gives one back. No path, no file, no I/O.
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.learn_for("amar", "হামার");
+        session.learn_for("bhalo", "ভালো");
+        let json = session.learned_json();
+
+        let mut restored = Session::new(phonetic()).expect("the phonetic layout opens");
+        assert!(restored.load_learned_json(&json));
+        assert_eq!(restored.learned_words(), session.learned_words());
+        assert_eq!(restored.learned_words().count("amar", "হামার"), 1);
+
+        // A broken file is refused and leaves the store alone.
+        let kept = restored.learned_words().clone();
+        assert!(!restored.load_learned_json("not json"));
+        assert_eq!(restored.learned_words(), &kept);
+
+        // An explicit replacement works too.
+        let mut replaced = Session::new(phonetic()).expect("the phonetic layout opens");
+        replaced.set_learned_words(LearnedWords::new());
+        assert!(replaced.learned_words().is_empty());
+    }
+
+    #[test]
+    fn a_fixed_layout_learns_but_has_no_list_to_rank() {
+        // `learn` still records, because the word may have been typed through a
+        // phonetic session that the user then switched away from; the fixed
+        // layout answers no list either way.
+        let mut session = Session::new(layout()).expect("fixed layout");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.key(down(VK_J));
+        assert!(!session.learn("ক"), "a fixed layout keeps no key buffer");
+        assert!(session.learn_for("j", "ক"));
+        assert_eq!(session.learned_words().count("j", "ক"), 1);
+        let options = SuggestionOptions {
+            learned: Some(session.learned_words()),
+            ..SuggestionOptions::default()
+        };
+        assert!(session.suggestion(&options).is_none());
     }
 
     #[test]

@@ -44,6 +44,7 @@ cannot see.
 | R-D41 | The card has no shadow, and its theme follows Windows | in force |
 | R-D42 | The card is as wide as its longest word, up to the screen | in force |
 | R-D43 | The key sink claims a key only when it owns text | in force |
+| R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
 
 ---
 
@@ -2160,3 +2161,61 @@ start with the filter), `crates/avro-core/src/session.rs`
 `Sink` sequences in `crates/avro-tsf/src/windows/tests.rs`
 (`amar_then_space_then_enter_sends_the_message`,
 `multi_word_typing_keeps_enter_for_the_host`).
+
+---
+
+## R-D44: A committed candidate is learned, and the core owns the store but no file
+
+**Decision.** `avro_core::learned::LearnedWords` is an OS-agnostic, I/O-free
+store: a map from the typed prefix (`amar`) to the words committed for it
+(`হামার`) and how often. It serializes to and from JSON (`to_json`/`from_json`,
+the shape `{"amar": {"হামার": 2}}`) and to and from tab-separated text
+(`to_text`/`from_text`). It is bounded by `LEARNED_CAPACITY` (4096 pairs,
+least-used evicted first, deterministic tie-break) and `LEARNED_MAX_COUNT`.
+
+`Session` owns one. `Session::suggestion` fills it into `SuggestionOptions`, and
+`suggest` ranks a candidate by `Candidate::learned` **before** the dictionary
+distance, adding a learned word no other source offers. The two pinned rows are
+decided afterwards and never read the count: row one is the word the composition
+shows, row two the raw keys in phonetic mode. `Session::learn(word)`,
+`learn_for(keys, word)`, `learned_words`, `set_learned_words`, `learned_json` and
+`load_learned_json` are the whole hook surface.
+
+`avro-ffi` exposes `avro_engine_learn`, `avro_engine_learn_for`,
+`avro_engine_learned_json` and `avro_engine_load_learned_json`; `c/avro.h`
+documents them under the same "the library does no I/O" rule as the ANSI
+mapping. `avro-tsf` persists the JSON to
+`%LOCALAPPDATA%\AvroRust\learned.json` through `save_learned_async`, which writes
+a uniquely-named temporary file on a detached thread and renames it over the
+target.
+
+**Why.** The Pascal engine learned every pick, so the word a user chose came
+back at the top of the list. Leaving it out made the candidate list forget a
+choice the moment the word was committed. The store cannot live in
+`avro-core`'s own file handling - the crate may not do I/O - so the split is
+data here, bytes there. `serde_json` was added to the crate for the codec only:
+it is a data-format crate with no I/O and no OS surface, and `avro-dict`
+already carries it for `suffix.json`.
+
+**What it binds.** Ranking is a function of state the session owns, so a shell
+must seed a new context's session (`set_learned_words`) or the first list of a
+document ranks the plain way. Only an explicit choice is learned: `Space` on the
+pinned row commits the composition's word and teaches nothing, which keeps the
+learned store a record of decisions rather than of typing. The file is local, not
+roaming: it is a cache of what this machine's user typed. A missing, unreadable
+or malformed file reads as an empty store, so a corrupt cache costs one session
+of learning and never the IME.
+
+**What would change it.** A settings surface that turns learning off would gate
+`Session::learn`; a shared profile across machines would move the file back to
+`%APPDATA%`.
+
+**Evidence.** `crates/avro-core/src/learned.rs` (the store, both codecs, the
+capacity and eviction tests), `crates/avro-core/src/suggestion.rs`
+(`Candidate::learned`, `a_learned_word_outranks_one_nobody_chose`,
+`learning_never_moves_the_two_pinned_rows`), `crates/avro-core/src/session.rs`
+(`a_committed_choice_is_learned_and_ranks_next_time`,
+`a_learned_store_round_trips_through_the_session`),
+`crates/avro-ffi/src/abi.rs`, `crates/avro-ffi/c/avro.h`, and
+`crates/avro-tsf/src/store.rs` (`learned_path`, `save_learned_async`,
+`a_learned_word_is_remembered_and_written_atomically`).

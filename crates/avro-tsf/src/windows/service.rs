@@ -252,13 +252,33 @@ fn lock(state: &Arc<Mutex<State>>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn new_session() -> Session {
+fn new_session(learned: &avro_core::LearnedWords) -> Session {
     let layout = Layout::new(LayoutId::from(PHONETIC_ID), "Avro Phonetic");
     let mut session = Session::new(layout).expect("the phonetic layout is always valid");
     // A text service is an input method: activating it is the user's choice to
     // type Bengali, so it starts on instead of swallowing the first key.
     session.set_keyboard_mode(KeyboardMode::Bangla);
+    // Hosts create a context per document, so each one is born with the words
+    // the profile has learned so far (R-D44); a later pick updates this session
+    // and the shared store together.
+    session.set_learned_words(learned.clone());
     session
+}
+
+/// Records the row the user picked: the pick table, the learned store, and the
+/// learned file.
+///
+/// The engine's own copy of the store is updated by the caller that holds the
+/// context; this is the shared one every later context is seeded from, and the
+/// file write happens on a background thread because a commit is inside a key
+/// callback (R-D36, R-D44).
+fn remember_pick(store: &Arc<store::Store>, keys: &str, word: &str) {
+    store.record_pick(keys, word);
+    if let Some(json) = store.learn(keys, word) {
+        if let Some(path) = store::learned_path() {
+            store::save_learned_async(path, json);
+        }
+    }
 }
 
 /// The activation-time resources that must be unadvised in reverse order.
@@ -882,9 +902,19 @@ impl EventSink {
         if committed {
             if let Some(keys) = keys {
                 // The row the user chose is what these keys mean from now on
-                // (R-D36); the write happens after the state lock is released.
-                let store = lock(&self.state).store.clone();
-                store.record_pick(&keys, &text);
+                // (R-D36), and it is what the next list ranks first among the
+                // Bengali rows (R-D44). Both writes happen after the state lock
+                // is released.
+                let store = {
+                    let mut state = lock(&self.state);
+                    if let Some(context_state) = state.contexts.get_mut(&id) {
+                        // The context's own session, so the very next keystroke
+                        // already ranks the word the user just chose.
+                        context_state.session.learn_for(&keys, &text);
+                    }
+                    state.store.clone()
+                };
+                remember_pick(&store, &keys, &text);
             }
         }
         committed
@@ -1193,9 +1223,10 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(FALSE);
             }
             let tid = state.tid;
+            let learned = state.store.learned();
             let context_state = state.contexts.entry(id).or_insert_with(|| ContextState {
                 context: Apartment(context.clone()),
-                session: new_session(),
+                session: new_session(&learned),
                 composition: None,
                 composition_units: 0,
                 pending_punctuation: None,
@@ -2167,8 +2198,16 @@ pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: us
     };
     if commit_candidate_text(&state, id, text.clone(), tid, &context, "") {
         if let Some(keys) = keys {
-            let store = lock(&state).store.clone();
-            store.record_pick(&keys, &text);
+            // A click is a choice exactly like a key commit, so it teaches the
+            // ranking the same way (R-D36, R-D44).
+            let store = {
+                let mut guard = lock(&state);
+                if let Some(context_state) = guard.contexts.get_mut(&id) {
+                    context_state.session.learn_for(&keys, &text);
+                }
+                guard.store.clone()
+            };
+            remember_pick(&store, &keys, &text);
         }
     }
 }

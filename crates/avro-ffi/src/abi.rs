@@ -312,6 +312,140 @@ pub unsafe extern "C" fn avro_engine_set_ansi_mapping_json(
     })
 }
 
+/// Records one committed candidate against the keys typed so far (R-D44).
+///
+/// `word` is UTF-8. A handle with no word in progress records nothing and
+/// answers `AVRO_STATUS_OK`: a fixed layout keeps no buffer, and a host that
+/// remembers its own prefix calls `avro_engine_learn_for` instead.
+///
+/// # Safety
+///
+/// `engine` must be a live handle and `word` must point at `word_len` readable
+/// bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_learn(
+    engine: *mut avro_engine,
+    word: *const u8,
+    word_len: usize,
+) -> avro_status {
+    if engine.is_null() {
+        return avro_status::NULL;
+    }
+    with_engine!(engine, |engine: &mut avro_engine| {
+        // SAFETY: guaranteed by the caller.
+        let word = match unsafe { convert::text(word, word_len) } {
+            Ok(word) => word,
+            Err(status) => return status,
+        };
+        let _ = engine.learn(word);
+        avro_status::OK
+    })
+}
+
+/// Records one committed candidate against an explicit prefix (R-D44).
+///
+/// `keys` is the ASCII typed since the word began and `word` the Bengali text
+/// the user chose. Both are UTF-8.
+///
+/// # Safety
+///
+/// `engine` must be a live handle and both pointers must be readable for their
+/// lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_learn_for(
+    engine: *mut avro_engine,
+    keys: *const u8,
+    keys_len: usize,
+    word: *const u8,
+    word_len: usize,
+) -> avro_status {
+    if engine.is_null() {
+        return avro_status::NULL;
+    }
+    with_engine!(engine, |engine: &mut avro_engine| {
+        // SAFETY: guaranteed by the caller.
+        let keys = match unsafe { convert::text(keys, keys_len) } {
+            Ok(keys) => keys,
+            Err(status) => return status,
+        };
+        // SAFETY: as above.
+        let word = match unsafe { convert::text(word, word_len) } {
+            Ok(word) => word,
+            Err(status) => return status,
+        };
+        let _ = engine.learn_for(keys, word);
+        avro_status::OK
+    })
+}
+
+/// Copies the learned store as JSON into `buf`, NUL-terminated.
+///
+/// The library does no I/O: the host writes the bytes to its own file. `*written`
+/// is the full length, so a buffer that was too small is detected the same way
+/// as for the other text getters.
+///
+/// # Safety
+///
+/// `engine` must be a live handle; `buf` must be writable for `cap` bytes and
+/// `written` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_learned_json(
+    engine: *const avro_engine,
+    buf: *mut c_char,
+    cap: usize,
+    written: *mut usize,
+) -> avro_status {
+    if engine.is_null() || written.is_null() || (buf.is_null() && cap > 0) {
+        return avro_status::NULL;
+    }
+    guard(
+        || avro_status::PANIC,
+        || {
+            // SAFETY: `engine` was checked for NULL; the caller guarantees it
+            // is live.
+            let engine: &avro_engine = unsafe { &*engine };
+            let json = engine.learned_json();
+            // SAFETY: `buf` and `written` are writable by the caller's
+            // contract, checked above.
+            unsafe { copy_text(&json, buf, cap, written) };
+            avro_status::OK
+        },
+    )
+}
+
+/// Replaces the learned store from JSON, the format
+/// `avro_engine_learned_json` produced.
+///
+/// A file that is not that shape answers `AVRO_STATUS_BAD_ARGUMENT` and leaves
+/// the previous store in place, so a hand-edited typo costs one session of
+/// learning rather than the whole profile.
+///
+/// # Safety
+///
+/// `engine` must be a live handle and `json` must point at `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avro_engine_load_learned_json(
+    engine: *mut avro_engine,
+    json: *const u8,
+    len: usize,
+) -> avro_status {
+    if engine.is_null() {
+        return avro_status::NULL;
+    }
+    with_engine!(engine, |engine: &mut avro_engine| {
+        // SAFETY: guaranteed by the caller.
+        let text = match unsafe { convert::text(json, len) } {
+            Ok(text) => text,
+            Err(status) => return status,
+        };
+        if engine.load_learned_json(text) {
+            avro_status::OK
+        } else {
+            avro_status::BAD_ARGUMENT
+        }
+    })
+}
+
 /// A wrapper for the getters: they take a const handle and return one value.
 macro_rules! getter {
     ($name:ident, $ty:ty, $method:ident, $doc:literal) => {

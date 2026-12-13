@@ -22,9 +22,13 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 - **Corpus cases** names the cases that carry `source: delphi` and prove each
   behaviour. Hand-written scaffolding cases (`source: hand`) are not parity
   evidence; they remain until a delphi case covers the behaviour (R-D5).
-- Behaviour 10 still has no delphi case on purpose: writing a
-  plausible-looking expectation for it from memory would create a case that
-  passes for the wrong reason. It waits for the oracle.
+- Behaviour 10 is captured for its escape half: `c001601`–`c001610` and
+  `c001701`–`c001710` carry `source: delphi` and prove that an unmapped key
+  releases a buffered kar. Its dead-key half cannot be captured from a typed
+  layout at all - a dead key belongs to `clsAvroPhonetic` -> `clsE2BCharBased`,
+  which reads keys rather than a layout document - so the engine's
+  dead-key handling stays pinned by unit tests rather than by a case that would
+  pass for the wrong reason.
 - Bengali digits and the full kar set (Appendix C) are engine data, not
   behaviour switches; c000009 pins only that digits pass through the engine
   path.
@@ -265,7 +269,8 @@ key (R-D25).
 | Candidate list from the dictionary, ranked against the transliteration (`ParseAndSend`, in `riti`'s order) | **ported** — not parity, no capture | `suggestion.rs`, unit tests, `avro_engine_suggest`, C smoke |
 | Emoji candidates from an emoticon, a shortcode or a Bengali name (riti's tables, `emojicon`) | **ported** — not parity, no capture | `avro-dict` lookups, `suggestion.rs` tests, C smoke |
 | Suffix expansion: a dictionary base plus a plural or case ending (`kothagulo`) | **ported** — not parity, no capture | riti's table, `split_suffixes`, `join_suffix`, tests |
-| Abbreviation table, learned choices (`ParseAndSend`) | **not ported** — a shell concern | — |
+| Learned choices rank a committed candidate first (`ParseAndSend`, the learned store) | **ported** — not parity, no capture | `learned.rs`, `Session::learn`, `suggestion.rs` tests, `avro_engine_learn*` |
+| Abbreviation table (`ParseAndSend`) | **not ported** — a shell concern, no capture | — |
 | Auto-correct on a range of keys (`FAutoCorrect`), `DetermineZWNJ_ZWJ` | **not ported** | — |
 
 “Ported” here means the Rust engine does what the Pascal routine does; it does
@@ -294,13 +299,18 @@ Deviations worth naming while the oracle has no phonetic mode:
   but it is not the Pascal's: it ranks `upodesh`'s words by distance from the
   transliteration, adds `emojicon`'s emoji for the keys and those words,
   attaches `riti`'s endings to a base word, and offers the autocorrect and
-  English entries the shell hands it. The preview window, the picks it shows and
+  English entries the shell hands it. Since R-D44 a word the user has committed
+  for the same keys ranks above one they never chose; the two pinned rows (the
+  word the composition shows, then the raw keys) are not affected. The preview
+  window, the picks it shows and
   the file it writes stay the shell's; `keys()` and `preview()` are what such a
   window reads. The TSF shell draws one (R-D35) from `Session::suggestion` and
   feeds it the two tables R-D26 left to the shell: `%APPDATA%\Avro\autocorrect.json`
   is read at activation and `picks.json` is written when a row is committed
-  (R-D36). The tables are the shell's files, not a Pascal ledger: no corpus case
-  reads them, because the engine already ranks their entries in `avro-core`.
+  (R-D36). The learned store is one more file the shell owns —
+  `%LOCALAPPDATA%\AvroRust\learned.json` — and the engine only ever sees its
+  text (R-D44). The tables are the shell's files, not a Pascal ledger: no corpus
+  case reads them, because the engine already ranks their entries in `avro-core`.
 - `ProcessEnter` commits like a space, but the Pascal trims `CommittedBanglaT`
   to 500 characters only in `ProcessSpace`; this engine trims on both. Nothing
   past 500 characters is ever read back, so the difference is bounded memory,
@@ -333,11 +343,11 @@ behaviour; the rule is R-D5.
 
 ### Still open
 
-No row is stubbed any more: every behaviour in the table has a Delphi capture
-behind it, in both styles, and all seven shipped layouts are replayed (1713
-cases, 1344 of them ANSI). The held-modifier depth pass (blocks 25 and 26)
-presses every key the seven fixtures give a Shift, AltGr or Shift+AltGr glyph
-— after `j` (ক), so the glyph meets live ink — and adds the Shift+AltGr press
+No row of the ten-behaviour table is stubbed: every behaviour in it has a Delphi
+capture behind it, in both styles, and all seven shipped layouts are replayed
+(1713 cases, 1344 of them ANSI). The held-modifier depth pass (blocks 25 and 26)
+presses every key the seven fixtures give a Shift, AltGr or Shift+AltGr glyph —
+after `j` (ক), so the glyph meets live ink — and adds the Shift+AltGr press
 on the punctuation keys that define no glyph. What the checklist still does
 **not** cover:
 
@@ -346,8 +356,12 @@ on the punctuation keys that define no glyph. What the checklist still does
 - The phonetic engine has no oracle: see the section above. Its rows are
   "ported", never "done", until `AvroOracle.exe` grows a phonetic mode. (It is
   also where `DeadKey` lives — `clsAvroPhonetic` → `clsE2BCharBased` — which is
-  not a typed layout at all.)
+  not a typed layout at all.) The learned-word store now sits in that same
+  place: it is ported and pinned by unit tests, and no capture can compare it
+  because a capture has no user and no profile.
 - Shift+AltGr on the punctuation keys, where the layout files no glyph at all.
 - The fixtures define no numpad keys, so `NumPadBangla` stays covered by unit
   tests rather than by a capture.
+- The abbreviation table (`ParseAndSend`'s `Abbreviations`) stays unported. It
+  is a shell concern like the autocorrect table, and no fixture supplies one.
 
