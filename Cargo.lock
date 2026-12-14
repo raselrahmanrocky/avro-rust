@@ -466,6 +466,7 @@ dependencies = [
  "avro-core",
  "cosmic-text",
  "emojicon",
+ "roxmltree",
  "serde_json",
  "slint",
  "slint-build",

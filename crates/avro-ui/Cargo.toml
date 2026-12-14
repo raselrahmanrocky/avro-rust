@@ -14,6 +14,22 @@ avro-core.workspace = true
 cosmic-text = "0.17"
 emojicon.workspace = true
 tiny-skia = "0.12"
+# The skin reader (`docs/SKIN_FORMAT.md`) is optional for the same reason Slint
+# is: `avro-tsf` links this crate into a text service, and the vector path
+# parses SVG and rasterises it. With the `skin` feature off, none of it is in
+# the normal dependency graph, so `cargo tree -p avro-tsf -i resvg -e normal`
+# stays empty (R-D46, R-D47).
+#
+# The version is already in `Cargo.lock`, arriving today through `slint-build`
+# -> `i-slint-compiler` -> `i-slint-common`. Declaring it here reuses that exact
+# pin; `cargo add` must not be allowed to bump it.
+#
+# `resvg` is not declared yet: the rasteriser (`src/skin/render.rs`) is the next
+# phase, and until it exists Cargo rightly says the dependency is unused. It
+# joins this table with that file, as `resvg = { version = "0.47",
+# default-features = false, optional = true }` — no font stack, because a skin
+# carries no `<text>` element by design (spec §5).
+roxmltree = { version = "0.21", optional = true }
 # The floating Top Bar (`docs/DECISIONS.md` R-D46) is an **optional** target.
 # `avro-tsf` links this crate into a text-service DLL, and a text service must
 # not carry a windowing toolkit, so Slint is off unless the `topbar` feature
@@ -51,8 +67,12 @@ tiny-skia = { version = "0.12", features = ["png-format"] }
 
 [features]
 default = []
+# Parses and rasterises skins, with no windowing toolkit: the CLI's
+# `skin pack/check/diff/trace` and the headless raster tests build with this and
+# nothing else.
+skin = ["dep:roxmltree"]
 # Builds the Top Bar window and its `avro-topbar` binary.
-topbar = ["dep:slint", "dep:serde_json"]
+topbar = ["skin", "dep:slint", "dep:serde_json"]
 
 [[bin]]
 name = "avro-topbar"

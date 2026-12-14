@@ -28,6 +28,14 @@ pub mod candidate_model;
 pub mod renderer;
 pub mod topbar_state;
 
+/// Skin identity, discovery and the fallback chain (`docs/SKIN_FORMAT.md`).
+///
+/// It is behind the `skin` feature: the vector path parses SVG and rasterises
+/// it, and [`topbar_state`] — which only names the skins — must stay available
+/// without that. The window itself needs `topbar`, which implies this.
+#[cfg(feature = "skin")]
+pub mod skin;
+
 /// The floating Top Bar window and its controller (R-D46).
 ///
 /// It is behind the `topbar` feature: a shell blits the candidate card and must
