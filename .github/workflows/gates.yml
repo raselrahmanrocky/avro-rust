@@ -52,6 +52,15 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --features avro-ffi/c-smoke
 
+      # The Top Bar is behind a feature so the text-service DLL never links a
+      # windowing toolkit (R-D46). A feature-gated target is not built by the
+      # commands above, so this job is what keeps it from rotting: it compiles
+      # the `.slint` files and lints both the window and its binary.
+      - name: cargo clippy (topbar)
+        run: cargo clippy -p avro-ui --all-targets --features topbar -- -D warnings
+      - name: cargo build (topbar)
+        run: cargo build -p avro-ui --features topbar --bin avro-topbar
+
   corpus:
     name: parity gate (corpus vs Delphi captures)
     runs-on: ubuntu-latest

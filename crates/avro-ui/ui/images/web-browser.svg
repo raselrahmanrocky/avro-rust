@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+  <defs>
+    <!-- 'e' এর স্কাই-সায়ান থেকে ডিপ-ব্লু গ্রেডিয়েন্ট -->
+    <linearGradient id="eFill" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#7EE0FF"/>
+      <stop offset="30%" stop-color="#229DF5"/>
+      <stop offset="68%" stop-color="#096CD1"/>
+      <stop offset="100%" stop-color="#063B91"/>
+    </linearGradient>
+
+    <!-- সোনালি রিংয়ের গ্রেডিয়েন্ট -->
+    <linearGradient id="goldSwoosh" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFB200"/>
+      <stop offset="50%" stop-color="#FFBF0A"/>
+      <stop offset="100%" stop-color="#FFCA1A"/>
+    </linearGradient>
+
+    <!-- রিংয়ের দুই প্রান্ত সফটভাবে ফেড করার মাস্ক -->
+    <linearGradient id="topTipFade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </linearGradient>
+    <linearGradient id="bottomTipFade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </linearGradient>
+    <mask id="swooshMask">
+      <rect x="0" y="0" width="30" height="30" fill="#FFFFFF"/>
+      <rect x="21.2" y="8.8" width="2.4" height="2.6" fill="url(#topTipFade)"/>
+      <rect x="9.8" y="21.8" width="2.4" height="2.4" fill="url(#bottomTipFade)"/>
+    </mask>
+  </defs>
+
+  <!-- স্বাভাবিক গোল অনুপাতের নীল 'e' -->
+  <path fill="url(#eFill)"
+        fill-rule="evenodd"
+        stroke="#0C2E66"
+        stroke-width="0.7"
+        stroke-linejoin="round"
+        d="M 15.8 7.7
+           C 19.9 7.7, 23.0 10.8, 23.0 15.0
+           L 22.9 16.4
+           L 12.6 16.4
+           C 12.6 18.4, 14.0 19.6, 15.8 19.6
+           C 17.1 19.6, 18.0 19.0, 18.6 17.9
+           L 22.6 17.9
+           C 21.6 20.9, 19.1 22.7, 15.8 22.7
+           C 11.6 22.7, 8.6 19.6, 8.6 15.2
+           C 8.6 10.8, 11.6 7.7, 15.8 7.7 Z
+           M 12.6 14.0
+           L 19.0 14.0
+           C 19.0 11.8, 17.6 10.6, 15.8 10.6
+           C 14.0 10.6, 12.6 11.8, 12.6 14.0 Z"/>
+
+  <!-- সোনালি অরবিটাল রিং (দুই প্রান্তে স্মুথ ফেডসহ) -->
+  <path fill="url(#goldSwoosh)"
+        fill-opacity="0.93"
+        mask="url(#swooshMask)"
+        d="M 11.8 23.2
+           C 10.4 23.9, 9.0 23.9, 8.2 23.5
+           C 6.8 22.7, 6.6 20.4, 7.6 17.3
+           C 8.5 14.4, 10.4 11.6, 13.0 9.4
+           C 16.0 6.8, 19.3 5.7, 21.2 6.2
+           C 22.8 6.6, 23.3 8.6, 22.3 11.0
+           C 22.4 9.5, 21.9 8.1, 20.6 7.6
+           C 19.0 7.1, 16.2 8.4, 13.6 10.8
+           C 11.1 13.1, 9.3 15.8, 8.6 18.3
+           C 7.9 20.7, 8.4 22.3, 9.8 22.9
+           C 10.5 23.2, 11.1 23.2, 11.8 23.2 Z"/>
+</svg>

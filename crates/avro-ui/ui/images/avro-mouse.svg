@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+  <defs>
+    <!-- 3D স্টিল-ব্লু ও গ্লসি সাদা মেটালিক শেডিং -->
+    <linearGradient id="mouseBody" x1="0" y1="0.1" x2="1" y2="0.2">
+      <stop offset="0%" stop-color="#53657E"/>
+      <stop offset="22%" stop-color="#C8D3E3"/>
+      <stop offset="50%" stop-color="#FFFFFF"/>
+      <stop offset="78%" stop-color="#C2CEDF"/>
+      <stop offset="100%" stop-color="#4A5B73"/>
+    </linearGradient>
+
+    <!-- ওপর থেকে নিচে গ্লস ও রিফ্লেকশন -->
+    <radialGradient id="palmGlow" cx="0.5" cy="0.72" r="0.48">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Soft Drop Shadow (x=15 সেন্টারড) -->
+  <path d="M 10.5 10.0
+           C 10.5 8.3, 12.2 8.0, 15.0 8.0
+           C 17.8 8.0, 19.5 8.3, 19.5 10.0
+           C 19.5 11.8, 19.0 13.0, 19.1 14.5
+           C 19.2 16.2, 20.5 17.5, 20.4 19.4
+           C 20.3 21.4, 18.2 22.5, 15.0 22.5
+           C 11.8 22.5, 9.7 21.4, 9.6 19.4
+           C 9.5 17.5, 10.8 16.2, 10.9 14.5
+           C 11.0 13.0, 10.5 11.8, 10.5 10.0 Z"
+        fill="#000000" fill-opacity="0.48"
+        transform="translate(0.5, 0.8)"/>
+
+  <!-- Main Ergonomic Mouse Body (exact x=9.6..20.4, y=8.0..22.5) -->
+  <path d="M 10.5 10.0
+           C 10.5 8.3, 12.2 8.0, 15.0 8.0
+           C 17.8 8.0, 19.5 8.3, 19.5 10.0
+           C 19.5 11.8, 19.0 13.0, 19.1 14.5
+           C 19.2 16.2, 20.5 17.5, 20.4 19.4
+           C 20.3 21.4, 18.2 22.5, 15.0 22.5
+           C 11.8 22.5, 9.7 21.4, 9.6 19.4
+           C 9.5 17.5, 10.8 16.2, 10.9 14.5
+           C 11.0 13.0, 10.5 11.8, 10.5 10.0 Z"
+        fill="url(#mouseBody)"
+        stroke="#18212E"
+        stroke-width="0.9"
+        stroke-linejoin="round"/>
+
+  <!-- White Glossy Center Highlight -->
+  <ellipse cx="15" cy="18.2" rx="3.8" ry="3.2" fill="url(#palmGlow)"/>
+
+  <!-- Subtle Side Grip Shading -->
+  <path d="M 10.8 11.2 L 11.5 11.2 L 11.3 15.8 L 10.5 16.4 Z" fill="#3B4B62" fill-opacity="0.45"/>
+  <path d="M 19.2 11.2 L 18.5 11.2 L 18.7 15.8 L 19.5 16.4 Z" fill="#3B4B62" fill-opacity="0.45"/>
+
+  <!-- Left / Right Button Divider -->
+  <path d="M 10.8 12.3 Q 15.0 13.3 19.2 12.3"
+        fill="none" stroke="#4D5F78" stroke-width="0.65" stroke-linecap="round"/>
+  <line x1="15" y1="8.2" x2="15" y2="12.7"
+        stroke="#4D5F78" stroke-width="0.65"/>
+
+  <!-- Dark Recessed Scroll Wheel + Metallic Highlight -->
+  <rect x="13.8" y="8.3" width="2.4" height="3.8" rx="1.1"
+        fill="#121822" stroke="#E5ECF5" stroke-width="0.35"/>
+  <rect x="14.4" y="8.9" width="1.2" height="2.0" rx="0.6"
+        fill="#EEF4FC"/>
+</svg>

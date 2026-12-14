@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+  <defs>
+    <linearGradient id="downTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6B98E3"/>
+      <stop offset="100%" stop-color="#4374D6"/>
+    </linearGradient>
+    <linearGradient id="downBot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#082D8C"/>
+      <stop offset="60%" stop-color="#157AE0"/>
+      <stop offset="100%" stop-color="#58DAF7"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="2" width="28" height="26" rx="2.2" fill="#071022"/>
+  <rect x="2" y="3" width="26" height="11.5" rx="1.2" fill="url(#downTop)"/>
+  <rect x="2" y="14.5" width="26" height="12.5" rx="1.2" fill="url(#downBot)"/>
+  <rect x="1.8" y="2.8" width="26.4" height="24.4" rx="1.5" fill="none" stroke="#85BCF7" stroke-width="0.9"/>
+</svg>

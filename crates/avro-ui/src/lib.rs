@@ -14,12 +14,34 @@
 //! What does exist besides is the data path the UI will read from: [`emoji`]
 //! answers the three lookups an emoji picker makes, through `emojicon`
 //! (`docs/DECISIONS.md` R-D17).
+//!
+//! [`topbar_state`] is the floating Top Bar's state and its hooks into an
+//! `avro-core` session; it is plain Rust, so it needs no display and is covered
+//! on every target. The window that draws it — eleven pixel-exact `.avroskin`
+//! skins in Slint — is behind the `topbar` feature, because the text service
+//! links this crate and must not carry a windowing toolkit (R-D46).
 
 /// The plan phase that implements this crate.
 pub const PHASE: u8 = 3;
 
 pub mod candidate_model;
 pub mod renderer;
+pub mod topbar_state;
+
+/// The floating Top Bar window and its controller (R-D46).
+///
+/// It is behind the `topbar` feature: a shell blits the candidate card and must
+/// not link a windowing toolkit to do it. [`topbar_state`] - the part that
+/// decides what the bar shows - is always available and needs no display.
+#[cfg(feature = "topbar")]
+pub mod topbar;
+
+/// Where the Top Bar was the last time the user dragged it (R-D46).
+///
+/// It is behind the same feature as the window, because it is the window's own
+/// position in the shell's `settings.json`.
+#[cfg(feature = "topbar")]
+pub mod topbar_position;
 
 /// Emoji lookup for the picker: emoticon, GitHub shortcode and Bengali name.
 ///

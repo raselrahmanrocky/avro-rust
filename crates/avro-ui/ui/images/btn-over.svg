@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+  <defs>
+    <linearGradient id="overTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8FA1BD" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#4A5C7A" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="overBot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0D1930" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#133D84" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#3599F0" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="2" width="28" height="26" rx="2.2" fill="#0B111C"/>
+  <rect x="2" y="3" width="26" height="11.5" rx="1.2" fill="url(#overTop)"/>
+  <rect x="2" y="14.5" width="26" height="12.5" rx="1.2" fill="url(#overBot)"/>
+  <rect x="1.8" y="2.8" width="26.4" height="24.4" rx="1.5" fill="none" stroke="#C5D2E6" stroke-width="0.9" stroke-opacity="0.85"/>
+</svg>

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="285" height="30" viewBox="0 0 285 30">
+  <defs>
+    <linearGradient id="topHalf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#697996"/>
+      <stop offset="18%" stop-color="#51607B"/>
+      <stop offset="100%" stop-color="#3F4B63"/>
+    </linearGradient>
+    <linearGradient id="bottomHalf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#05070B"/>
+      <stop offset="52%" stop-color="#0C1018"/>
+      <stop offset="76%" stop-color="#1E283C"/>
+      <stop offset="100%" stop-color="#536485"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Upper glass half (y=0..14) -->
+  <rect x="0" y="0" width="285" height="14.5" fill="url(#topHalf)"/>
+  <!-- Lower dark + reflection half (y=14.5..29) -->
+  <rect x="0" y="14.5" width="285" height="14.5" fill="url(#bottomHalf)"/>
+
+  <!-- Crisp inner borders -->
+  <rect x="0" y="0" width="285" height="1" fill="#A6B4CC"/>
+  <rect x="0" y="28" width="285" height="1" fill="#A6B4CC"/>
+  <rect x="0" y="0" width="1" height="29" fill="#6D7C97"/>
+  <rect x="284" y="0" width="1" height="29" fill="#6D7C97"/>
+
+  <!-- Bottom 1px dark outer line (y=29) -->
+  <rect x="0" y="29" width="285" height="1" fill="#080A0F"/>
+</svg>

@@ -1,0 +1,702 @@
+// The Avro Keyboard Top Bar, drawn from vector artwork.
+//
+// Every part of the bar is an SVG in `ui/images/` at the bar's own pixel size,
+// so the bar stays sharp at any scale:
+//
+//   background.svg        285x30  the split glass bar
+//   avro-logo.svg         30x30   AvroIcon,             at x=3,   y=0
+//   mode-over|down.svg    55x22   the mode button plate, at x=35,  y=0
+//   chevron-over|down.svg 55x8    the layout strip,     at x=35,  y=22
+//   arrow-down.svg        55x8    the layout strip at rest
+//   layout-viewer.svg     30x30   LayoutViewer,         at x=92,  y=0
+//   avro-mouse.svg        30x30   AvroMouse,            at x=124, y=0
+//   setting-gear.svg      30x30   Tools,                at x=156, y=0
+//   web-browser.svg       30x30   Web,                  at x=188, y=0
+//   help.svg              30x30   Help,                 at x=220, y=0
+//   exit-info.svg         30x30   Exit,                 at x=252, y=0
+//   btn-over|down.svg     30x30   the blue icons' plate
+//   exit-over|down.svg    30x30   the Exit icon's red plate
+//
+// A button is its icon plus, while the pointer is over it or it is pressed, a
+// plate under the icon. The mode button shows a word instead of an icon.
+//
+// The menus are drawn here: the original uses Windows menus, which no artwork
+// describes. Their captions and order are `uForm1.dfm`'s `Popup_Main`,
+// `Popup_LayoutList`, `Popup_Tools`, `Popup_Web`, `Popup_Help` and
+// `Popup_Exit`, and they follow the same Windows look: a light panel, a 22 px
+// row with a 16 px check column, and a rule between groups.
+//
+// The menus are drawn inside this window, below the bar, and the window grows
+// while one is open. A popup window would be the tidier choice, but this backend
+// draws popups inside their parent window, where a menu is clipped to 30 px.
+
+import { AboutSlint } from "std-widgets.slint";
+
+/// One bar button: an icon, with a plate behind it while hovered or pressed.
+component BarButton inherits Rectangle {
+    in property <image> icon;
+    in property <image> plate-over;
+    in property <image> plate-down;
+    in property <bool> is-hover;
+    in property <bool> is-pressed;
+
+    if root.is-hover || root.is-pressed : Image {
+        width: 100%;
+        height: 100%;
+        source: root.is-pressed ? root.plate-down : root.plate-over;
+    }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.icon;
+    }
+}
+
+/// The keyboard mode button: a word on the same plate as an icon.
+component ModeButton inherits Rectangle {
+    in property <string> label;
+    in property <image> plate-over;
+    in property <image> plate-down;
+    in property <bool> is-hover;
+    in property <bool> is-pressed;
+
+    if root.is-hover || root.is-pressed : Image {
+        width: 100%;
+        height: 100%;
+        source: root.is-pressed ? root.plate-down : root.plate-over;
+    }
+
+    Text {
+        text: root.label;
+        color: #f4f8ff;
+        font-family: "Nirmala UI";
+        font-size: 11.5px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// One 30x30 icon of the bar. A left click does what the icon names; a right
+/// click opens the menu that belongs to it.
+component Icon inherits Rectangle {
+    in property <image> normal;
+    in property <image> plate-over;
+    in property <image> plate-down;
+    callback clicked();
+    callback right-clicked();
+
+    BarButton {
+        width: 100%;
+        height: 100%;
+        icon: root.normal;
+        plate-over: root.plate-over;
+        plate-down: root.plate-down;
+        is-hover: ta.has-hover;
+        is-pressed: ta.pressed;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up
+                && ev.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+    }
+}
+
+/// One row of a Windows-style popup menu.
+component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> has-check: false;
+    in property <bool> checked: false;
+    callback clicked();
+
+    // A row keeps its own height: inside a VerticalLayout the children stretch
+    // to fill the popup, and a fixed height would be ignored and clipped. 22 px
+    // is what the original's own menus measure.
+    min-height: 22px;
+    max-height: 22px;
+    background: ta.has-hover ? #cce8ff : transparent;
+
+    HorizontalLayout {
+        // The original's menus keep a 30 px gutter for their icons; the check
+        // mark sits in it.
+        padding-left: 6px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Text {
+            width: 16px;
+            text: root.has-check && root.checked ? "✓" : "";
+            color: #1d4f86;
+            font-family: "Tahoma";
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: #1b1b1b;
+            font-family: "Tahoma";
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A one-pixel rule between two menu groups.
+component MenuRule inherits Rectangle {
+    min-height: 1px;
+    max-height: 1px;
+    background: #c9c9c9;
+}
+
+/// The light panel every menu is drawn in.
+component MenuPanel inherits Rectangle {
+    in property <length> panel-width;
+    in property <length> panel-height;
+
+    width: root.panel-width;
+    height: root.panel-height;
+    background: #f0f0f0;
+    border-width: 1px;
+    border-color: #a0a0a0;
+}
+
+/// The bar itself.
+export component AvroTopBar inherits Window {
+    title: "Avro Top Bar";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    // The bar has one size. The window grows while a menu is open, so the menu
+    // has room below the bar and beside it.
+    /// `0` for no menu; `2` main, `3` layout, `4` tools, `5` web, `6` help,
+    /// `7` exit and `8` about. (`1` is left free, it was the old main menu.)
+    in-out property <int> open-menu: 0;
+
+    out property <length> extra-height:
+        root.open-menu == 2 ? 72px
+        : root.open-menu == 3 ? 183px
+        : root.open-menu == 4 ? 540px
+        : root.open-menu == 5 ? 162px
+        : root.open-menu == 6 ? 29px
+        : root.open-menu == 7 ? 50px
+        : root.open-menu == 8 ? 108px
+        : 0px;
+
+    // The tools menu is 350 px wide and starts at x=45, so the window has to
+    // reach 395 px while it is open.
+    out property <length> extra-width:
+        root.open-menu == 4 ? 110px : 0px;
+
+    height: 30px + root.extra-height;
+    width: 285px + root.extra-width;
+
+    // A frameless, always-on-top bar has no title bar, so Escape is the way out
+    // once the bar has the focus. It closes a menu first.
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.open-menu != 0) {
+                    root.open-menu = 0;
+                } else {
+                    root.exit-requested();
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    /// Whether Bengali input is on.
+    in-out property <bool> is-bangla: false;
+    /// The layout's menu label.
+    in-out property <string> active-layout: "Avro Phonetic (English to Bangla)";
+    /// `true` for Unicode output, `false` for ANSI.
+    in-out property <bool> output-unicode: true;
+    /// Whether Caps Lock is ignored while typing Bengali.
+    in-out property <bool> ignore-capslock: true;
+
+    // The bar moves as one piece: a press records where the pointer grabbed it
+    // and every move reports the pointer, so the controller can put the window
+    // under the pointer instead of adding up deltas.
+    callback drag-start(length, length);
+    callback drag-move(length, length);
+    callback drag-end();
+
+    callback mode-toggled(bool);
+    callback layout-selected(string);
+    callback output-mode-changed(bool);
+    callback ignore-capslock-changed(bool);
+    callback open-layout-viewer();
+    callback open-avro-mouse();
+    callback open-web();
+    callback open-help();
+    callback locate-layout();
+    callback exit-requested();
+    /// A menu entry that has no engine behind it yet, named by its label.
+    callback menu-command(string);
+    callback jump-to-top();
+    callback tray-requested();
+
+    Image {
+        x: 0px;
+        y: 0px;
+        width: 285px;
+        height: 30px;
+        source: @image-url("images/background.svg");
+    }
+
+    // A click anywhere outside the open menu closes it.
+    Rectangle {
+        x: 0px;
+        y: 30px;
+        width: 100%;
+        height: root.extra-height;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.open-menu = 0; }
+        }
+    }
+
+    // The empty part of the bar drags it too, so the bar moves from anywhere
+    // that is not a button. The icons and the emblem come later in the tree and
+    // therefore take the pointer first.
+    bar-drag := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 285px;
+        height: 30px;
+        mouse-cursor: move;
+
+        // A move event carries no button, so it is tested by kind alone.
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.move) {
+                if (self.pressed) {
+                    root.drag-move(self.mouse-x, self.mouse-y);
+                }
+            } else if (ev.button == PointerEventButton.left) {
+                if (ev.kind == PointerEventKind.down) {
+                    root.open-menu = 0;
+                    root.drag-start(self.mouse-x, self.mouse-y);
+                } else if (ev.kind == PointerEventKind.up) {
+                    root.drag-end();
+                }
+            }
+        }
+    }
+
+    // The emblem. It drags the bar, and a click that did not move opens the
+    // main menu, exactly as the original does.
+    logo := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 36px;
+        height: 30px;
+        mouse-cursor: move;
+
+        property <length> down-x;
+        property <length> down-y;
+        property <bool> dragged: false;
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.move) {
+                if (self.pressed) {
+                    if (abs(self.mouse-x - self.down-x) > 2px
+                        || abs(self.mouse-y - self.down-y) > 2px) {
+                        self.dragged = true;
+                    }
+                    root.drag-move(self.mouse-x, self.mouse-y);
+                }
+            } else if (ev.button == PointerEventButton.left) {
+                if (ev.kind == PointerEventKind.down) {
+                    self.down-x = self.mouse-x;
+                    self.down-y = self.mouse-y;
+                    self.dragged = false;
+                    root.drag-start(self.mouse-x, self.mouse-y);
+                } else if (ev.kind == PointerEventKind.up) {
+                    root.drag-end();
+                    if (!self.dragged) {
+                        root.open-menu = root.open-menu == 2 ? 0 : 2;
+                    }
+                }
+            }
+        }
+    }
+
+    Image {
+        x: 3px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        source: @image-url("images/avro-logo.svg");
+    }
+
+    // The keyboard mode: English or বাংলা. The text sits on the mode plate
+    // while the pointer is over the button or the button is pressed.
+    ModeButton {
+        x: 35px;
+        y: 0px;
+        width: 55px;
+        height: 22px;
+        label: root.is-bangla ? "বাংলা" : "English";
+        plate-over: @image-url("images/mode-over.svg");
+        plate-down: @image-url("images/mode-down.svg");
+        is-hover: mode-ta.has-hover;
+        is-pressed: mode-ta.pressed;
+    }
+
+    mode-ta := TouchArea {
+        x: 35px;
+        y: 0px;
+        width: 55px;
+        height: 22px;
+        mouse-cursor: pointer;
+        clicked => {
+            root.open-menu = 0;
+            root.is-bangla = !root.is-bangla;
+            root.mode-toggled(root.is-bangla);
+        }
+    }
+
+    // The layout chevron: the 55x8 strip under the label.
+    Image {
+        x: 35px;
+        y: 22px;
+        width: 55px;
+        height: 8px;
+        source: arrow-ta.pressed ? @image-url("images/chevron-down.svg")
+              : arrow-ta.has-hover ? @image-url("images/chevron-over.svg")
+              : @image-url("images/arrow-down.svg");
+    }
+
+    arrow-ta := TouchArea {
+        x: 35px;
+        y: 22px;
+        width: 55px;
+        height: 8px;
+        mouse-cursor: pointer;
+        clicked => { root.open-menu = root.open-menu == 3 ? 0 : 3; }
+    }
+
+    // Layout Viewer. A left click views the layout; a right click, like the
+    // original, offers the layout list instead.
+    Icon {
+        x: 92px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        normal: @image-url("images/layout-viewer.svg");
+        plate-over: @image-url("images/btn-over.svg");
+        plate-down: @image-url("images/btn-down.svg");
+        clicked => {
+            root.open-menu = 0;
+            root.open-layout-viewer();
+        }
+        right-clicked => { root.open-menu = 3; }
+    }
+
+    Icon {
+        x: 124px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        normal: @image-url("images/avro-mouse.svg");
+        plate-over: @image-url("images/btn-over.svg");
+        plate-down: @image-url("images/btn-down.svg");
+        clicked => {
+            root.open-menu = 0;
+            root.open-avro-mouse();
+        }
+        right-clicked => { root.open-menu = 4; }
+    }
+
+    Icon {
+        x: 156px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        normal: @image-url("images/setting-gear.svg");
+        plate-over: @image-url("images/btn-over.svg");
+        plate-down: @image-url("images/btn-down.svg");
+        clicked => { root.open-menu = root.open-menu == 4 ? 0 : 4; }
+        right-clicked => { root.open-menu = 4; }
+    }
+
+    Icon {
+        x: 188px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        normal: @image-url("images/web-browser.svg");
+        plate-over: @image-url("images/btn-over.svg");
+        plate-down: @image-url("images/btn-down.svg");
+        clicked => { root.open-menu = root.open-menu == 5 ? 0 : 5; }
+        right-clicked => { root.open-menu = 5; }
+    }
+
+    Icon {
+        x: 220px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        normal: @image-url("images/help.svg");
+        plate-over: @image-url("images/btn-over.svg");
+        plate-down: @image-url("images/btn-down.svg");
+        clicked => { root.open-menu = root.open-menu == 6 ? 0 : 6; }
+        right-clicked => { root.open-menu = 6; }
+    }
+
+    Icon {
+        x: 252px;
+        y: 0px;
+        width: 30px;
+        height: 30px;
+        normal: @image-url("images/exit-info.svg");
+        plate-over: @image-url("images/exit-over.svg");
+        plate-down: @image-url("images/exit-down.svg");
+        clicked => { root.open-menu = root.open-menu == 7 ? 0 : 7; }
+        right-clicked => { root.open-menu = 7; }
+    }
+
+    // The emblem's menu, as `Popup_Main` in the original: three commands, in
+    // this order.
+    if root.open-menu == 2 : MenuPanel {
+        x: 0px;
+        y: 30px;
+        panel-width: 183px;
+        // Three rows of 22 px plus the panel's 3 px inset on both edges.
+        panel-height: 72px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            MenuRow {
+                label: "Toggle keyboard mode";
+                clicked => {
+                    root.open-menu = 0;
+                    root.is-bangla = !root.is-bangla;
+                    root.mode-toggled(root.is-bangla);
+                }
+            }
+            MenuRow {
+                label: "Jump to top";
+                clicked => {
+                    root.open-menu = 0;
+                    root.jump-to-top();
+                }
+            }
+            MenuRow {
+                label: "Jump to system tray";
+                clicked => {
+                    root.open-menu = 0;
+                    root.tray-requested();
+                }
+            }
+        }
+    }
+
+    // The layout list. The original fills it from the installed layouts, then
+    // adds the two commands under a rule.
+    if root.open-menu == 3 : MenuPanel {
+        x: 23px;
+        y: 30px;
+        panel-width: 262px;
+        // Eight rows of 22 px, one rule and the panel's 6 px.
+        panel-height: 183px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            for lay in [
+                "Avro Phonetic (English to Bangla)",
+                "Avro Easy",
+                "Bornona",
+                "Munir Optima",
+                "National (Jatiya)",
+                "Probhat",
+            ] : MenuRow {
+                label: lay;
+                has-check: true;
+                checked: root.active-layout == lay;
+                clicked => {
+                    root.open-menu = 0;
+                    root.active-layout = lay;
+                    root.layout-selected(lay);
+                }
+            }
+            MenuRule {}
+            MenuRow {
+                label: "Locate keyboard layout...";
+                clicked => {
+                    root.open-menu = 0;
+                    root.locate-layout();
+                }
+            }
+            MenuRow {
+                label: "About current keyboard layout...";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("About current keyboard layout...");
+                }
+            }
+        }
+    }
+
+    // The tools menu, item for item as `Popup_Tools` in the original.
+    if root.open-menu == 4 : MenuPanel {
+        x: 45px;
+        y: 30px;
+        panel-width: 350px;
+        // Twenty-four rows of 22 px, six rules and the panel's 6 px.
+        panel-height: 540px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            MenuRow {
+                label: "Output as Unicode";
+                has-check: true;
+                checked: root.output-unicode;
+                clicked => {
+                    root.open-menu = 0;
+                    root.output-unicode = true;
+                    root.output-mode-changed(true);
+                }
+            }
+            MenuRow {
+                label: "Output as ANSI";
+                has-check: true;
+                checked: !root.output-unicode;
+                clicked => {
+                    root.open-menu = 0;
+                    root.output-unicode = false;
+                    root.output-mode-changed(false);
+                }
+            }
+            MenuRule {}
+            MenuRow { label: "Avro Text Converter"; clicked => { root.menu-command("Avro Text Converter"); } }
+            MenuRow { label: "Keyboard Layout Editor"; clicked => { root.menu-command("Keyboard Layout Editor"); } }
+            MenuRow { label: "Skin Designer"; clicked => { root.menu-command("Skin Designer"); } }
+            MenuRow { label: "Spell checker..."; clicked => { root.menu-command("Spell checker..."); } }
+            MenuRule {}
+            MenuRow { label: "Avro Phonetic Options"; clicked => { root.menu-command("Avro Phonetic Options"); } }
+            MenuRow { label: "Show Preview Window"; clicked => { root.menu-command("Show Preview Window"); } }
+            MenuRow { label: "Dictionary mode is default in suggestion"; clicked => { root.menu-command("Dictionary mode"); } }
+            MenuRow { label: "Character mode is default in suggestion"; clicked => { root.menu-command("Character mode"); } }
+            MenuRow { label: "Classic phonetic (no suggestion)"; clicked => { root.menu-command("Classic phonetic"); } }
+            MenuRow { label: "Use Tab for browsing suggestions"; clicked => { root.menu-command("Use Tab for suggestions"); } }
+            MenuRow { label: "Remember my choice among suggestions"; clicked => { root.menu-command("Remember my choice"); } }
+            MenuRule {}
+            MenuRow { label: "Use Vertical Line/Pipe key (|) to type Dot (.)"; clicked => { root.menu-command("Pipe key types Dot"); } }
+            MenuRow { label: "Type Jo+Nukta with Shift+J"; clicked => { root.menu-command("Jo+Nukta with Shift+J"); } }
+            MenuRule {}
+            MenuRow { label: "Enable Auto Correct"; clicked => { root.menu-command("Enable Auto Correct"); } }
+            MenuRow { label: "Edit/Import Auto Correct entries..."; clicked => { root.menu-command("Edit Auto Correct entries"); } }
+            MenuRow { label: "Fixed Keyboard Layout Options"; clicked => { root.menu-command("Fixed Keyboard Layout Options"); } }
+            MenuRow { label: "Use \"Modern Style Typing\" in fixed keyboard layouts"; clicked => { root.menu-command("Modern Style Typing"); } }
+            MenuRow { label: "Use \"Old Style Typing\" in fixed keyboard layouts"; clicked => { root.menu-command("Old Style Typing"); } }
+            MenuRule {}
+            MenuRow { label: "Enable \"Old Style Reph\" (In Modern Typing Style)"; clicked => { root.menu-command("Old Style Reph"); } }
+            MenuRow { label: "Enable \"Automatic Vowel Forming\" (In Modern Typing Style)"; clicked => { root.menu-command("Automatic Vowel Forming"); } }
+            MenuRow { label: "Enable Bangla in NumberPad (In Fixed keyboard Layouts)"; clicked => { root.menu-command("Bangla in NumberPad"); } }
+            MenuRule {}
+            MenuRow { label: "Options..."; clicked => { root.menu-command("Options..."); } }
+        }
+    }
+
+    // The web menu, as `Popup_Web` in the original.
+    if root.open-menu == 5 : MenuPanel {
+        x: 45px;
+        y: 30px;
+        panel-width: 250px;
+        // Seven rows of 22 px, two rules and the panel's 6 px.
+        panel-height: 162px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            MenuRow { label: "Check for Update"; clicked => { root.menu-command("Check for Update"); } }
+            MenuRule {}
+            MenuRow { label: "Resources Management"; clicked => { root.menu-command("Resources Management"); } }
+            MenuRow { label: "Free Bangla Fonts..."; clicked => { root.menu-command("Free Bangla Fonts..."); } }
+            MenuRow { label: "www.OmicronLab.com"; clicked => { root.open-web(); } }
+            MenuRule {}
+            MenuRow { label: "Avro Community on Telegram"; clicked => { root.menu-command("Telegram"); } }
+            MenuRow { label: "Avro Community on Facebook"; clicked => { root.menu-command("Facebook"); } }
+        }
+    }
+
+    // The help menu, as `Popup_Help` in the original: a rule, then About.
+    if root.open-menu == 6 : MenuPanel {
+        x: 45px;
+        y: 30px;
+        panel-width: 210px;
+        panel-height: 29px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            MenuRule {}
+            MenuRow {
+                label: "About Avro Keyboard...";
+                clicked => { root.open-menu = 8; }
+            }
+        }
+    }
+
+    // The last icon's menu, as `Popup_Exit` in the original.
+    if root.open-menu == 7 : MenuPanel {
+        x: 105px;
+        y: 30px;
+        panel-width: 170px;
+        panel-height: 50px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            MenuRow {
+                label: "Jump to system tray";
+                clicked => {
+                    root.open-menu = 0;
+                    root.tray-requested();
+                }
+            }
+            MenuRow {
+                label: "Exit";
+                clicked => {
+                    root.open-menu = 0;
+                    root.exit-requested();
+                }
+            }
+        }
+    }
+
+    // The about box.
+    if root.open-menu == 8 : MenuPanel {
+        x: 30px;
+        y: 30px;
+        panel-width: 220px;
+        panel-height: 108px;
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Text {
+                text: "Avro Rust (avro-ui)";
+                color: #1b1b1b;
+                font-family: "Tahoma";
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            // The Slint licence asks for this widget in the about box.
+            AboutSlint { height: 55px; }
+        }
+    }
+}

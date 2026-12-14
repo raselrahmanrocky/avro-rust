@@ -46,6 +46,7 @@ cannot see.
 | R-D43 | The key sink claims a key only when it owns text | in force |
 | R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
 | R-D45 | Every "the user moved on" signal finishes the word and takes the card away | in force |
+| R-D46 | The Top Bar is an optional Slint target, and its state needs no display | in force |
 
 ---
 
@@ -2291,3 +2292,111 @@ the `a_click_is_classified_by_where_its_coordinates_live`,
 `only_a_caret_that_left_the_word_ends_it` and
 `finishing_with_nothing_open_is_harmless_and_repeatable` tests in
 `crates/avro-tsf/src/windows/tests.rs`.
+
+---
+
+## R-D46: The Top Bar is an optional Slint target, and its state needs no display
+
+**Decision.** The floating Avro Top Bar lives in `crates/avro-ui/ui/` as
+`topbar.slint` — the window, the bar and its five popup menus — together with
+the original skin's own artwork in `ui/images/`, with `src/topbar.rs` as the
+Slint controller and `src/main.rs` as the `avro-topbar` demo binary. The whole of it is behind the **`topbar` feature**, which is off by
+default, and the binary carries `required-features = ["topbar"]`.
+
+What the bar *shows* is not behind that feature. `src/topbar_state.rs` is plain
+Rust — `TopBarState`, `SKIN_NAMES`, `LAYOUTS`, `TopBarState::from_session` and
+the `apply_*` hooks that write a mode, a layout, an output encoding and the Caps
+Lock setting into an `avro_core::Session` — so every decision the bar makes is
+covered by the ordinary `cargo test --workspace`, on a machine with no display.
+
+The bar is drawn with the running Avro Keyboard's own geometry, in **SVG** so
+the artwork stays sharp at any size or display scale. `ui/images/` holds
+`background.svg` (285x30), `avro-logo.svg`, `arrow-down.svg`, the six icon
+SVGs, and the over/down plates `btn-over|down.svg`, `exit-over|down.svg`,
+`mode-over|down.svg` and `chevron-over|down.svg`. The sizes and positions are
+the original's numbers (`TopBarWidth` 285, `TopBarHeight` 30, the emblem at
+x=3, the 55x22 mode label at x=35, the 55x8 chevron at y=22 and the six 30x30
+icons from x=92 in steps of 32). A button is its icon with a plate behind it
+while the pointer is over it or it is pressed; the mode button shows the word
+`English` or `বাংলা`. The window keeps that one size, so it cannot be resized
+and leaves no grab border on the desktop.
+
+Behaviour follows `uTopBar.pas`: the emblem drags the window and opens the main
+menu when clicked without moving, and the empty part of the bar drags it as
+well; the mode label toggles English/বাংলা (and
+reads `ANSI` in Bangla+ANSI); the chevron opens the layout menu; the keyboard
+opens the Layout Viewer on a left click and the layout menu on a right click;
+the mouse opens Avro Mouse; the gear opens the tools menu; the globe and the
+question mark call the web and help actions; the last icon opens the exit menu.
+Hover and press swap the button's artwork for its over or down SVG, so the
+button lights up blue (or red, for Exit) while it is used.
+
+The bar remembers where it was. A finished drag writes the window's position
+into the shell's `settings.json` (`%APPDATA%\Avro\settings.json`) under
+`topbar`, as `{"x": 1180, "y": 0}`, and the next run opens there. Only that key
+is touched: the file's other keys, such as the card's `theme` (R-D41), are read
+back and kept, and the write goes through a temporary file and a rename.
+`src/topbar_position.rs` owns that file (and needs `serde_json`, hence the
+feature); a missing, broken or read-only settings file only costs the
+remembered position, never the bar.
+
+The six menus are `uForm1.dfm`'s `Popup_Main`, `Popup_LayoutList`,
+`Popup_Tools`, `Popup_Web`, `Popup_Help` and `Popup_Exit`, with their captions
+in the original's order and spelling: main is *Toggle keyboard mode / Jump to
+top / Jump to system tray*; layout is the six layouts, a rule, *Locate keyboard
+layout...* and *About current keyboard layout...*; tools carries its
+twenty-four entries; web, help and exit carry theirs. A row is 22 px high with
+a 16 px check column, which is what the original's own menus measure.
+
+They are drawn **inside the bar window**, below the bar, and the window grows to
+`open-menu`'s height (and width, for the 350 px tools menu) while one is open.
+`PopupWindow` was the first choice, but this backend draws a popup inside its
+parent window, so every menu was clipped to the bar's 30 px. A menu row is
+`min-height`/`max-height` 22 px so the row layout cannot stretch it; clicking a
+row acts and closes the menu, and a click on the bar or in the space around the
+panel closes it too. Entries whose engine does not exist yet answer the
+`menu-command` callback with their label rather than pretending.
+
+The eleven-skin table in `ui/themes.slint` (and the vector glyphs in
+`ui/icons.slint`) is no longer compiled: it was an approximation of the other
+`.avroskin` files, and no artwork for them exists yet. Both files stay on disk
+as the data for those skins, and `src/topbar_state.rs` still names all eleven.
+
+**Why a feature and not a dependency.** `avro-tsf` links `avro-ui` into the text
+service DLL. A text service is loaded into every host that focuses a document;
+giving it a windowing toolkit, a GL renderer and a winit backend would bloat that
+DLL, pull a graphics stack into processes that never draw a bar, and slow every
+build. The feature boundary keeps the candidate-card path exactly as it was.
+
+**Why Slint 1.17 and not 1.19.** `slint` 1.18 and later depend on `read-fonts`,
+which wants `once_cell ^1.21`; `upodesh 0.4` — the shipped Bangla dictionary and
+the data the 1713-case corpus is built on — pins `once_cell ~1.20`. Neither side
+can move: bumping `upodesh` would change the word list, and downgrading
+`read-fonts` would break the toolkit. 1.17 is the newest release whose graph
+resolves, so it is what the workspace takes.
+
+**Licensing.** Slint is `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR
+LicenseRef-Slint-Software-3.0`. `deny.toml` allows the royalty-free identifier
+and still refuses GPL-3.0, which is the whole point of the allow-list; the
+royalty-free arm asks for a visible attribution widget, and the About popup in
+`topbar.slint` carries Slint's own `AboutSlint`.
+
+**What it binds.** `avro-ui` now depends on `avro-core`, so the bar can write
+into a `Session` directly; the two crates do not cycle. The build script is
+always compiled but compiles the `.slint` files only when
+`CARGO_FEATURE_TOPBAR` is set, and a build dependency never reaches the
+artefact. The build script watches `topbar.slint` and every file in
+`ui/images/`, because the compiler embeds the SVG artwork and does not track
+the files it reads.
+
+**What would change it.** A shell that wants the bar in its own process would
+depend on `avro-ui` with `features = ["topbar"]`; a move to a different
+`once_cell` resolution would let Slint 1.19 back in.
+
+**Evidence.** `crates/avro-ui/ui/topbar.slint`, `ui/images/`, `build.rs`,
+`Cargo.toml` (the feature and the binary), `src/topbar.rs`, `src/main.rs`, and
+the `src/topbar_state.rs` tests
+(`the_bar_opens_on_the_originals_defaults`, `every_skin_has_a_name_and_can_be_chosen`,
+`the_layout_menu_offers_the_six_layouts_and_refuses_anything_else`,
+`the_bar_drives_a_session_and_reads_it_back`,
+`the_caps_setting_keeps_the_other_typing_settings`).

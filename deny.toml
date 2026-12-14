@@ -19,6 +19,16 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    # Slint is dual-licensed: GPL-3.0-only, or a royalty-free licence for a
+    # product that shows its about box. This project takes the royalty-free
+    # option and ships `AboutSlint`, which is what that licence asks for; the
+    # GPL arm stays off the list on purpose (R-D46).
+    "LicenseRef-Slint-Royalty-free-2.0",
+    # `libfuzzer-sys`, reached only through the Slint compiler's build
+    # dependencies, is `(MIT OR Apache-2.0) AND NCSA`. NCSA is the permissive
+    # University of Illinois licence, so it changes no obligation, and a build
+    # dependency never reaches the artefact.
+    "NCSA",
 ]
 # The allow-list is deliberately broader than today's dependencies: it is the
 # set of licences plan §2.1 permits, so an unused entry is expected, not a

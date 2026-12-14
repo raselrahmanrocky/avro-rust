@@ -1,0 +1,83 @@
+// Vector icons for the Top Bar (`docs/DECISIONS.md` R-D46).
+//
+// Every glyph is a stroked `Path` in a 24x24 view box, so one definition scales
+// to any button size and stays crisp on a HiDPI monitor. Nothing here is a
+// bitmap: the eleven skins differ in geometry and colour, not in artwork.
+
+/// The Avro emblem: a glassy blue orb with the Bengali letter অ.
+export component AvroEmblem inherits Rectangle {
+    in property <color> orb-top: #7cc4ff;
+    in property <color> orb-bottom: #1254a8;
+    in property <bool> is-flat: false;
+    in property <bool> is-hovered: false;
+    in property <color> flat-fg: #ffffff;
+
+    width: 18px;
+    height: 18px;
+
+    if !is-flat : Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: @linear-gradient(170deg, orb-top 0%, orb-bottom 100%);
+        border-width: 1px;
+        border-color: is-hovered ? #ffffffaa : #ffffff55;
+
+        // The Aero gloss: one translucent highlight across the top third.
+        Rectangle {
+            x: 3px;
+            y: 1.5px;
+            width: 12px;
+            height: 6px;
+            border-radius: 3px;
+            background: @linear-gradient(180deg, #ffffff99 0%, #ffffff00 100%);
+        }
+    }
+
+    Text {
+        text: "অ";
+        color: is-flat ? flat-fg : #ffffff;
+        font-size: is-flat ? 15px : 11.5px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// One stroked glyph, chosen by `name`.
+export component VectorIcon inherits Path {
+    in property <string> name;
+    in property <color> icon-color: #ffffff;
+    in property <length> stroke-size: 1.65px;
+
+    width: 14px;
+    height: 14px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+
+    fill: transparent;
+    stroke: icon-color;
+    stroke-width: stroke-size;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+
+    commands: name == "chevron"
+        ? "M 7 9 L 12 15 L 17 9"
+        : name == "keyboard"
+        ? "M 3 6 C 2.4 6 2 6.4 2 7 L 2 17 C 2 17.6 2.4 18 3 18 L 21 18 C 21.6 18 22 17.6 22 17 L 22 7 C 22 6.4 21.6 6 21 6 Z M 5.5 10 L 7 10 M 9.5 10 L 11 10 M 13.5 10 L 15 10 M 17.5 10 L 19 10 M 7 14.5 L 17 14.5"
+        : name == "layout-viewer"
+        ? "M 3 4 L 21 4 L 21 15 L 3 15 Z M 9 15 L 8 19 L 16 19 L 15 15 M 7 19 L 17 19 M 6 8 L 8 8 M 10 8 L 12 8 M 14 8 L 16 8 M 7 11.5 L 17 11.5"
+        : name == "mouse"
+        ? "M 12 2 C 8.7 2 6 4.7 6 8 L 6 16 C 6 19.3 8.7 22 12 22 C 15.3 22 18 19.3 18 16 L 18 8 C 18 4.7 15.3 2 12 2 Z M 12 6 L 12 10 M 6 10 L 18 10"
+        : name == "tools"
+        ? "M 14.7 6.3 A 1 1 0 0 0 14.7 7.7 L 16.3 9.3 A 1 1 0 0 0 17.7 9.3 L 21.4 5.6 A 6 6 0 0 1 13.5 13.5 L 6.6 20.4 A 2.1 2.1 0 0 1 3.6 17.4 L 10.5 10.5 A 6 6 0 0 1 18.4 2.6 Z"
+        : name == "web"
+        ? "M 12 2 A 10 10 0 1 0 12 22 A 10 10 0 1 0 12 2 Z M 2 12 L 22 12 M 12 2 A 4.5 10 0 0 1 16.5 12 A 4.5 10 0 0 1 12 22 A 4.5 10 0 0 1 7.5 12 A 4.5 10 0 0 1 12 2 Z"
+        : name == "help"
+        ? "M 12 2 A 10 10 0 1 0 12 22 A 10 10 0 1 0 12 2 Z M 9.2 9 A 2.8 2.8 0 0 1 14.8 9.8 C 14.8 11.6 12 12.2 12 14 M 12 17 L 12 17.6"
+        : name == "power"
+        ? "M 12 3 L 12 11 M 17.5 6.5 A 8 8 0 1 1 6.5 6.5"
+        : "M 6 6 L 18 18 M 18 6 L 6 18";
+}

@@ -10,11 +10,51 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+avro-core.workspace = true
 cosmic-text = "0.17"
 emojicon.workspace = true
 tiny-skia = "0.12"
+# The floating Top Bar (`docs/DECISIONS.md` R-D46) is an **optional** target.
+# `avro-tsf` links this crate into a text-service DLL, and a text service must
+# not carry a windowing toolkit, so Slint is off unless the `topbar` feature
+# asks for it.
+#
+# 1.17 is the newest release this workspace can resolve: 1.18 and later pull
+# `read-fonts`, which wants `once_cell ^1.21`, while `upodesh 0.4` (the shipped
+# Bangla dictionary, and the corpus's own data) pins `once_cell ~1.20`. Neither
+# side can move without changing the word list or the toolkit.
+# The bar's saved position is one key in the shell's settings file, so the
+# writer has to read and rewrite a JSON object (`src/topbar_position.rs`).
+serde_json = { workspace = true, optional = true }
+slint = { version = "1.17", optional = true, default-features = false, features = [
+    "std",
+    "compat-1-2",
+    # The window backend **and** its renderer. Both are needed: the
+    # `renderer-winit-*` convenience features only pick the renderer for a winit
+    # backend, they do not enable one, and a build with only those answers
+    # "No default Slint platform was selected" at run time.
+    "backend-winit",
+    "renderer-femtovg",
+] }
+
+[build-dependencies]
+# Always compiled, but it compiles the `.slint` files only when the `topbar`
+# feature is on: a build script cannot be feature-gated by Cargo, so the gate is
+# the `CARGO_FEATURE_TOPBAR` environment variable it reads. A build dependency is
+# not linked into the artefact, so this costs the text service no binary size.
+slint-build = "1.17"
 
 [dev-dependencies]
 # The preview example writes PNG files, so the encoder is a test-only feature:
 # a shell blits the pixels and never needs it.
 tiny-skia = { version = "0.12", features = ["png-format"] }
+
+[features]
+default = []
+# Builds the Top Bar window and its `avro-topbar` binary.
+topbar = ["dep:slint", "dep:serde_json"]
+
+[[bin]]
+name = "avro-topbar"
+path = "src/main.rs"
+required-features = ["topbar"]

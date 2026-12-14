@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+  <defs>
+    <linearGradient id="exOverTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8B7378" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#544247" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="exOverBot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A090C" stop-opacity="0.90"/>
+      <stop offset="60%" stop-color="#5E1922" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#A84A55" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="2" width="28" height="26" rx="2.2" fill="#12090B"/>
+  <rect x="2" y="3" width="26" height="11.5" rx="1.2" fill="url(#exOverTop)"/>
+  <rect x="2" y="14.5" width="26" height="12.5" rx="1.2" fill="url(#exOverBot)"/>
+  <rect x="1.8" y="2.8" width="26.4" height="24.4" rx="1.5" fill="none" stroke="#CFB8BC" stroke-width="0.9" stroke-opacity="0.85"/>
+</svg>
