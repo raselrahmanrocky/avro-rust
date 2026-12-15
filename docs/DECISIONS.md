@@ -47,6 +47,7 @@ cannot see.
 | R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
 | R-D45 | Every "the user moved on" signal finishes the word and takes the card away | in force |
 | R-D46 | The Top Bar is an optional Slint target, and its state needs no display | in force |
+| R-D47 | A skin is a `.avroskin` file, detected by content, and the default is a trace of the original | in force |
 
 ---
 
@@ -2400,3 +2401,695 @@ the `src/topbar_state.rs` tests
 `the_layout_menu_offers_the_six_layouts_and_refuses_anything_else`,
 `the_bar_drives_a_session_and_reads_it_back`,
 `the_caps_setting_keeps_the_other_typing_settings`).
+
+
+## R-D47: A skin is a `.avroskin` file, detected by content, and the default is a trace of the original
+
+**Decision.** The Top Bar is skinnable, and a skin is **one file** with the
+`.avroskin` extension in one of two formats, told apart by **content** — never by
+name or extension:
+
+- **vector** — a valid SVG document whose layout manifest is a foreign-namespace
+  `<avro:skin>` inside `<metadata>` (`docs/SKIN_FORMAT.md` §3);
+- **legacy v5** — the Delphi document whose `AvroKeyboardVersion` is `5`,
+  whatever its root element is called, with base64 BMP images in text nodes.
+
+The format is decided by `sniff`, the readers live in `crates/avro-ui/src/skin/`
+behind a new **`skin`** feature (`parse + rasterise`, no windowing), and the bar
+is `topbar`, which implies `skin`. `avro-tsf` links this crate into a text
+service, so the rasteriser (`resvg`/`usvg`/`roxmltree`/`base64`) is optional and
+never in the normal dependency graph:
+`cargo tree -p avro-tsf -i resvg -e normal` prints nothing. The *unfiltered*
+command does print a chain through `slint-build`; that is a build dependency and
+never reaches the artefact.
+
+**Why the manifest lives in `<metadata>.** A skin has to be both a document a
+designer can open and a layout a program can read. `<metadata>` is legal SVG
+1.1/2 content, every renderer ignores foreign-namespace children there, and the
+manifest is therefore invisible to the drawing while being first-class to the
+reader. The alternative — a sidecar file, or a custom binary chunk — makes the
+file either not-an-SVG or not-a-skin, and both were rejected.
+
+**Why the rasteriser is a separate feature.** `avro-tsf` is loaded into every
+process that focuses a document; giving it a graphics stack to draw nine 30×30
+icons is the same mistake R-D46 rejected for Slint. The `skin` feature is what
+the CLI's `skin pack/check/diff/trace` and the headless tests build with, and it
+is the boundary the tree gate measures.
+
+**Why the default is traced rather than redrawn.** "Pixel-perfect" is a
+measurement, and a hand-drawn replacement is a guess until it has been diffed.
+`trace` turns the legacy BMPs into runs — one `<path>` per colour, merged
+downward, integer coordinates — so the default skin is bit-exact at 1× **by
+construction** and the twelve shipped skins were verified picture by picture:
+32 pictures each, 0 differing pixels. It is a compatibility bridge, not a size
+win: a traced file is 0.4× to 4.8× its BMP, depending on how much of it is flat
+colour.
+
+**Deviations from the plan.** `PROMPT_VECTOR_SKINS.md` is the plan; where the
+implementation is deliberately different, the code is the better design and the
+plan is amended:
+
+1. **The bar's nine controls are a repeater over a model**, not nine explicit
+   elements as §11 of the plan asked. The behaviour stays per id — the model
+   carries `id`, and the controller dispatches on it — but the geometry, the hit
+   rect and the picture are skin data, and nine hand-written elements would each
+   have to duplicate the same three. The built-in bar is the model's default, so
+   the shipped look is unchanged.
+2. **A picker window, not a disabled menu row.** The plan offered "tray balloon
+   or menu row" for a skin failure; the notice is one `eprintln!` line plus a
+   **disabled row at the top of the picker**, which is where a user who cares is
+   already looking.
+3. **The preview is a row of the traced sheet.** The plan's §8.4 did not say
+   whether `<Preview>` is traced; it is a full-bar picture and skipping it would
+   leave the picker with no thumbnail for a traced skin. The sheet holds 32
+   pictures, not 31.
+4. **The scale-factor change is polled.** Slint 1.17 exposes no application hook
+   for `ScaleFactorChanged` — the variant exists, but only the backend's own
+   tests dispatch it — so the controller compares `window().scale_factor()`
+   twice a second. It is the supported way to notice the change, not a stopgap.
+5. **`AVRO_SKIN` is a startup-only debug override.** It loads a file without
+   touching settings, and it is never written back: a development affordance must
+   not become a preference the user cannot see.
+6. **The shell binds the picker; nothing polls.** `bind_picker(&Rc<Self>)` wires
+   the Tools menu's request straight to `open_picker` and each row's `chosen(id)`
+   straight to `set_skin`, in the style of `bind_session_callbacks`. An earlier
+   draft exposed `take_picker_request` / `take_pending_skin` and a 150 ms timer in
+   the binary; that is a demo loop a real shell would copy, so it is gone.
+7. **The picker caches previews and sizes itself to them.** Twelve previews cost
+   ~0.6 s in release (4.7 s in debug) on the shipped skins, so each is rendered
+   once, keyed by `(id, scale)` and invalidated by an `id + length + mtime`
+   signature. The window is as wide as the widest preview plus padding —
+   `Avro Vista` is 339, so 351, never 310 — because a narrower window clips and
+   shrinking would be the resampling the format forbids.
+8. **The 2× test changed shape once it was measured.** The plan asked that a 2×
+   render differ from a nearest-neighbour doubling. For the *traced* default it
+   does not, and cannot: every subpath is an integer rectangle, so 2× is the same
+   geometry at double resolution and a box reduction returns the 1× bytes exactly
+   (measured channel delta 0). "Rasterised, not upscaled" is proved on a curved
+   fixture instead, and the traced default asserts the exact doubling.
+
+**What it binds.** `avro-ui` gains the `skin` feature and depends on `avro-ui`
+being built with it for `topbar`; `avro-cli` depends on `avro-ui` with `skin` for
+the four `skin` subcommands. The bar's window size, control rects, hit rects and
+pictures now come from the loaded skin, with the compiled-in artwork as the model
+default — a fresh install and a deleted skin directory both draw the same bar.
+
+**What would change it.** A picker that can install skins would need a write path
+into the user's directory (`%APPDATA%\Avro\skins`, created on demand); a skin
+format version 2 would bump `<avro:skin version>`; and a rasteriser change would
+fail the golden tests by design, because the artwork is only pixel-perfect for a
+pinned `resvg`/`usvg`/`tiny-skia`.
+
+**Evidence.** `docs/SKIN_FORMAT.md`; `crates/avro-ui/src/skin/{sniff,scan,choice,manifest,render,legacy,bmp,cache,types}.rs`;
+`crates/avro-cli/src/skin/{pack,check,diff,trace,write,toml}.rs`;
+`crates/avro-ui/ui/topbar.slint` and `src/topbar.rs`; the tests
+`skin::sniff`, `skin::scan::the_earlier_directory_shadows_the_same_id_and_format_only`,
+`skin::choice::a_broken_vector_file_falls_back_to_the_classic_one_with_a_notice`,
+`render::at_one_to_one_every_pixel_is_exact`,
+`bmp::sixteen_bit_uses_the_files_own_5_5_5_masks`,
+`topbar::hovering_then_pressing_renders_each_state_once_and_no_more`, and the
+measured acceptance: twelve shipped skins traced to 32 pictures each, 0 differing
+pixels at 1×, `check` 384 rows with 0 problems, `trace` byte-identical twice.
+
+## R-D48: The Settings dialog is an optional Slint target that draws the original's own controls
+
+**Decision.** The "Customize Avro Keyboard" dialog is
+`crates/avro-ui/ui/settings.slint` — one window and its seven pages — behind the
+**`settings` feature**, the same optional-target rule as the bar (R-D46): a text
+service links this crate and must not carry a windowing toolkit. `src/settings.rs`
+is the window's Rust face and `examples/settings_shot.rs` renders it, because a
+dialog this size can only be judged by eye.
+
+Nothing in the file comes from `std-widgets`. The original is a Win32 dialog: an
+accent-filled 14px check box, a 14px radio whose rim and 6px dot are `#0067c0`
+when picked, an etched group box whose caption sits *on* the top edge over a
+patch of window background, a 137x31 selected row with a 3x18 accent bar, and a
+footer of measured button widths. No toolkit draws that, so the file draws it:
+`Cb`, `Rb`, `Fieldset`, `Btn`, `Select`, `Slider`, `SideItem`, `Tick`, `Gear`,
+`BarPreview` and the `TitleBar` with its caption glyphs are its own components,
+and they *are* the design.
+
+The geometry is measured, never composed. Every number came from a screenshot of
+the original at 1x (`target/settings-ref/` is the scratch copy, not committed):
+the window is 604x438 in `#f3f3f3` inside a 1px `#dcdcdc` frame; the title bar is
+30px with a 16px accent disc at x12 and caption glyphs centred on x503, x541 and
+x577; the heading row is a 28px disc at (17, 42), a 15px bold caption at x57 and
+a 78x25 Help button at x509; the page list is 152x312 at (15, 79) with 34px rows
+and the current row's label 7px further in than the others, exactly as the
+screenshot shows; the content column hangs at (178, 87) as a 403-wide board; a
+check box's label is 21px in from the box, rows are 16px apart for check boxes
+and 21px for radios; the footer's buttons are 74/76/76px, 24px tall, ending at
+x587. The controls are absolutely positioned for the same reason the bar's skins
+are (`themes.slint`): a fixed-size board keeps the original's own gaps.
+
+Two numbers are the state's, not the design's. The whole dialog is one
+`export global Settings` — one property per option, plus the two string arrays
+the page list and the heading are made of — so any component can read and write
+it without threading a property through seven pages. The component itself
+exposes only `active-tab` (two-way bound to the global) and the three callbacks
+`apply-settings`, `cancel-dialog` and `open-help`. The six pages the reference
+does not show (Interface, Global Hotkeys, Locale/Language, Avro Phonetic, Fixed
+Layouts, Global output) are laid out on the same rhythm and carry the controls
+the original's seven panes carry.
+
+The build script compiles the file with `compile_with_output_path`, not
+`compile_with_config`. The latter names its output through
+`SLINT_INCLUDE_GENERATED`, and a build script can only point that variable at one
+file — so the second window would silently take the first one's module.
+`src/settings.rs` includes `$OUT_DIR/settings.rs` by path instead, which keeps
+`topbar` and `settings` independent: either can be built alone, and building both
+still gives each window its own generated module.
+
+Four deviations, each deliberate:
+
+1. **The frame is the platform's in a real window.** The reference's title bar —
+   the icon, the caption and the Windows 11 minimize/maximize/close glyphs — is
+   the operating system's frame around the dialog, not the dialog, and the
+   rounded corners are that frame too. A real window therefore sets
+   `native-chrome` and shows only the body, 604x407; drawing the bar as well
+   would show two title bars, which is exactly what the first live run did. The
+   drawn bar stays for the renderer with no display, which has no frame to
+   borrow and has to draw the whole window to be compared with a screenshot.
+2. **The text is rasterised by the machine, not by ClearType.** 98.9% of the
+   pixels that differ from the screenshot are within 2px of an ink pixel; every
+   box, rule, accent region and text position matches within a pixel.
+3. **The Interface page's preview is the real bar.** It composes the shipped
+   `ui/images/wmp11` artwork at the bar's own coordinates, so the preview cannot
+   drift from the bar it is previewing — a drawing of a bar could.
+4. **`design-width` / `design-height` are exported.** Slint reports a window's
+   size only once a platform has given it one, and `examples/settings_shot.rs`
+   has to size its buffer before the first frame; exporting the two numbers keeps
+   one source of truth instead of a second copy in the harness.
+
+**What it binds.** `avro-ui` gains the `settings` feature (`dep:slint` only — the
+dialog needs no skin machinery) and the `settings-shot` feature, which adds
+`slint/renderer-software` for the example. The gates job compiles and renders it
+on all three platforms: a feature-gated target is invisible to
+`cargo test --workspace`, which is how the Top Bar's own `.slint` file rots.
+
+**What would change it.** A page that needs a control the file does not have — a
+tree, a list with columns — would add one component, not pull in `std-widgets`.
+Where the options are remembered is R-D49.
+
+**Evidence.** `cargo run -p avro-ui --features settings-shot --example
+settings_shot -- --out target/settings-shot/all.png --tab all` writes seven
+604x438 PNGs plus a 4306x456 montage (471 to 1560 distinct colours per page, and
+a warning on stderr if a page comes out uniform). `cargo run -p avro-ui --features settings --example settings_live -- --settings scratch.json` opens the same file in a real window: measured client area 604x407, one title bar, every control where the screenshot puts it. Against the reference
+screenshot the render agrees on every blue anchor to the pixel — title icon
+x12..27 y7..22, heading disc x17..44 y42..69, check box x195..208 y108..121, radio
+dot x217..230 y209..222, Ok button x347..420 y402..425, page-list accent bar
+x27..29 y93..110 — with 5.93% of pixels differing by more than 16, 98.9% of them
+
+> **Updated by R-D52.** That agreement holds for the five-group General page of
+> the reference. R-D52 grew the page to nine groups (the original's full
+> registry schema), so it is now two columns and tab 0 differs from the
+> screenshot by 8.77 % instead of 5.93 %. The other six pages and every measured
+> control anchor are unchanged.
+within 2px of an ink pixel, and a mean absolute error of 5.46. The render is what
+found the two bugs worth recording: a `Path` with a `width` but no `viewbox`
+scales its bounding box to fit (the tick was drawn across the whole check box),
+and `MinimalSoftwareWindow` never sizes itself (the first harness run wrote a 1x1
+PNG).
+
+## R-D49: The dialog's options are one key of the shell's settings file, and only Apply writes it
+
+**Decision.** Every option the dialog edits is stored in
+`%APPDATA%\Avro\settings.json` under the **`dialog`** key, beside the Top Bar's
+`topbar` (R-D46) and the card's `theme` (R-D41):
+
+```json
+{"theme": "dark",
+ "topbar": {"x": 1180, "y": 0, "skin": "Default"},
+ "dialog": {"start_with_windows": true, "startup_run_mode": "last-used",
+            "transparency_level": 114, "bangla_locale": "bangladesh"}}
+```
+
+`src/settings_file.rs` owns that key and holds **no Slint type**, so a headless
+tool can read the options the dialog saved without linking a windowing toolkit;
+that is why it is the `settings-file` feature and `settings` is
+`settings-file` plus Slint. `src/settings.rs` is the bridge: `apply` copies a
+`DialogSettings` into the window, `collect` copies the window back out.
+
+The merge rules are `topbar_position.rs`'s, for the same reasons: a save reads
+the file, edits the `dialog` object **in place**, and renames a temporary file
+over the target. Saving the dialog cannot delete the bar's position or the
+card's theme, a key inside `dialog` that this version does not know survives, and
+a crash cannot leave half a settings file behind. A missing file, a file that is
+not JSON, a `dialog` that is not an object and a field of the wrong shape each
+cost only that field.
+
+**Apply is the only button that writes.** Cancel and the close button put the
+last saved options back (`bind_settings_file`), and `Ok` applies and then closes.
+Until Apply is pressed the changes are the dialog's alone, which is what three
+buttons labelled Ok / Cancel / Apply have to mean; saving on every click would
+make Cancel a lie.
+
+Options are **ids, not display names or control labels**: `"aero7-dark"`, not
+`"Aero7 dark"`, for the reason R-D47 gives; `"tray"`, not the radio's index. An
+id this build does not know reads as the documented default, never as an error:
+the file is edited by hand as often as by the program, and `"startup_run_mode":
+"from-the-future"` must not stop the dialog from opening. A transparency level
+outside `0..=255` is clamped, because `900` is a typo, not a request.
+
+Two lists are the `.slint` file's, and the bridge reads them out of the window
+rather than carrying a copy: `skin-ids` / `skin-labels` (so the file stores the
+id while the combo shows the label) and `hotkey-choices` (one list for all five
+hotkey combos, so a key is stored by name — `"F9"` — and a reordering of the
+combo cannot change what a saved key means). The radio buttons and the two
+remaining combos stay indexed, because their choices *are* their order; that
+order is the order of the `…::ALL` constants in `src/settings_file.rs`, and the
+`.slint` file says so where the properties are declared.
+
+`DialogSettings::default()` is what a fresh profile means — start with Windows,
+show the splash, run as the UI mode used last time, transparency 114, Bangladesh.
+It is the value `load` falls back to field by field, and a test pins it, because
+a change there changes what every user without a settings file reads.
+
+**What it binds.** `cargo test -p avro-ui --features skin,settings,settings-shot
+--lib` covers the file's rules and the bridge. The bridge's one possible defect
+is a field copied into the window and not out of it (or the reverse), which no
+amount of reading the two functions finds reliably, so a test passes a
+`DialogSettings` where no field holds its default through a window and asserts
+it comes back equal — the same technique the JSON round-trip test uses. That
+test found a real bug before it shipped: the shared `hotkey-choices` list did
+not contain `F12`, so five saved hotkeys all loaded as `F9`.
+
+**What would change it.** A shell that wants the options without a roaming
+folder would read them from somewhere else and pass the path in; `settings_path`
+is the only place the location is decided. A dialog that gained more than one
+"restore" level (a per-user and a per-machine profile) would need the merge to
+understand layers, not another key.
+
+**Evidence.** `crates/avro-ui/src/settings_file.rs` and its nine tests —
+`every_option_survives_a_save_and_a_load`, `every_choice_round_trips_its_id_and_its_index`,
+`the_defaults_are_the_documented_ones`,
+`saving_the_dialog_does_not_delete_the_bar_or_the_theme`,
+`a_partial_file_keeps_the_defaults_for_what_it_does_not_name`,
+`a_broken_settings_file_reads_as_defaults_and_is_repaired`,
+`an_unknown_option_reads_as_the_default_rather_than_failing`,
+`a_transparency_level_outside_the_range_is_clamped`,
+`a_missing_folder_is_created`; `crates/avro-ui/src/settings.rs` and its test
+`every_option_survives_a_trip_through_the_window`; `ui/settings.slint`'s exported
+`Settings` global, which carries the options, the shared lists and the
+page index. Measured: `cargo test -p avro-ui --features skin,settings,settings-shot
+--lib` — 189 passed, 0 failed; tab 0 of the render is unchanged by the new
+plumbing (15691 pixels differ from the reference screenshot by more than 16,
+98.9% of them within 2px of a text glyph, mean absolute error 5.46).
+
+## R-D50: The Top Bar's menus and the Settings dialog change one record, and the bar is a view of it
+
+**Decision.** The original Avro Keyboard offers the same dozen options twice: as
+check boxes and radio buttons in the Settings dialog, and as Tools-menu entries.
+Both are kept, and they are wired to **one record**, not to each other:
+
+```
+  Tools menu ─┐
+              ├─▶ DialogSettings ──▶ Top Bar window ─▶ what the user sees
+  Dialog ─────┘         │
+                        └──▶ settings.json (`dialog` key, R-D49)
+```
+
+So `src/shell_options.rs` is the only table that turns a menu label into a change
+of `DialogSettings` (`menu_command`), and `src/shell.rs` is the only thing that
+applies the record to a running bar (`apply_to_bar`). Neither reads the bar to
+decide what to do, which is what makes a check mark and a check box incapable of
+disagreeing. `Settings` (the `.slint` global) holds no state of its own: it is
+where the dialog renders the record.
+
+The four "… Options" entries are ways *into* the dialog rather than switches:
+*Options…* opens it at General, *Change Skin…* at Interface, *Avro Phonetic
+Options* at Avro Phonetic, *Fixed Keyboard Layout Options* at Fixed Layouts. The
+other entries flip the option of the same name, and the bar's menu rows now carry
+`has-check`/`checked` bound to the record, so the menu shows the dialog's state.
+
+**The skin is one choice in two places.** The Interface page's combo is filled at
+startup from `skin::discover()` — the same inventory, in the same order, by the
+same ids as the Tools menu's picker — and applying an id calls the picker's own
+`set_skin`, so both select the same skin and both persist it under the bar's
+`topbar.skin` (R-D46). The list has to be filled *before* the file is loaded: the
+saved value is an id, and turning an id into the combo's index needs the list.
+Loading first leaves the combo on its first entry and the bar on its old skin —
+which is the bug the first live run of this wiring had.
+
+The reverse direction is reconciled when the dialog opens: the picker writes the
+bar's key, so *Options…* re-reads that key into the record first. Without it,
+picking a skin from the bar and then pressing Apply would put the old skin back.
+
+Three behaviours are inherited rather than reinvented:
+
+1. **A skin that cannot load is not remembered.** *Resolve and load first, then
+   persist* is R-D46's rule for the picker, and the dialog's choice goes through
+   the same function, so a typo in a hand-edited file changes nothing and is not
+   written back.
+2. **Only Apply writes the dialog's key.** A menu switch writes too, because a
+   menu is not a dialog with a Cancel button — there is nothing to cancel.
+3. **Output mode and Caps Lock write back.** The bar switches those two on its
+   own (its Tools-menu rows), so their callbacks write the record; otherwise the
+   next Apply would quietly undo a click the user just made.
+
+One thing is deliberately **not** wired, and a shell that needs it knows why:
+
+* **Hotkeys, locale, phonetic and fixed-layout behaviour** are stored and are
+  *not* engine rules this crate owns: `avro-core` decides what a keystroke means,
+  and a shell reads `DialogSettings` from the file to configure its session.
+  The dialog is where they are edited, not where they are enforced.
+
+(Transparency was in this list when R-D50 was written. R-D53 wired it: the bar is
+made a layered window and given the stored alpha.)
+
+**What it binds.** `topbar` now implies `settings-file` (the bar needs the option
+record's types), and `src/shell.rs` exists only when both `topbar` and `settings`
+are on. The `avro-topbar` demo calls `shell::attach` and `shell::bind_session`;
+run it with `cargo run -p avro-ui --features topbar,settings --bin avro-topbar`.
+
+One defect was fixed beside this work: the bar's `PositionStore` read
+`AVRO_SETTINGS` and then wrote the real profile anyway. It now reads and writes
+`settings_file()`, so a harness — or a run with a scratch profile — cannot touch
+the user's file.
+
+**What would change it.** A shell that stores options per user rather than per
+file would pass a different path to `shell::attach`; a menu that needs an option
+the table does not know is a row in `menu_command` and a property on the bar,
+never a second source of truth.
+
+**Evidence.** `cargo test -p avro-ui --features topbar,settings,settings-shot
+--lib` — 222 passed. The wiring test
+`shell::tests::the_menu_and_the_dialog_change_one_record_and_the_bar_follows`
+drives the real Slint callback (`invoke_menu_command`) with no display and
+asserts, in one run: the Interface combo holds the list the shell supplied; a
+saved skin id resolves to the entry it names; a Tools switch ("Character mode")
+moves the bar's property, the dialog's record **and** the JSON file together; an
+"… Options" entry opens the dialog on the page it names; pushing the record
+reaches the bar; a skin picked by the bar is taken into the dialog when it opens;
+and an unloadable skin is not written to the bar's key. Measured end to end on
+this machine, with `AVRO_SKIN_DIR` pointed at a traced `.avroskin` and a scratch
+`AVRO_SETTINGS`: the bar drew that skin from the profile's `dialog.skin`, and the
+profile gained `topbar.skin: "default"` while `%APPDATA%\Avro\settings.json` was
+left exactly as it was. The dialog's render is unchanged by all of this — tab 0
+still matches the reference screenshot to the pixel measurements R-D48 records.
+## R-D51: The bar's edge is a magnet and a floor, and its hints and menus follow the original
+
+**Decision.** Three behaviours the directive asked for are settled from what the
+original actually does (`docs/REVERSE_ENGINEERING.md` §2–§3a) rather than from
+the directive's own numbers.
+
+**The top edge is a magnet and a floor.** `topbar_position::snap` docks the bar at
+`y = 0` when a drag puts it at the edge or within **20 px** below it, and clamps
+anything above the edge to 0 — the original has no vertical freedom at all (it
+stores only `TopBarPosX` and its window measured `y = 0`), so a bar cannot be
+above the screen. One predicate, `is_docking`, answers both questions, because the
+hint the window draws while dragging and the position a release takes must not be
+able to disagree. The magnet works *during* the move, not only on release, and a
+release re-snaps the stored position so the file and the window hold the same
+number. 20 px is this project's number; the doc says so.
+
+**Hints are the original's sentences.** Delphi shows them in a `THintWindow`, a
+21 px panel of its own; `ui/topbar.slint` draws the same 21 px strip under the
+bar in the tooltip colours, and `topbar::hint_for` returns the strings extracted
+from the binary (`Drag to move TopBar. Click for menu.`, `Click here to start
+Bangla typing`, `View current keyboard layout with Layout Viewer.`, `Click and
+type Bangla with Avro Mouse (onscreen Bangla keyboard).`, `Help menu`). The mode
+button's hint follows the mode, because it describes what a click will do. A popup
+menu takes precedence over a hint, which is why `extra-height` checks the menu
+first. The hint appears on hover and goes on press, never on the bar's background.
+
+**The layout list is the installed files, and a layout row has its own menu.** The
+menu was a hard-coded six labels and was **wrong**: it listed `Avro Phonetic
+(English to Bangla)`, which is not a file, and omitted `Bijoy Layout` and `Kyo
+Arabic Easy (Arabic Phonetic)`, both of which ship — and `Bijoy Layout` is the
+machine's `DefaultLayout`. `topbar::discover_layouts` now reads
+`%PROGRAMDATA%\Avro Keyboard\Keyboard Layouts`, keeps the built-in phonetic mode as
+the first row, normalises `Munir_Optima__uni_` to `Munir Optima` with
+`layout_label`, sorts the rest, and never returns an empty menu (a missing
+directory leaves the built-in row). `AVRO_LAYOUT_DIR` is the harness seam, like
+`AVRO_SKIN_DIR`, so a test owns its own world.
+
+Right-clicking a layout row opens the five actions the directive names — `Edit`,
+`Export`, `Check For Update`, `Read Description`, `Delete` — as a second panel
+beside the list (Windows opens a context menu where the pointer is, not as a
+submenu). `MenuRow` gained a `right-clicked` callback for that, and
+`bind_layout_commands` hands `(action, layout)` to the shell: the bar does not
+edit or delete a file itself, because the files belong to a layout editor that
+does not exist yet.
+
+**What it binds.** `ui/topbar.slint`'s `extra-height` now derives the layout menu's
+height from `layouts.length` instead of a constant, so a bar with seven layouts
+does not clip the eighth row. The bar still reports **nine controls** (eight icons
+plus the text mode button) and the dialog's render is unchanged.
+
+**What would change it.** A per-monitor magnet needs the monitor under the pointer,
+which Slint 1.17 does not expose; the snap is therefore against the top of the
+virtual screen, which is the primary display's edge, and a second monitor above it
+would need a platform query. A real layout editor would take over the five context
+actions; the hook already carries which layout they were invoked on.
+
+**Evidence.** `topbar_position::tests` (`a_drag_near_the_top_edge_docks_flush`,
+`the_top_edge_is_a_floor_even_far_away`, `the_docking_hint_and_the_drop_agree`,
+`a_snapped_position_is_already_snapped`) and `topbar::tests`
+(`a_layout_file_stem_becomes_the_menu_label`,
+`the_layout_menu_is_the_installed_files_after_the_built_in_mode`,
+`a_missing_layout_directory_still_offers_the_built_in_mode`,
+`every_control_has_a_hint_and_the_mode_hint_follows_the_mode`). Measured: 230
+tests pass; `cargo fmt --all -- --check` clean; `cargo clippy --all-targets
+--features topbar -- -D warnings` clean; `--report` still lists nine controls; the
+dialog's tab 0 render is still 604x438 with the same 471 distinct colours and the
+same 5.93 %/5.46 agreement with the reference screenshot.
+
+## R-D52: The dialog's options are the original's registry schema, one field per key
+
+**Decision.** The Settings dialog no longer carries the eleven options the
+reference screenshot showed; it carries **55**, one for every key the original
+engine actually stores (`docs/REVERSE_ENGINEERING.md` §2), plus two this project
+needs and the original answers elsewhere. The model is the schema: adding an
+option means adding a registry key's counterpart here, not inventing a widget.
+
+`DialogSettings` went from 36 to 55 fields in this pass. What came in, with the
+registry key it mirrors and its default:
+
+| Field | Key | Default |
+|---|---|---|
+| `show_startup_wizard` | `DontShowStartupWizard` (`NO`) | `true` |
+| `app_theme` (`windows`/`light`/`dark`) | `AppThemeMode` (`WINDOWS`) | `windows` |
+| `show_layout_switch_notification` | `ShowLayoutSwitchNotification` | `true` |
+| `show_ansi_switch_notification` | `ShowAnsiSwitchNotification` | `true` |
+| `hotkey_ansi_version_switch` | `AnsiVersionSwitchKey` | `CTRL + SHIFT + F12` |
+| `follow_caret` | `FollowCaretByDefault` | `true` |
+| `save_candidate` | `SaveCandidate` | `true` |
+| `add_to_phonetic_dict` | `AddToPhoneticDict` | `true` |
+| `caret_sniffer` | `EnableCaretSniffer` | `true` |
+| `ansi_version` | `AnsiVersion` (`V5 …`) | `v5` |
+| `unicode_toggle_shortcut` | `UnicodeToggleShortcut` | `false` |
+| `ansi_toggle_shortcut` | `ANSIToggleShortcut` | `false` |
+| `default_layout` | `DefaultLayout` (`Bijoy Layout`) | the phonetic mode |
+| `show_layout_on_top` | `ShowLayoutOnTop` | `true` |
+| `layout_viewer_size` (25–200 %) | `LayoutViewerSize` (`80%`) | `80` |
+| `tray_hint_show_times` (0–10) | `TrayHintShowTimes` | `2` |
+| `top_hint_show_times` (0–10) | `TopHintShowTimes` | `2` |
+| `snap_to_top` | *this project's* (R-D51) | `true` |
+| `topbar_always_on_top` | *this project's* | `true` |
+
+**Transparency is a percentage, because the original's is.** `transparency_level`
+is now `u8` in **0..=100** with default **80**, not the 0..=255 the mock-up drew:
+the engine stores `TopBarTransparencyLevel = 80` and means 80 %. A hand-edited
+`900` clamps to 100 and `-3` reads as the default; the two project-only fields
+above are documented as such in the model rather than mirroring a key.
+
+**The ANSI encodings are files, not an enum.** `settings_file::ansi_dir` finds
+`%PROGRAMDATA%\Avro Keyboard\AnsiMapping` (with `AVRO_ANSI_DIR` as the harness
+seam), and `ansi_version_ids` lists the seven `.AvroEnco` files as `v1`…`v7` with
+their full names as labels. The dialog's combo is filled from that list, so the
+selector offers what is installed rather than a hard-coded five.
+
+**The lists are filled before the file is read.** `ansi_version` is an id and
+`default_layout` is a label, so `shell::attach_with_choices` — like it already did
+for skins — sets `set_ansi_versions` and `set_layout_choices` **before**
+`settings::load`. A setter given an empty list leaves the combo's documented
+default rather than blanking it.
+
+**The General page is now two columns, and that is a visible change.** Nine groups
+(the reference's five plus app theme, Top Bar behaviour and the wizard) cannot fit
+the page's 403x302 at the reference's spacing without shrinking controls, so the
+page is two columns (240 + 9 + 154) with the original's five groups on the left
+and the three new ones on the right. Controls keep the reference's 14 px boxes,
+12/13 px Segoe UI and 22 px row pitch; only the boxes are narrower and some labels
+are shorter ("Start with Windows"). Every other page kept its layout, with the
+Global Hotkeys rows at a 45 px pitch and the two lower Avro Phonetic groups side
+by side. Measured after the change: no page's content reaches below y=379 in a
+content box that ends at y=389, and no page ink is right of x=580.
+
+**What it binds.** The dialog's render no longer matches the reference screenshot
+on tab 0 (8.77 % of pixels against 5.93 % before, and the R-D48 note says so). The
+six other pages, the measured control anchors and the Top Bar are unchanged. The
+JSON gained 19 keys; an old file loads with the new fields at their defaults and
+saves back complete, because `settings_in` is field-by-field and `write_fields`
+writes every field.
+
+**What would change it.** `close_button_mode` still carries the mock-up's third
+option (`ask`) beside the original's two (`MINIMIZE TO TRAY`, `EXIT`); dropping
+`ask` would make the dialog match the engine exactly and lose a behaviour this
+project already had. A layout editor would make `default_layout` a picker over
+installed layouts rather than a label the shell fills.
+
+**Evidence.** `crates/avro-ui/src/settings_file.rs` (55 fields; the round-trip
+test pins every field non-default, so a field added to the struct but not to the
+file fails), `crates/avro-ui/src/settings.rs` (`apply`/`collect`/`set_ansi_versions`
+/`set_layout_choices`), `ui/settings.slint` (every field has a control; the
+`.slint` defaults are asserted equal to `DialogSettings::default()`), and
+`settings_file::tests::the_ansi_encodings_are_discovered_as_ids_and_labels`.
+Measured: `cargo test -p avro-ui --features skin,settings,settings-shot --lib` —
+195 passed before integration, **231** with the TopBar work merged; `cargo fmt
+--all -- --check` clean; `cargo clippy --all-targets --features
+topbar,settings,settings-shot -- -D warnings` clean; seven 604x438 pages render,
+each with 9,383–15,843 dark-ink pixels and 395–1,560 distinct colours; `--report`
+still lists nine TopBar controls. A script cross-checks that every field is
+declared, bound, applied, collected and persisted: "55 fields, every field is
+declared, bound and persisted".
+
+## R-D53: The bar fades by becoming a layered window, and only while it is idle
+
+**Decision.** The transparency setting is applied for real. The original bar
+measured `WS_EX_LAYERED` (`docs/REVERSE_ENGINEERING.md` §3) and stores
+`TopBarTransparencyLevel = 80`; Slint 1.17 has no per-window opacity and does not
+hand out the native handle, so `src/topbar_transparency.rs` does both missing
+halves itself:
+
+* **The alpha is arithmetic, not drawing.** `alpha_for` maps the stored
+  percentage to the byte `LWA_ALPHA` takes (`80 % → 204`, `0 → 0`, `> 100 → 255`),
+  and `alpha_for_state(active, fade, percent)` is the single rule for what the
+  bar's opacity should be: an active bar, or a bar with the fade switched off, is
+  always 255.
+* **The window is found by title, and made layered before it is faded.** Slint's
+  window is a plain topmost popup with no `WS_EX_LAYERED`, and
+  `SetLayeredWindowAttributes` does nothing to a window without it, so `apply`
+  first adds the bit with `SetWindowLongW(GWL_EXSTYLE, … | WS_EX_LAYERED)` and
+  then sets the alpha. Nothing private is reached for: the handle comes from
+  enumerating **this process's** windows for the title this crate itself sets
+  ([`WINDOW_TITLE`]), through three `user32`/`kernel32` imports rather than a new
+  `windows`-crate dependency. Off Windows `apply` answers `false` and the bar
+  keeps full opacity, because compositing elsewhere is not this project's claim.
+
+**"Idle" is two facts, not a guess.** The bar reports the pointer entering and
+leaving its own row (`hover-changed`) and a menu opening and closing
+(`menu-changed`); the controller keeps the pair in `Activity` and recomputes the
+alpha from it. Either one makes the bar fully opaque, so moving the pointer onto
+the bar, or opening any menu, restores it, and leaving both fades it again. The
+alpha is applied once at startup and once again 400 ms later, because the native
+window does not exist until the platform maps it — without that second call a bar
+that is idle from the first frame would stay opaque until something happened to
+it.
+
+**The setting reaches it through the one path that already existed.** Nothing new
+was added to the wiring: `shell_options::apply_to_bar` now also sets
+`ui.semi-transparent` and `ui.transparency-percent` and then calls
+`AvroTopBarController::refresh_transparency`, and the dialog's Apply already calls
+`apply_to_bar` (R-D50). So changing the slider and pressing Apply fades the bar
+immediately, with no restart.
+
+The same repair makes the bar the *kind* of window the original's is. Slint opens
+a plain topmost popup with `WS_EX_APPWINDOW`, which keeps a taskbar button for a
+bar that is not an application; `apply` therefore sets `WS_EX_TOOLWINDOW` and
+**clears** `WS_EX_APPWINDOW` in the same call. Measured afterwards:
+`ex=0x00080198`, `layered=True`, `toolwindow=True`, `appwindow=False`,
+`alpha=204` — the original's own set (`LAYERED | TOOLWINDOW | TOPMOST |
+WINDOWEDGE`) minus `CONTROLPARENT`, which a borderless bar has no use for.
+
+**What it binds.** `crates/avro-ui/src/topbar_transparency.rs` is behind `topbar`
+(it is the window's own behaviour). The three new unit tests run on every platform
+because the alpha maths is pure; the Win32 half is exercised at run time.
+
+**What would change it.** A compositing toolkit on another platform would give
+`apply` a second implementation; a bar that should also leave the taskbar needs the
+`WS_EX_TOOLWINDOW` hide/show dance above; and a shell that keeps the bar always
+opaque would simply pass `fade = false`.
+
+**Evidence.** Measured on Windows against the running bar with
+`GetLayeredWindowAttributes`, using profiles written to a scratch
+`AVRO_SETTINGS`:
+
+| `transparency_level` | `semi_transparent` | alpha read back | expected |
+|---|---|---|---|
+| 40 | true | **102** | 102 |
+| 80 | true | **204** | 204 |
+| 100 | true | **255** | 255 |
+| 40 | false | **255** | 255 |
+
+and the window reports `layered=True … flags=0x2` (`LWA_ALPHA`). Before the
+`WS_EX_LAYERED` step was added the same probe returned `layered=False,
+alphaRead=False`, which is how that step came to be there. Unit tests:
+`a_percentage_becomes_the_alpha_lwa_alpha_takes`,
+`an_active_or_unfaded_bar_is_fully_opaque`, `the_percentage_is_monotonic`. Gates:
+`cargo test -p avro-ui --features topbar,settings,settings-shot --lib` — **234
+passed**; `cargo fmt --all -- --check` clean; `cargo clippy --all-targets
+--features topbar,settings,settings-shot -- -D warnings` clean; `--report` still
+lists nine controls; the dialog's render is unchanged.
+
+## R-D54: Nested submenus are a deliberate extension, used where the layout list outgrew its panel
+
+**Decision.** The directive asks for multi-level menus; the original's are flat
+(R-D51 and `docs/REVERSE_ENGINEERING.md` §3a give the arithmetic: the layout panel
+is 183 px, exactly eight flat 22 px rows). Both facts are kept, in the only way
+that is honest: the **capability** exists and is tested, and the one place it is
+used says on its face that it is this project's addition.
+
+The layout list grew from six hard-coded labels to **eight real entries** — the
+built-in phonetic mode plus seven `.avrolayout` files (R-D51) — and eight flat rows
+plus a rule and two commands is a long menu on a 285 px bar. So the list now
+carries:
+
+```
+Avro Phonetic (English to Bangla)     ← the built-in mode, its own row
+Bangla Layouts ▸                      ← 6 installed layouts
+Other Layouts ▸                       ← 1 installed layout (Kyo Arabic Easy)
+────────────────────────────
+Locate keyboard layout...
+About current keyboard layout...
+```
+
+**How the nesting works.** `MenuRow` gained `has-submenu` (the arrow) and a
+`hovered` callback; the parent starts a 200 ms `Timer` on hover and opens the
+child panel from it, so moving down a menu does not flash panels, and a click
+opens it at once. The child is a second `MenuPanel` anchored at
+`23 + 262 = 285 px`, i.e. flush with the parent's right edge, which is where a
+Windows submenu sits. Both panels belong to `open-menu == 3`: `submenu` (`0` none,
+`1` Bangla, `2` other) decides which one, and `extra-height`/`extra-width` grow the
+window by `max(parent, child)` and by the child's 200 px, so nothing is clipped.
+Leaving the layout menu clears `submenu`; the existing click-outside strip closes
+everything, because a click there sets `open-menu = 0`.
+
+**The grouping is by name, because the format carries no language.** The
+`.avrolayout` files have no language field; their *names* do. `group_layouts`
+therefore puts a label under "Other Layouts" when it mentions Arabic or English and
+under "Bangla Layouts" otherwise — a rule that matches the shipped set exactly
+(6 Bangla + `Kyo Arabic Easy (Arabic Phonetic)`). A machine whose layouts are all
+Bangla gets no second group rather than an empty submenu, and returning a single
+group restores the flat list, so parity over usability is one function away.
+
+**What it binds.** The right-click context menu (R-D51) now works from inside the
+submenu too: `layout-context-requested` takes the layout's **label** instead of an
+index into the flat list, because a label is what both the flat row and a submenu
+row have. `--report-menus` prints the whole tree — rows, the two submenu sizes, the
+anchor and the entries — so the nesting can be checked on a machine with no
+display, and `AVRO_MENU=<menu>[:<submenu>]` opens a menu at startup for the same
+reason `AVRO_SKIN` exists.
+
+**What would change it.** A real language field in the layout format would replace
+the name test; more than two scripts would want a group per script instead of
+"Other"; and a user preference for the original's flat list would be a switch that
+returns one group.
+
+**Evidence.**
+`cargo run -p avro-ui --features topbar --bin avro-topbar -- --report-menus` on the
+installed layouts prints `5 rows, height 117 px` with `Bangla Layouts ▸ (6
+entries, submenu height 138 px)` and `Other Layouts ▸ (1 entries, submenu height
+28 px)` over the real files (`Avro Easy`, `Bijoy Layout`, `Bornona`,
+`Munir Optima uni`, `National (Jatiya)`, `Probhat` / `Kyo Arabic Easy (Arabic
+Phonetic)`), and on a Bangla-only fixture directory prints `4 rows, height 95 px`
+with one group and no "Other". Captured from the running bar with
+`AVRO_MENU`: `3` → window **285×147** (bar 30 + menu 117), `3:1` → **485×168**
+(bar 30 + `max(117, 138)`, width 285 + 200), and the child panel's ink is **1002
+px in 6 text bands** — one per Bangla layout. Unit tests:
+`layouts_split_into_the_two_language_groups`,
+`a_group_with_nothing_in_it_is_not_offered`,
+`every_layout_lands_in_exactly_one_group`. Gates: 237 tests pass, `fmt` clean,
+`clippy -D warnings` clean, `--report` still nine controls, the dialog's render
+unchanged.

@@ -80,6 +80,12 @@ pub fn ensure_user_skin_dir() -> std::io::Result<Option<PathBuf>> {
 /// Phase 6 adds it as a final, infallible entry.
 #[must_use]
 pub fn search_paths() -> Vec<PathBuf> {
+    // `AVRO_SKIN_DIR` is a harness seam: it makes one directory the whole skin
+    // world, so a test or a demo can point the bar at a folder in `%TEMP%`
+    // instead of the real profile. It is not a preference and is never written.
+    if let Some(dir) = std::env::var_os("AVRO_SKIN_DIR").filter(|value| !value.is_empty()) {
+        return vec![PathBuf::from(dir)];
+    }
     [user_skin_dir(), install_skin_dir()]
         .into_iter()
         .flatten()

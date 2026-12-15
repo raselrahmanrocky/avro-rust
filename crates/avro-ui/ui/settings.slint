@@ -1,0 +1,2158 @@
+// The "Customize Avro Keyboard" dialog, all seven pages of it.
+//
+// The design is decoded from a screenshot of the original dialog at 1x, and
+// every number below is a measurement from it rather than a guess:
+//
+//   window            604x438 at #f3f3f3 inside a 1px #dcdcdc frame
+//   title bar         30px, #e5e5e5 rule, 16px app icon at x12, caption
+//                     buttons centred on x503, x541 and x577
+//   heading row       28px accent disc at x17 y42, 15px bold caption at x57,
+//                     78x25 Help button at x509
+//   pages panel       152x312 at (15, 79), 34px rows, 34px item labels, and a
+//                     137x31 selection whose accent bar is 3x18
+//   content column    the group box is 403 wide at x178, its caption 24 in
+//   controls          14x14 boxes with the label 21 in from the box, 16px
+//                     apart for check boxes and 21px for radio buttons
+//   footer            74/76/76px buttons, 24px tall, ending at x587
+//
+// Nothing is laid out by the toolkit: the dialog is a fixed-size board and the
+// controls sit at their measured pixels, exactly like the Top Bar's skins
+// (`themes.slint`). That is what keeps the original's own gaps and bevels.
+//
+// A control the user has switched on is #0067c0 throughout: the check box's
+// fill, the radio button's ring and dot, the selected page's accent bar, the
+// primary button and the two gear discs.
+
+// ---------------------------------------------------------------------------
+// The palette, one property per colour taken from the reference.
+// ---------------------------------------------------------------------------
+
+/// Every colour the dialog draws with, as measured from the reference.
+global Avro {
+    out property <color> window-bg: #f3f3f3;
+    out property <color> frame: #dcdcdc;
+    out property <color> rule: #e5e5e5;
+    out property <color> ink: #1a1a1a;
+    out property <color> accent: #0067c0;
+    out property <color> accent-edge: #005a9e;
+    out property <color> panel-bg: #fafafa;
+    out property <color> panel-edge: #e5e5e5;
+    out property <color> selected-bg: #eaeaea;
+    out property <color> field-bg: #ffffff;
+    out property <color> field-edge: #e5e5e5;
+    out property <color> mark-edge: #817f84;
+    out property <color> button-bg: #ffffff;
+    out property <color> button-edge: #d1d1d1;
+    out property <color> glyph: #404040;
+    out property <color> subtle: #6b6b6b;
+}
+
+// ---------------------------------------------------------------------------
+// What the dialog edits.
+// ---------------------------------------------------------------------------
+
+/// The dialog's state, one property per option, plus the two lists the sidebar
+/// and the heading are made of.
+///
+/// It is a global rather than a property of every page because all seven pages
+/// and the chrome read the same values, and Slint reaches a global from
+/// anywhere in the file without threading it through each component.
+///
+/// It is **exported** because it is the dialog's whole surface to a shell: the
+/// window itself only names the page and the three buttons, and `src/settings.rs`
+/// reads and writes these properties to load the options from, and save them to,
+/// the shell's settings file. A private global would leave the options
+/// unreachable from Rust.
+export global Settings {
+    in-out property <int> active-tab: 0;
+
+    /// The page names, in the sidebar's order.
+    out property <[string]> tabs: [
+        "General", "Interface", "Global Hotkeys", "Locale/Language",
+        "Avro Phonetic", "Fixed Layouts", "Global output",
+    ];
+    /// Each page's own heading, above the content.
+    out property <[string]> headings: [
+        "General Settings...", "Interface Settings...",
+        "Global Hotkeys Settings...", "Locale/Language Settings...",
+        "Avro Phonetic Settings...", "Fixed Layouts Settings...",
+        "Global output Settings...",
+    ];
+
+    /// The skins the Interface page offers, in the combo's order. The id is what
+    /// the settings file stores — a display name can name two files (R-D47) —
+    /// and the label is what the user reads.
+    ///
+    /// Both lists are `in-out` because the shell fills them from the skins that
+    /// are actually installed (`skin::discover`), which is how choosing a skin
+    /// here and choosing it in the Top Bar's picker come to the same thing
+    /// (R-D50). A renderer with no shell keeps these defaults.
+    in-out property <[string]> skin-ids: [
+        "none", "avro-classic", "aero7-dark", "iavro",
+    ];
+    in-out property <[string]> skin-labels: [
+        "None", "Avro Classic", "Aero7 dark", "iAvro",
+    ];
+    /// Every key a hotkey may be set to. All six combos offer this one list,
+    /// so the settings file can store a key by name rather than by position.
+    out property <[string]> hotkey-choices: [
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "Ctrl + Space", "Ctrl + Alt + B", "Ctrl + Alt + V",
+        // The original's own spelling of the ANSI version switch key
+        // (`AnsiVersionSwitchKey`). It is the dialog's default, so it has to be
+        // in the list the combo offers — the same defect R-D49 records for F12.
+        "CTRL + SHIFT + F12",
+    ];
+
+    /// The keyboard layouts the Locale/Language page offers as the default
+    /// layout.
+    ///
+    /// The layouts are `Keyboard Layouts\*.avrolayout` files discovered from the
+    /// original's data folder (`docs/REVERSE_ENGINEERING.md` §3a), so a shell
+    /// fills this list; the `.slint` file's own one entry is the built-in
+    /// phonetic mode, which is always available. The settings file stores the
+    /// label the combo shows, because that is what the original's `DefaultLayout`
+    /// names.
+    in-out property <[string]> layouts: [
+        "Avro Phonetic (English to Bangla)",
+    ];
+
+    /// The ANSI encodings the Global output page offers.
+    ///
+    /// They are `.AvroEnco` data files in the original's `AnsiMapping\` folder,
+    /// not an enum (`docs/REVERSE_ENGINEERING.md` §2), so a shell fills both
+    /// lists from the directory: `ansi-versions` holds the id the settings file
+    /// stores (`v5`) and `ansi-version-labels` the file's own name (`V5 (SRV &
+    /// Samit & TopType)`). An empty list keeps these defaults.
+    in-out property <[string]> ansi-versions: ["v5"];
+    in-out property <[string]> ansi-version-labels: [
+        "V5 (SRV & Samit & TopType)",
+    ];
+
+    // The radio buttons and the two remaining combos are indexed by their order
+    // of declaration: index 0 is the first option. That order is the order of
+    // `StartupRunMode::ALL`, `CloseButtonMode::ALL`, `BanglaLocale::ALL`,
+    // `SuggestionMode::ALL`, `FixedTypingStyle::ALL`, `ThemeChoice::ALL`,
+    // `ModeSwitchScope::ALL` and `AppTheme::ALL` in `src/settings_file.rs`,
+    // which is what turns an index back into the id the settings file stores.
+
+    // General
+    in-out property <bool> start-with-windows: true;
+    in-out property <bool> show-splash: true;
+    in-out property <bool> show-startup-wizard: true;
+    in-out property <int> startup-run-mode: 2;
+    // Index into `AppTheme::ALL`: Windows, Light, Dark.
+    in-out property <int> app-theme: 0;
+    in-out property <bool> auto-check-updates: true;
+    in-out property <bool> include-prerelease: false;
+    in-out property <int> close-button-mode: 2;
+    in-out property <bool> snap-to-top: true;
+    in-out property <bool> topbar-always-on-top: true;
+
+    // Interface
+    in-out property <bool> semi-transparent: true;
+    // A percentage: the original's `TopBarTransparencyLevel` is 0–100.
+    in-out property <int> transparency-level: 80;
+    in-out property <int> skin: 0;
+    in-out property <int> theme: 0;
+
+    // Global Hotkeys
+    // The indices are positions in `hotkey-choices`: F9, F8, F7, F6, F5 and
+    // the original's `CTRL + SHIFT + F12`.
+    in-out property <int> hotkey-mode-switch: 8;
+    in-out property <int> hotkey-output-toggle: 7;
+    in-out property <int> hotkey-spell-checker: 6;
+    in-out property <int> hotkey-text-converter: 5;
+    in-out property <int> hotkey-layout-switcher: 4;
+    in-out property <int> hotkey-ansi-version-switch: 15;
+    in-out property <bool> show-layout-switch-notification: true;
+    in-out property <bool> show-ansi-switch-notification: true;
+
+    // Locale/Language
+    in-out property <bool> locale-follows-mode: false;
+    // Bangladesh: the word lists this project ships are Bangladeshi.
+    in-out property <int> bangla-locale: 1;
+    // Index into `layouts`, the list a shell fills.
+    in-out property <int> default-layout: 0;
+    in-out property <bool> show-layout-on-top: true;
+    // A percentage of the Layout Viewer's natural size, 25–200.
+    in-out property <int> layout-viewer-size: 80;
+    // How many times each hint shows, 0–10.
+    in-out property <int> tray-hint-show-times: 2;
+    in-out property <int> top-hint-show-times: 2;
+
+    // Avro Phonetic
+    in-out property <bool> show-preview-window: true;
+    in-out property <int> phonetic-suggestion-mode: 0;
+    in-out property <bool> tab-browses-suggestions: true;
+    in-out property <bool> remember-hint-choice: true;
+    in-out property <bool> auto-correct: true;
+    in-out property <bool> jo-nukta-shift-j: true;
+    in-out property <bool> dot-with-pipe-key: false;
+    in-out property <bool> follow-caret: true;
+    in-out property <bool> save-candidate: true;
+    in-out property <bool> add-to-phonetic-dict: true;
+    in-out property <bool> caret-sniffer: true;
+
+    // Fixed Layouts
+    in-out property <int> fixed-typing-style: 0;
+    in-out property <bool> old-style-reph: true;
+    in-out property <bool> automatic-vowel-forming: true;
+    in-out property <bool> fix-chandra: true;
+    in-out property <bool> bangla-number-pad: true;
+
+    // Global output
+    in-out property <bool> output-as-ansi: false;
+    // Index into `ansi-versions`, the list a shell fills.
+    in-out property <int> ansi-version: 0;
+    in-out property <int> mode-switch-scope: 0;
+    in-out property <bool> show-hotkeys-on-menu: false;
+    in-out property <bool> show-ansi-warning: false;
+    in-out property <bool> ctrl-alt-v-unicode: true;
+    in-out property <bool> ctrl-alt-b-ansi: false;
+    in-out property <bool> ignore-caps-lock: true;
+    in-out property <bool> unicode-toggle-shortcut: false;
+    in-out property <bool> ansi-toggle-shortcut: false;
+}
+
+// ---------------------------------------------------------------------------
+// The pieces every page is assembled from.
+// ---------------------------------------------------------------------------
+
+/// The dialog's own text: 12px Segoe UI in the reference's near-black.
+component T inherits Text {
+    color: Avro.ink;
+    font-family: "Segoe UI";
+    font-size: 12px;
+    vertical-alignment: center;
+}
+
+/// A section label or a page heading, which the original sets in bold.
+component B inherits T {
+    font-weight: 700;
+}
+
+/// A quiet second line: the explanatory text under an option.
+component Muted inherits T {
+    color: Avro.subtle;
+}
+
+/// A 1px rule between two groups of hotkey rows.
+component Rule inherits Rectangle {
+    height: 1px;
+    background: Avro.rule;
+}
+
+/// The white check mark inside a switched-on check box: the polyline the
+/// reference draws from (3.4, 7.4) down to (6.1, 10.1) and up to (10.6, 3.4)
+/// in a 14x14 box.
+///
+/// The viewbox is the box's own coordinates: a `Path` with a `width` but no
+/// viewbox scales its bounding box to fit, which would stretch this tick over
+/// the whole box.
+component Tick inherits Path {
+    width: 14px;
+    height: 14px;
+    viewbox-width: 14;
+    viewbox-height: 14;
+    commands: "M 3.4 7.4 L 6.1 10.1 L 10.6 3.4";
+    stroke: Avro.field-bg;
+    stroke-width: 1.6px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+/// The gear in the dialog's two accent discs, in a 16x16 viewbox so one path
+/// serves the 16px title-bar icon and the 28px heading disc alike.
+///
+/// It is an outline, not a silhouette: the reference's gear is a hairline rim
+/// with eight teeth and a small hole, and filled it would read as a white blob
+/// at either size.
+component Gear inherits Path {
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: Avro.field-bg;
+    stroke-width: 1.0px;
+    stroke-line-join: round;
+    commands: "M 6.97 0.67 L 9.03 0.67 L 9.13 2.92 L 10.79 3.61 L 12.45 2.09 L 13.91 3.55 L 12.39 5.21 L 13.08 6.87 L 15.33 6.97 L 15.33 9.03 L 13.08 9.13 L 12.39 10.79 L 13.91 12.45 L 12.45 13.91 L 10.79 12.39 L 9.13 13.08 L 9.03 15.33 L 6.97 15.33 L 6.87 13.08 L 5.21 12.39 L 3.55 13.91 L 2.09 12.45 L 3.61 10.79 L 2.92 9.13 L 0.67 9.03 L 0.67 6.97 L 2.92 6.87 L 3.61 5.21 L 2.09 3.55 L 3.55 2.09 L 5.21 3.61 L 6.87 2.92 Z M 10.20 8.00 L 9.91 6.90 L 9.10 6.09 L 8.00 5.80 L 6.90 6.09 L 6.09 6.90 L 5.80 8.00 L 6.09 9.10 L 6.90 9.91 L 8.00 10.20 L 9.10 9.91 L 9.91 9.10 Z";
+}
+
+/// A check box row: the 14px box, and its label 21px in from the box's left
+/// edge. The box is the accent when it is on, white behind a #817f84 edge
+/// when it is off.
+///
+/// `checked` is read-only on purpose: the caller binds it to the state it
+/// stands for, so `toggled` is the only thing this control reports.
+component Cb inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback toggled();
+
+    width: 100%;
+    height: 14px;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 14px;
+        height: 14px;
+        border-radius: 2px;
+        background: root.checked ? Avro.accent : Avro.field-bg;
+        border-width: 1px;
+        border-color: root.checked ? Avro.accent : Avro.mark-edge;
+
+        Tick {
+            visible: root.checked;
+        }
+    }
+
+    T {
+        x: 21px;
+        y: 0;
+        width: parent.width - 21px;
+        height: 14px;
+        text: root.label;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+}
+
+/// A radio button row, the check box's twin: a 14px circle whose 6px dot is
+/// the accent when it is picked, and a label 21px in from the circle.
+component Rb inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback picked();
+
+    width: 100%;
+    height: 14px;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: transparent;
+        border-width: 1px;
+        border-color: root.checked ? Avro.accent : Avro.mark-edge;
+    }
+
+    Rectangle {
+        visible: root.checked;
+        x: 4px;
+        y: 4px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Avro.accent;
+    }
+
+    T {
+        x: 21px;
+        y: 0;
+        width: parent.width - 21px;
+        height: 14px;
+        text: root.label;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            root.picked();
+        }
+    }
+}
+
+/// The original's group box: a 1px #e5e5e5 frame with the caption sitting on
+/// its top edge, over a #f3f3f3 patch that interrupts the rule.
+component Fieldset inherits Rectangle {
+    in property <string> title;
+
+    width: 403px;
+    background: Avro.field-bg;
+    border-width: 1px;
+    border-color: Avro.field-edge;
+    border-radius: 4px;
+
+    Rectangle {
+        x: 17px;
+        y: -6px;
+        width: heading.preferred-width + 14px;
+        height: 16px;
+        background: Avro.window-bg;
+    }
+
+    heading := B {
+        x: 24px;
+        y: -6px;
+        width: self.preferred-width;
+        height: 16px;
+        text: root.title;
+    }
+}
+
+/// One of the footer's buttons: white behind a #d1d1d1 edge, or the accent
+/// with white text when it is the default button.
+component Btn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 24px;
+    border-radius: 4px;
+    background: root.primary ? Avro.accent : Avro.button-bg;
+    border-width: 1px;
+    border-color: root.primary ? Avro.accent-edge : Avro.button-edge;
+
+    T {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        color: root.primary ? Avro.field-bg : Avro.ink;
+        text: root.label;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// One row of the page list: 137x31, grey while it is the current page, with
+/// the original's 3x18 accent bar at its left edge. The current row's label
+/// starts 7px further in, which is what the reference shows.
+component SideItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback picked();
+
+    width: 137px;
+    height: 31px;
+    border-radius: 4px;
+    background: root.selected ? Avro.selected-bg : transparent;
+
+    Rectangle {
+        visible: root.selected;
+        x: 5px;
+        y: 6px;
+        width: 3px;
+        height: 18px;
+        border-radius: 1.5px;
+        background: Avro.accent;
+    }
+
+    T {
+        x: root.selected ? 19px : 12px;
+        y: 0;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.label;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            root.picked();
+        }
+    }
+}
+
+/// A drop-down: the closed box the pages show, and the list it opens.
+///
+/// The list is a child of the box rather than a popup window, so the window a
+/// screenshot captures is the whole dialog. The pages are declared after the
+/// chrome for that reason: an open list paints over the footer instead of
+/// under it.
+component Select inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> current: 0;
+    /// Whether the list is open. It is the control's own state, not the
+    /// dialog's: a shell never has to know a drop-down is showing.
+    property <bool> expanded: false;
+
+    height: 24px;
+    border-radius: 3px;
+    background: Avro.field-bg;
+    border-width: 1px;
+    border-color: Avro.button-edge;
+
+    T {
+        x: 7px;
+        y: 0;
+        width: parent.width - 28px;
+        height: parent.height;
+        text: root.items[root.current];
+    }
+
+    Path {
+        x: parent.width - 17px;
+        y: 9px;
+        width: 8px;
+        height: 5px;
+        commands: "M 0 0 L 4 5 L 8 0";
+        stroke: Avro.glyph;
+        stroke-width: 1.2px;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            root.expanded = !root.expanded;
+        }
+    }
+
+    if root.expanded : list := Rectangle {
+        y: root.height + 1px;
+        width: root.width;
+        height: root.items.length * 22px + 4px;
+        background: Avro.field-bg;
+        border-width: 1px;
+        border-color: Avro.button-edge;
+        border-radius: 3px;
+
+        for entry[i] in root.items : Rectangle {
+            x: 2px;
+            y: 2px + i * 22px;
+            width: list.width - 4px;
+            height: 22px;
+            background: entry-touch.has-hover ? Avro.selected-bg : transparent;
+
+            T {
+                x: 6px;
+                y: 0;
+                width: parent.width - 8px;
+                height: 22px;
+                text: entry;
+            }
+
+            entry-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current = i;
+                    root.expanded = false;
+                }
+            }
+        }
+    }
+}
+
+/// A slider: a 2px trough, the accent up to the value, and a 12px thumb. It
+/// reports a whole number, and `minimum`/`maximum` are the option's own domain:
+/// the original's `TopBarTransparencyLevel` is a percentage (0–100), its
+/// `LayoutViewerSize` is 25–200 % and its two hint counters are 0–10
+/// (`docs/REVERSE_ENGINEERING.md` §2).
+component Slider inherits Rectangle {
+    in-out property <int> value: 0;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+
+    height: 20px;
+
+    Rectangle {
+        x: 0;
+        y: 9px;
+        width: root.width;
+        height: 2px;
+        border-radius: 1px;
+        background: Avro.button-edge;
+    }
+
+    Rectangle {
+        x: 0;
+        y: 9px;
+        width: (root.value - root.minimum) * 1.0 / (root.maximum - root.minimum) * root.width;
+        height: 2px;
+        border-radius: 1px;
+        background: Avro.accent;
+    }
+
+    Rectangle {
+        x: (root.value - root.minimum) * 1.0 / (root.maximum - root.minimum) * (root.width - 12px);
+        y: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Avro.field-bg;
+        border-width: 1px;
+        border-color: Avro.accent;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind != PointerEventKind.up {
+                root.value = Math.min(root.maximum, Math.max(root.minimum,
+                    root.minimum + Math.round(self.mouse-x / self.width * (root.maximum - root.minimum))));
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+}
+
+/// The built-in Top Bar at 1:1, drawn from the artwork the bar itself ships
+/// (`ui/images/wmp11`), so the Interface page's preview is the real bar and not
+/// a drawing of one.
+component BarPreview inherits Rectangle {
+    width: 285px;
+    height: 30px;
+
+    Image {
+        source: @image-url("images/wmp11/background.png");
+        width: 285px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/logo.png");
+        x: 3px;
+        width: 30px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/mode-bangla.png");
+        x: 35px;
+        width: 55px;
+        height: 22px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/chevron.png");
+        x: 35px;
+        y: 22px;
+        width: 55px;
+        height: 8px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/layout-viewer.png");
+        x: 92px;
+        width: 30px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/avro-mouse.png");
+        x: 124px;
+        width: 30px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/tools.png");
+        x: 156px;
+        width: 30px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/web.png");
+        x: 188px;
+        width: 30px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/help.png");
+        x: 220px;
+        width: 30px;
+        height: 30px;
+    }
+
+    Image {
+        source: @image-url("images/wmp11/exit.png");
+        x: 252px;
+        width: 30px;
+        height: 30px;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The chrome: title bar, heading row, page list and footer.
+// ---------------------------------------------------------------------------
+
+/// The window's own title bar, drawn here because the dialog is the original's
+/// and not the platform's: a 16px accent disc carrying the gear, the window
+/// title, and minimize / maximize / close on the right.
+component TitleBar inherits Rectangle {
+    width: 100%;
+    height: 31px;
+
+    /// The dialog's own close button. Minimize and maximize are drawn because
+    /// the original window is a full window, but a fixed-size settings dialog
+    /// has nothing for them to do.
+    callback close-requested();
+
+    Rectangle {
+        width: parent.width;
+        height: 1px;
+        y: parent.height - 1px;
+        background: Avro.rule;
+    }
+
+    Rectangle {
+        x: 12px;
+        y: 7px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Avro.accent;
+
+        Gear {
+            x: 3.5px;
+            y: 3.5px;
+            width: 9px;
+            height: 9px;
+        }
+    }
+
+    T {
+        x: 38px;
+        y: 7px;
+        width: parent.width - 200px;
+        height: 16px;
+        text: "Customize Avro Keyboard...";
+    }
+
+    // The caption glyphs, at the reference's centres of x503, x541 and x577.
+    caption := Rectangle {
+        x: 484px;
+        y: 0;
+        width: 114px;
+        height: parent.height;
+
+        Rectangle {
+            x: 14px;
+            y: 14px;
+            width: 11px;
+            height: 1px;
+            background: Avro.glyph;
+        }
+
+        Rectangle {
+            x: 52.5px;
+            y: 10px;
+            width: 9px;
+            height: 9px;
+            border-width: 1px;
+            border-color: Avro.glyph;
+            background: transparent;
+        }
+
+        Path {
+            x: 87px;
+            y: 9px;
+            width: 12px;
+            height: 12px;
+            commands: "M 0.5 0.5 L 11.5 11.5 M 11.5 0.5 L 0.5 11.5";
+            stroke: Avro.glyph;
+            stroke-width: 1.1px;
+        }
+
+        HorizontalLayout {
+            // Three 38px hit areas, left to right: minimize, maximize, close.
+            TouchArea {
+                mouse-cursor: pointer;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.close-requested();
+                }
+            }
+        }
+    }
+}
+
+/// The row under the title bar: the page's gear disc, its heading, and Help.
+component Header inherits Rectangle {
+    width: 100%;
+    height: 40px;
+
+    Rectangle {
+        x: 17px;
+        y: 11px;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: Avro.accent;
+
+        Gear {
+            x: 8px;
+            y: 8px;
+            width: 12px;
+            height: 12px;
+        }
+    }
+
+    B {
+        x: 57px;
+        y: 15px;
+        width: 400px;
+        height: 20px;
+        font-size: 15px;
+        text: Settings.headings[Settings.active-tab];
+    }
+
+    Btn {
+        x: 509px;
+        y: 12px;
+        width: 78px;
+        height: 25px;
+        label: "Help";
+        clicked => {
+            root.open-help();
+        }
+    }
+
+    // `root` is the SettingsWindow here: the callback lives on the window.
+    callback open-help();
+}
+
+/// The page list on the left: 152x312, one 31px row per page every 34px.
+component Sidebar inherits Rectangle {
+    width: 152px;
+    height: 312px;
+    background: Avro.panel-bg;
+    border-width: 1px;
+    border-color: Avro.panel-edge;
+    border-radius: 4px;
+
+    for tab[i] in Settings.tabs : SideItem {
+        x: 7px;
+        y: 8px + i * 34px;
+        label: tab;
+        selected: Settings.active-tab == i;
+        picked => {
+            Settings.active-tab = i;
+        }
+    }
+}
+
+/// Ok, Cancel and Apply, at the reference's own widths and 8px apart.
+component Footer inherits Rectangle {
+    width: 100%;
+    height: 24px;
+
+    Btn {
+        x: 347px;
+        width: 74px;
+        label: "Ok";
+        primary: true;
+        clicked => {
+            root.apply-settings();
+            root.cancel-dialog();
+        }
+    }
+
+    Btn {
+        x: 429px;
+        width: 76px;
+        label: "Cancel";
+        clicked => {
+            root.cancel-dialog();
+        }
+    }
+
+    Btn {
+        x: 512px;
+        width: 76px;
+        label: "Apply";
+        clicked => {
+            root.apply-settings();
+        }
+    }
+
+    callback apply-settings();
+    callback cancel-dialog();
+}
+
+// ---------------------------------------------------------------------------
+// The seven pages. Each is a board of its own, hung at (178, 87).
+// ---------------------------------------------------------------------------
+
+/// General: what the dialog does at startup, how it looks and what the Top
+/// Bar's close button does. This is the page the reference screenshot shows.
+///
+/// It is the one page that outgrew its board. The reference's single 403-wide
+/// column carries five groups, and the options this build adds — the startup
+/// wizard, the app theme and the two Top Bar switches — are three more, which
+/// cannot fit a 302px-tall page at the reference's spacings. It is therefore
+/// two columns, 240 and 154 wide with the footer's own 9px between them,
+/// rather than a wider page or smaller controls. Every control keeps its
+/// measured size and rhythm (14px boxes, 16px check-box rows, 21px radio rows);
+/// only the group boxes are narrower, and a label is the shortest spelling that
+/// still says what the reference's longer one said.
+component GeneralPage inherits Rectangle {
+    visible: Settings.active-tab == 0;
+    width: 100%;
+    height: 100%;
+
+    Fieldset {
+        x: 0;
+        y: 0;
+        width: 240px;
+        height: 158px;
+        title: "Startup options";
+
+        Cb {
+            x: 17px;
+            y: 21px;
+            width: 206px;
+            label: "Start with Windows";
+            checked: Settings.start-with-windows;
+            toggled => {
+                Settings.start-with-windows = !Settings.start-with-windows;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 37px;
+            width: 206px;
+            label: "Show splash screen at startup";
+            checked: Settings.show-splash;
+            toggled => {
+                Settings.show-splash = !Settings.show-splash;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 53px;
+            width: 206px;
+            label: "Show the startup wizard";
+            checked: Settings.show-startup-wizard;
+            toggled => {
+                Settings.show-startup-wizard = !Settings.show-startup-wizard;
+            }
+        }
+
+        B {
+            x: 17px;
+            y: 74px;
+            width: 206px;
+            height: 16px;
+            text: "At startup, run as:";
+        }
+
+        Rb {
+            x: 17px;
+            y: 92px;
+            width: 206px;
+            label: "Top Bar (on the desktop)";
+            checked: Settings.startup-run-mode == 0;
+            picked => {
+                Settings.startup-run-mode = 0;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 113px;
+            width: 206px;
+            label: "System tray icon";
+            checked: Settings.startup-run-mode == 1;
+            picked => {
+                Settings.startup-run-mode = 1;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 134px;
+            width: 206px;
+            label: "UI mode used last time";
+            checked: Settings.startup-run-mode == 2;
+            picked => {
+                Settings.startup-run-mode = 2;
+            }
+        }
+    }
+
+    Fieldset {
+        x: 0;
+        y: 166px;
+        width: 240px;
+        height: 88px;
+        title: "Cross (X) button";
+
+        Rb {
+            x: 17px;
+            y: 21px;
+            width: 206px;
+            label: "Minimize to the system tray";
+            checked: Settings.close-button-mode == 0;
+            picked => {
+                Settings.close-button-mode = 0;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 42px;
+            width: 206px;
+            label: "Close Avro Keyboard";
+            checked: Settings.close-button-mode == 1;
+            picked => {
+                Settings.close-button-mode = 1;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 63px;
+            width: 206px;
+            label: "Show option for both";
+            checked: Settings.close-button-mode == 2;
+            picked => {
+                Settings.close-button-mode = 2;
+            }
+        }
+    }
+
+    Fieldset {
+        x: 249px;
+        y: 0;
+        width: 154px;
+        height: 88px;
+        title: "App theme";
+
+        Rb {
+            x: 17px;
+            y: 21px;
+            width: 132px;
+            label: "Windows";
+            checked: Settings.app-theme == 0;
+            picked => {
+                Settings.app-theme = 0;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 42px;
+            width: 132px;
+            label: "Light";
+            checked: Settings.app-theme == 1;
+            picked => {
+                Settings.app-theme = 1;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 63px;
+            width: 132px;
+            label: "Dark";
+            checked: Settings.app-theme == 2;
+            picked => {
+                Settings.app-theme = 2;
+            }
+        }
+    }
+
+    Fieldset {
+        x: 249px;
+        y: 96px;
+        width: 154px;
+        height: 68px;
+        title: "Top Bar";
+
+        Cb {
+            x: 17px;
+            y: 20px;
+            width: 132px;
+            label: "Snap to top edge";
+            checked: Settings.snap-to-top;
+            toggled => {
+                Settings.snap-to-top = !Settings.snap-to-top;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 36px;
+            width: 132px;
+            label: "Always on top";
+            checked: Settings.topbar-always-on-top;
+            toggled => {
+                Settings.topbar-always-on-top = !Settings.topbar-always-on-top;
+            }
+        }
+    }
+
+    Fieldset {
+        x: 249px;
+        y: 172px;
+        width: 154px;
+        height: 76px;
+        title: "Updates";
+
+        Cb {
+            x: 17px;
+            y: 18px;
+            width: 132px;
+            label: "Check weekly";
+            checked: Settings.auto-check-updates;
+            toggled => {
+                Settings.auto-check-updates = !Settings.auto-check-updates;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 34px;
+            width: 132px;
+            label: "Beta versions";
+            checked: Settings.include-prerelease;
+            toggled => {
+                Settings.include-prerelease = !Settings.include-prerelease;
+            }
+        }
+    }
+}
+
+/// Interface: the Top Bar's transparency and skin.
+component InterfacePage inherits Rectangle {
+    visible: Settings.active-tab == 1;
+    width: 100%;
+    height: 100%;
+
+    Cb {
+        x: 4px;
+        y: 0;
+        width: 405px;
+        label: "Make Top Bar semi transparent when it is inactive";
+        checked: Settings.semi-transparent;
+        toggled => {
+            Settings.semi-transparent = !Settings.semi-transparent;
+        }
+    }
+
+    T {
+        x: 4px;
+        y: 22px;
+        width: 140px;
+        height: 20px;
+        text: "Transparency level:";
+    }
+
+    Slider {
+        x: 150px;
+        y: 22px;
+        width: 250px;
+        minimum: 0;
+        maximum: 100;
+        value <=> Settings.transparency-level;
+    }
+
+    Muted {
+        x: 4px;
+        y: 46px;
+        width: 405px;
+        height: 16px;
+        text: "0 is fully transparent, 100 is opaque.";
+    }
+
+    Fieldset {
+        x: 0;
+        y: 74px;
+        height: 205px;
+        title: "Interface Skin";
+
+        T {
+            x: 17px;
+            y: 18px;
+            width: 80px;
+            height: 24px;
+            text: "Select skin:";
+        }
+
+        Select {
+            x: 100px;
+            y: 18px;
+            width: 285px;
+            items: Settings.skin-labels;
+            current <=> Settings.skin;
+        }
+
+        T {
+            x: 17px;
+            y: 56px;
+            width: 200px;
+            height: 16px;
+            text: "Preview:";
+        }
+
+        Rectangle {
+            x: 17px;
+            y: 76px;
+            width: 369px;
+            height: 76px;
+            background: Avro.field-bg;
+            border-width: 1px;
+            border-color: Avro.button-edge;
+            border-radius: 3px;
+
+            BarPreview {
+                x: 42px;
+                y: 23px;
+            }
+        }
+
+        T {
+            x: 17px;
+            y: 160px;
+            width: 80px;
+            height: 24px;
+            text: "Theme:";
+        }
+
+        Select {
+            x: 100px;
+            y: 160px;
+            width: 150px;
+            items: ["Default", "Windows10", "Light", "Dark"];
+            current <=> Settings.theme;
+        }
+
+        Btn {
+            x: 252px;
+            y: 160px;
+            width: 134px;
+            label: "About this skin...";
+        }
+    }
+}
+
+/// Global Hotkeys: the six keys the shell listens for, and the two switch
+/// notifications.
+///
+/// The original has a combo per action, and this build adds the ANSI version
+/// switch the original's registry also carries, which makes six. At the
+/// reference's 58px pitch they would run off the 302px page, so the rows are
+/// 45px apart: the label keeps its 16px line, its combo its 24px box two
+/// pixels lower, and the rule between two rows sits in the one pixel left
+/// between the combo and the next label. The controls themselves are the
+/// reference's own size.
+component HotkeysPage inherits Rectangle {
+    visible: Settings.active-tab == 2;
+    width: 100%;
+    height: 100%;
+
+    B {
+        x: 0;
+        y: 0;
+        width: 400px;
+        height: 16px;
+        text: "Keyboard mode switching key:";
+    }
+
+    Select {
+        x: 0;
+        y: 18px;
+        width: 185px;
+        items: Settings.hotkey-choices;
+        current <=> Settings.hotkey-mode-switch;
+    }
+
+    Rule {
+        x: 0;
+        y: 43px;
+        width: 403px;
+    }
+
+    B {
+        x: 0;
+        y: 45px;
+        width: 400px;
+        height: 16px;
+        text: "Toggle between Unicode/ANSI output mode:";
+    }
+
+    Select {
+        x: 0;
+        y: 63px;
+        width: 185px;
+        items: Settings.hotkey-choices;
+        current <=> Settings.hotkey-output-toggle;
+    }
+
+    Rule {
+        x: 0;
+        y: 88px;
+        width: 403px;
+    }
+
+    B {
+        x: 0;
+        y: 90px;
+        width: 400px;
+        height: 16px;
+        text: "Avro Bangla spell checker launcher key:";
+    }
+
+    Select {
+        x: 0;
+        y: 108px;
+        width: 185px;
+        items: Settings.hotkey-choices;
+        current <=> Settings.hotkey-spell-checker;
+    }
+
+    Rule {
+        x: 0;
+        y: 133px;
+        width: 403px;
+    }
+
+    B {
+        x: 0;
+        y: 135px;
+        width: 400px;
+        height: 16px;
+        text: "Text Converter Launcher";
+    }
+
+    Select {
+        x: 0;
+        y: 153px;
+        width: 185px;
+        items: Settings.hotkey-choices;
+        current <=> Settings.hotkey-text-converter;
+    }
+
+    Rule {
+        x: 0;
+        y: 178px;
+        width: 403px;
+    }
+
+    B {
+        x: 0;
+        y: 180px;
+        width: 400px;
+        height: 16px;
+        text: "Layout Switcher";
+    }
+
+    Select {
+        x: 0;
+        y: 198px;
+        width: 185px;
+        items: Settings.hotkey-choices;
+        current <=> Settings.hotkey-layout-switcher;
+    }
+
+    Rule {
+        x: 0;
+        y: 223px;
+        width: 403px;
+    }
+
+    B {
+        x: 0;
+        y: 225px;
+        width: 400px;
+        height: 16px;
+        text: "ANSI version switching key:";
+    }
+
+    Select {
+        x: 0;
+        y: 243px;
+        width: 185px;
+        items: Settings.hotkey-choices;
+        current <=> Settings.hotkey-ansi-version-switch;
+    }
+
+    Cb {
+        x: 4px;
+        y: 277px;
+        width: 180px;
+        label: "Notify on layout switch";
+        checked: Settings.show-layout-switch-notification;
+        toggled => {
+            Settings.show-layout-switch-notification = !Settings.show-layout-switch-notification;
+        }
+    }
+
+    Cb {
+        x: 211px;
+        y: 277px;
+        width: 180px;
+        label: "Notify on ANSI switch";
+        checked: Settings.show-ansi-switch-notification;
+        toggled => {
+            Settings.show-ansi-switch-notification = !Settings.show-ansi-switch-notification;
+        }
+    }
+}
+
+/// Locale/Language: which Bangla the layouts type, and the Layout Viewer the
+/// original keeps beside it.
+component LocalePage inherits Rectangle {
+    visible: Settings.active-tab == 3;
+    width: 100%;
+    height: 100%;
+
+    Cb {
+        x: 4px;
+        y: 0;
+        width: 405px;
+        label: "Change \"Input Locale\" with the keyboard mode";
+        checked: Settings.locale-follows-mode;
+        toggled => {
+            Settings.locale-follows-mode = !Settings.locale-follows-mode;
+        }
+    }
+
+    Fieldset {
+        x: 0;
+        y: 22px;
+        width: 403px;
+        height: 94px;
+        title: "Bangla Locale";
+
+        Rb {
+            x: 17px;
+            y: 21px;
+            width: 350px;
+            label: "Bangla (India)";
+            checked: Settings.bangla-locale == 0;
+            picked => {
+                Settings.bangla-locale = 0;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 42px;
+            width: 350px;
+            label: "Bangla (Bangladesh)";
+            checked: Settings.bangla-locale == 1;
+            picked => {
+                Settings.bangla-locale = 1;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 63px;
+            width: 350px;
+            label: "Assamese";
+            checked: Settings.bangla-locale == 2;
+            picked => {
+                Settings.bangla-locale = 2;
+            }
+        }
+    }
+
+    Btn {
+        x: 0;
+        y: 124px;
+        width: 120px;
+        label: "Install Locale...";
+    }
+
+    Muted {
+        x: 132px;
+        y: 124px;
+        width: 271px;
+        height: 24px;
+        text: "Lets other programs type Bangla.";
+    }
+
+    Fieldset {
+        x: 0;
+        y: 156px;
+        width: 403px;
+        height: 142px;
+        title: "Layout Viewer and Hints";
+
+        T {
+            x: 17px;
+            y: 14px;
+            width: 90px;
+            height: 24px;
+            text: "Default layout:";
+        }
+
+        // The layouts are discovered from the original's
+        // `Keyboard Layouts\*.avrolayout` files, so the shell fills this list.
+        Select {
+            x: 112px;
+            y: 14px;
+            width: 274px;
+            items: Settings.layouts;
+            current <=> Settings.default-layout;
+        }
+
+        Cb {
+            x: 17px;
+            y: 46px;
+            width: 369px;
+            label: "Show the Layout Viewer on top of other windows";
+            checked: Settings.show-layout-on-top;
+            toggled => {
+                Settings.show-layout-on-top = !Settings.show-layout-on-top;
+            }
+        }
+
+        T {
+            x: 17px;
+            y: 70px;
+            width: 120px;
+            height: 20px;
+            text: "Viewer size (%):";
+        }
+
+        Slider {
+            x: 145px;
+            y: 70px;
+            width: 241px;
+            minimum: 25;
+            maximum: 200;
+            value <=> Settings.layout-viewer-size;
+        }
+
+        T {
+            x: 17px;
+            y: 92px;
+            width: 120px;
+            height: 20px;
+            text: "Tray hint shows:";
+        }
+
+        Slider {
+            x: 145px;
+            y: 92px;
+            width: 241px;
+            minimum: 0;
+            maximum: 10;
+            value <=> Settings.tray-hint-show-times;
+        }
+
+        T {
+            x: 17px;
+            y: 114px;
+            width: 120px;
+            height: 20px;
+            text: "Top Bar hint shows:";
+        }
+
+        Slider {
+            x: 145px;
+            y: 114px;
+            width: 241px;
+            minimum: 0;
+            maximum: 10;
+            value <=> Settings.top-hint-show-times;
+        }
+    }
+}
+
+/// Avro Phonetic: the preview window, the auto-correct options and the typing
+/// behaviour the original keeps beside them.
+///
+/// The two lower groups sit side by side because four more check boxes are what
+/// the original's own Phonetic page carries; a single column of seven would run
+/// off the page, and the labels of each pair are short enough for a 196-wide
+/// box, which keeps every control the reference's own size.
+component PhoneticPage inherits Rectangle {
+    visible: Settings.active-tab == 4;
+    width: 100%;
+    height: 100%;
+
+    Fieldset {
+        x: 0;
+        y: 0;
+        width: 403px;
+        height: 150px;
+        title: "Preview Window and Typing Mode";
+
+        Cb {
+            x: 17px;
+            y: 21px;
+            width: 369px;
+            label: "Show Preview Window";
+            checked: Settings.show-preview-window;
+            toggled => {
+                Settings.show-preview-window = !Settings.show-preview-window;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 45px;
+            width: 350px;
+            label: "Dictionary Mode is the default in suggestions";
+            checked: Settings.phonetic-suggestion-mode == 0;
+            picked => {
+                Settings.phonetic-suggestion-mode = 0;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 66px;
+            width: 350px;
+            label: "Character Mode is the default in suggestions";
+            checked: Settings.phonetic-suggestion-mode == 1;
+            picked => {
+                Settings.phonetic-suggestion-mode = 1;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 87px;
+            width: 350px;
+            label: "Classic Avro Phonetic only, no dictionary";
+            checked: Settings.phonetic-suggestion-mode == 2;
+            picked => {
+                Settings.phonetic-suggestion-mode = 2;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 106px;
+            width: 369px;
+            label: "Use Tab to browse suggestions like the Down Arrow key.";
+            checked: Settings.tab-browses-suggestions;
+            toggled => {
+                Settings.tab-browses-suggestions = !Settings.tab-browses-suggestions;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 122px;
+            width: 369px;
+            label: "Remember my choice when multiple hints are available.";
+            checked: Settings.remember-hint-choice;
+            toggled => {
+                Settings.remember-hint-choice = !Settings.remember-hint-choice;
+            }
+        }
+    }
+
+    Fieldset {
+        x: 0;
+        y: 158px;
+        width: 196px;
+        height: 82px;
+        title: "Auto correct options";
+
+        Cb {
+            x: 17px;
+            y: 21px;
+            width: 162px;
+            label: "Enable auto-correction";
+            checked: Settings.auto-correct;
+            toggled => {
+                Settings.auto-correct = !Settings.auto-correct;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 37px;
+            width: 162px;
+            label: "Jo+Nukta with Shift+J";
+            checked: Settings.jo-nukta-shift-j;
+            toggled => {
+                Settings.jo-nukta-shift-j = !Settings.jo-nukta-shift-j;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 53px;
+            width: 162px;
+            label: "Type Dot with pipe key";
+            checked: Settings.dot-with-pipe-key;
+            toggled => {
+                Settings.dot-with-pipe-key = !Settings.dot-with-pipe-key;
+            }
+        }
+    }
+
+    Fieldset {
+        x: 207px;
+        y: 158px;
+        width: 196px;
+        height: 100px;
+        title: "Phonetic behaviour";
+
+        Cb {
+            x: 17px;
+            y: 21px;
+            width: 162px;
+            label: "Follow caret by default";
+            checked: Settings.follow-caret;
+            toggled => {
+                Settings.follow-caret = !Settings.follow-caret;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 37px;
+            width: 162px;
+            label: "Save candidate";
+            checked: Settings.save-candidate;
+            toggled => {
+                Settings.save-candidate = !Settings.save-candidate;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 53px;
+            width: 162px;
+            label: "Add to dictionary";
+            checked: Settings.add-to-phonetic-dict;
+            toggled => {
+                Settings.add-to-phonetic-dict = !Settings.add-to-phonetic-dict;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 69px;
+            width: 162px;
+            label: "Enable caret sniffer";
+            checked: Settings.caret-sniffer;
+            toggled => {
+                Settings.caret-sniffer = !Settings.caret-sniffer;
+            }
+        }
+    }
+}
+
+/// Fixed Layouts: how the fixed layouts type.
+component FixedPage inherits Rectangle {
+    visible: Settings.active-tab == 5;
+    width: 100%;
+    height: 100%;
+
+    Fieldset {
+        x: 0;
+        y: 0;
+        height: 170px;
+        title: "Typing Style in Fixed Keyboard Layouts";
+
+        Rb {
+            x: 17px;
+            y: 21px;
+            width: 350px;
+            label: "Use Modern Style Typing";
+            checked: Settings.fixed-typing-style == 0;
+            picked => {
+                Settings.fixed-typing-style = 0;
+            }
+        }
+
+        Muted {
+            x: 38px;
+            y: 40px;
+            width: 369px;
+            height: 16px;
+            text: "(Type Kar/Matra/Short Form Of Vowel always AFTER consonants)";
+        }
+
+        Cb {
+            x: 60px;
+            y: 58px;
+            width: 310px;
+            label: "Enable \"Old Style Reph\"";
+            checked: Settings.old-style-reph;
+            toggled => {
+                Settings.old-style-reph = !Settings.old-style-reph;
+            }
+        }
+
+        Cb {
+            x: 60px;
+            y: 74px;
+            width: 310px;
+            label: "Enable \"Automatic vowel Forming\"";
+            checked: Settings.automatic-vowel-forming;
+            toggled => {
+                Settings.automatic-vowel-forming = !Settings.automatic-vowel-forming;
+            }
+        }
+
+        Cb {
+            x: 60px;
+            y: 90px;
+            width: 310px;
+            label: "Automatically fix \"Chandra\" position";
+            checked: Settings.fix-chandra;
+            toggled => {
+                Settings.fix-chandra = !Settings.fix-chandra;
+            }
+        }
+
+        Rb {
+            x: 17px;
+            y: 114px;
+            width: 350px;
+            label: "Use Full Old Style Typing";
+            checked: Settings.fixed-typing-style == 1;
+            picked => {
+                Settings.fixed-typing-style = 1;
+            }
+        }
+
+        Cb {
+            x: 17px;
+            y: 139px;
+            width: 350px;
+            label: "Enable Bangla in Number Pad";
+            checked: Settings.bangla-number-pad;
+            toggled => {
+                Settings.bangla-number-pad = !Settings.bangla-number-pad;
+            }
+        }
+    }
+}
+
+/// Global output: Unicode or ANSI, which ANSI encoding, and the keys that
+/// switch between them.
+component OutputPage inherits Rectangle {
+    visible: Settings.active-tab == 6;
+    width: 100%;
+    height: 100%;
+
+    Cb {
+        x: 4px;
+        y: 0;
+        width: 405px;
+        label: "Output as ANSI";
+        checked: Settings.output-as-ansi;
+        toggled => {
+            Settings.output-as-ansi = !Settings.output-as-ansi;
+        }
+    }
+
+    Fieldset {
+        x: 0;
+        y: 24px;
+        width: 403px;
+        height: 62px;
+        title: "ANSI Encoding";
+
+        T {
+            x: 17px;
+            y: 15px;
+            width: 110px;
+            height: 24px;
+            text: "ANSI version:";
+        }
+
+        // The encodings are `.AvroEnco` files in the original's `AnsiMapping\`
+        // folder, not an enum (`docs/REVERSE_ENGINEERING.md` §2), so the shell
+        // fills this list and the id — not the label — is what the settings
+        // file stores.
+        Select {
+            x: 130px;
+            y: 15px;
+            width: 256px;
+            items: Settings.ansi-version-labels;
+            current <=> Settings.ansi-version;
+        }
+    }
+
+    Fieldset {
+        x: 0;
+        y: 94px;
+        width: 403px;
+        height: 62px;
+        title: "Keyboard Mode Switching";
+
+        T {
+            x: 17px;
+            y: 15px;
+            width: 120px;
+            height: 24px;
+            text: "Switching scope:";
+        }
+
+        Select {
+            x: 145px;
+            y: 15px;
+            width: 220px;
+            items: ["Global (All Windows)", "Per Application Window"];
+            current <=> Settings.mode-switch-scope;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 164px;
+        width: 405px;
+        label: "Show Hotkeys on menu";
+        checked: Settings.show-hotkeys-on-menu;
+        toggled => {
+            Settings.show-hotkeys-on-menu = !Settings.show-hotkeys-on-menu;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 180px;
+        width: 405px;
+        label: "Show warning in ANSI mode.";
+        checked: Settings.show-ansi-warning;
+        toggled => {
+            Settings.show-ansi-warning = !Settings.show-ansi-warning;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 196px;
+        width: 405px;
+        label: "Enable Ctrl+Alt+V for Bengali (Unicode) mode";
+        checked: Settings.ctrl-alt-v-unicode;
+        toggled => {
+            Settings.ctrl-alt-v-unicode = !Settings.ctrl-alt-v-unicode;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 212px;
+        width: 405px;
+        label: "Enable Ctrl+Alt+B for Bengali (ANSI) mode";
+        checked: Settings.ctrl-alt-b-ansi;
+        toggled => {
+            Settings.ctrl-alt-b-ansi = !Settings.ctrl-alt-b-ansi;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 228px;
+        width: 405px;
+        label: "Ignore Caps Lock for Bangla typing";
+        checked: Settings.ignore-caps-lock;
+        toggled => {
+            Settings.ignore-caps-lock = !Settings.ignore-caps-lock;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 244px;
+        width: 405px;
+        label: "Enable the Unicode mode toggle shortcut";
+        checked: Settings.unicode-toggle-shortcut;
+        toggled => {
+            Settings.unicode-toggle-shortcut = !Settings.unicode-toggle-shortcut;
+        }
+    }
+
+    Cb {
+        x: 4px;
+        y: 260px;
+        width: 405px;
+        label: "Enable the ANSI mode toggle shortcut";
+        checked: Settings.ansi-toggle-shortcut;
+        toggled => {
+            Settings.ansi-toggle-shortcut = !Settings.ansi-toggle-shortcut;
+        }
+    }
+
+    lead := T {
+        x: 4px;
+        y: 278px;
+        width: self.preferred-width;
+        height: 16px;
+        text: "You can choose the keys that switch mode on the ";
+    }
+
+    link := T {
+        x: lead.x + lead.width;
+        y: 278px;
+        width: self.preferred-width;
+        height: 16px;
+        color: Avro.accent;
+        text: "Global Hotkeys";
+    }
+
+    T {
+        x: link.x + link.width;
+        y: 278px;
+        width: self.preferred-width;
+        height: 16px;
+        text: " page.";
+    }
+
+    TouchArea {
+        x: link.x;
+        y: 278px;
+        width: link.width;
+        height: 16px;
+        mouse-cursor: pointer;
+        clicked => {
+            Settings.active-tab = 2;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The window.
+// ---------------------------------------------------------------------------
+
+/// The dialog itself. `active-tab` is the only property a shell has to set;
+/// everything else lives in the `Settings` global, and the three callbacks are
+/// what it answers.
+///
+/// The window also decides who draws the frame. The original is a Win32 dialog
+/// whose title bar is the operating system's, so a shell opening it on a desktop
+/// sets [`SettingsWindow::native-chrome`] and the toolkit draws the frame; what
+/// is left is the dialog's own body, 604x407. With the property at `false` —
+/// which is what `examples/settings_shot.rs` wants — the dialog draws its own
+/// title bar as well, so a render with no display still shows the whole window
+/// and can be compared against a screenshot of the original.
+export component SettingsWindow inherits Window {
+    title: "Customize Avro Keyboard...";
+
+    /// Whether the platform draws the title bar and the window border.
+    ///
+    /// `true` for a real window: the frame is the system's, and drawing a second
+    /// one inside it would show two. `false` for a renderer with no display,
+    /// which has to draw the frame to show a whole window.
+    in property <bool> native-chrome: false;
+
+    /// How tall the drawn title bar is, and how far the body moves up when the
+    /// platform draws the frame instead.
+    private property <length> drawn-chrome: 31px;
+
+    /// The dialog's design size in logical pixels. It is exported because Slint
+    /// reports a window's size only once a platform has given it one, and a
+    /// host that opens the dialog on a framebuffer — `examples/settings_shot.rs`
+    /// is one — has to size the buffer before the first frame.
+    out property <length> design-width: 604px;
+    out property <length> design-height: 438px - (self.native-chrome ? self.drawn-chrome : 0px);
+
+    // The size is declared as a pair of equal constraints rather than as
+    // `width`/`height`: the original is a fixed-size dialog whose controls are
+    // all at measured pixels, so a window manager must not offer a resize the
+    // design cannot honour, and equal `min-`/`max-` is how Slint states that.
+    min-width: self.design-width;
+    max-width: self.design-width;
+    min-height: self.design-height;
+    max-height: self.design-height;
+    background: Avro.window-bg;
+
+    in-out property <int> active-tab <=> Settings.active-tab;
+
+    callback apply-settings();
+    callback cancel-dialog();
+    callback open-help();
+
+    // The title bar is the system's unless this window has to draw one.
+    TitleBar {
+        visible: !root.native-chrome;
+        x: 0;
+        y: 0;
+        close-requested => {
+            root.cancel-dialog();
+        }
+    }
+
+    // Everything under the title bar, in the dialog's own coordinates. With the
+    // system's frame the whole body moves up by the height of the bar it no
+    // longer draws, which is why its children keep their measured positions.
+    body := Rectangle {
+        x: 0;
+        y: root.native-chrome ? -root.drawn-chrome : 0px;
+        width: 604px;
+        height: 438px;
+
+        Header {
+            x: 0;
+            y: 31px;
+            open-help => {
+                root.open-help();
+            }
+        }
+
+        Sidebar {
+            x: 15px;
+            y: 79px;
+        }
+
+        Footer {
+            x: 0;
+            y: 402px;
+            apply-settings => {
+                root.apply-settings();
+            }
+            cancel-dialog => {
+                root.cancel-dialog();
+            }
+        }
+
+        // The pages are hung last so a combo box list can spill over the chrome.
+        Rectangle {
+            x: 178px;
+            y: 87px;
+            width: 403px;
+            height: 302px;
+
+            GeneralPage { }
+            InterfacePage { }
+            HotkeysPage { }
+            LocalePage { }
+            PhoneticPage { }
+            FixedPage { }
+            OutputPage { }
+        }
+    }
+
+    // The window's own hairline, drawn only when this window draws the frame.
+    Rectangle {
+        visible: !root.native-chrome;
+        x: 0;
+        y: 0;
+        width: 604px;
+        height: 438px;
+        background: transparent;
+        border-width: 1px;
+        border-color: Avro.frame;
+    }
+}

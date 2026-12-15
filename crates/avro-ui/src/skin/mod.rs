@@ -22,26 +22,200 @@
 //! print a chain through `slint-build`; that is a build dependency and never
 //! reaches the artefact.)
 //!
-//! **What is not here.** Deciding whether a skin *renders* is Phase 3/4 work;
-//! [`resolve`] takes that decision as a closure, so the fallback chain is
-//! testable today and the controller can drop the real loader into it unchanged.
+//! **What is not here.** Deciding whether a skin *renders* is the readers' work:
+//! [`VectorSkin`] parses and rasterises the SVG format, and the legacy reader
+//! follows. [`resolve`] takes that decision as a closure, so the fallback chain
+//! is testable without either reader — and the controller drops the real loader
+//! into it unchanged.
 
 use std::fmt;
 use std::path::PathBuf;
 
+mod bmp;
+mod cache;
 mod choice;
+mod legacy;
+mod manifest;
+mod render;
 mod scan;
 mod sniff;
+mod types;
 
 pub mod notice;
 
+pub use cache::{CacheKey, RenderCache};
 pub use choice::{Choice, SkinPreference, resolve};
+pub use legacy::LegacySkin;
 pub use notice::Notice;
+pub use render::{AssetRef, RgbaImage, VectorSkin, fingerprint};
 pub use scan::{
     discover, ensure_user_skin_dir, install_skin_dir, scan, scan_report, search_paths,
     user_skin_dir,
 };
 pub use sniff::sniff;
+pub use types::{Align, AssetDecl, AssetKind, ButtonDecl, LabelStyle, Limits, Rect, State, VAlign};
+
+/// A skin of either format, already parsed.
+///
+/// The bar, `skin check` and `skin diff` all want "a skin", not "a vector skin or
+/// a legacy one": the two carry the same geometry types and the same picture
+/// keys, so one enum is all the branching the callers need. It is what makes a
+/// traced file and the legacy file it came from comparable picture by picture.
+#[derive(Debug)]
+pub enum Assets {
+    /// An SVG skin with an `urn:avro:skin` manifest.
+    ///
+    /// Boxed because a parsed SVG tree is an order of magnitude larger than the
+    /// legacy reader's maps, and an unboxed variant would make every `Assets`
+    /// value pay for the bigger case.
+    Vector(Box<VectorSkin>),
+    /// A Delphi v5 `<Layout>` document.
+    Legacy(LegacySkin),
+}
+
+/// Loads a skin of whichever format the bytes are.
+///
+/// # Errors
+///
+/// [`SkinError::NotASkin`] and the rest of [`sniff`]'s, then the chosen
+/// reader's.
+pub fn load_any(bytes: &[u8], limits: &Limits) -> Result<Assets, SkinError> {
+    match sniff(bytes)? {
+        SkinFormat::Vector => {
+            VectorSkin::load(bytes, limits).map(|skin| Assets::Vector(Box::new(skin)))
+        }
+        SkinFormat::LegacyV5 => LegacySkin::load(bytes, limits).map(Assets::Legacy),
+    }
+}
+
+impl Assets {
+    /// The bar's logical size.
+    #[must_use]
+    pub fn bar_size(&self) -> (u32, u32) {
+        match self {
+            Self::Vector(skin) => skin.bar_size(),
+            Self::Legacy(skin) => skin.bar,
+        }
+    }
+
+    /// Every control the skin declares, present ones only.
+    #[must_use]
+    pub fn buttons(&self) -> &[ButtonDecl] {
+        match self {
+            Self::Vector(skin) => skin.buttons(),
+            Self::Legacy(skin) => &skin.buttons,
+        }
+    }
+
+    /// Which format this is.
+    #[must_use]
+    pub fn format(&self) -> SkinFormat {
+        match self {
+            Self::Vector(_) => SkinFormat::Vector,
+            Self::Legacy(_) => SkinFormat::LegacyV5,
+        }
+    }
+
+    /// The picture for a reference, at 1×.
+    ///
+    /// The bar's controller wants "the pixels for this control in this state",
+    /// not "a vector skin or a legacy one"; this is that question, once, so no
+    /// caller has to match on the enum. A vector skin rasterises (its pictures
+    /// are artwork); a legacy one hands back the decoded bitmap.
+    ///
+    /// # Errors
+    ///
+    /// [`SkinError::MissingAsset`] when the skin declares nothing for the
+    /// reference, and whatever the rasteriser reports.
+    pub fn image(&self, asset: &AssetRef<'_>) -> Result<RgbaImage, SkinError> {
+        self.image_at(asset, 1)
+    }
+
+    /// The picture for a reference at an integer scale.
+    ///
+    /// A legacy skin's art is 1× only, so a higher scale is a **nearest-neighbour
+    /// enlargement**: hard edges, never a blur (`docs/SKIN_FORMAT.md` §6.5). A
+    /// vector skin rasterises at the scale instead, which is the whole point of
+    /// the format.
+    ///
+    /// # Errors
+    ///
+    /// [`SkinError::MissingAsset`], [`SkinError::BadScale`], and the rasteriser's
+    /// own refusals.
+    pub fn image_at(&self, asset: &AssetRef<'_>, scale: u32) -> Result<RgbaImage, SkinError> {
+        match self {
+            Self::Vector(skin) => skin.render(asset, scale),
+            Self::Legacy(skin) => {
+                let image = skin.image(asset).ok_or_else(|| {
+                    SkinError::MissingAsset(format!(
+                        "{} ({}, {})",
+                        asset.id,
+                        asset.state.as_str(),
+                        asset.label.unwrap_or("-"),
+                    ))
+                })?;
+                Ok(enlarge(image, scale)?)
+            }
+        }
+    }
+
+    /// The picker's preview picture, when the skin ships one.
+    ///
+    /// A legacy file's `<Preview>` is decoded by its reader; a vector skin
+    /// declares an `<avro:preview>` rectangle, which is an asset like any other.
+    #[must_use]
+    pub fn preview(&self) -> Option<RgbaImage> {
+        match self {
+            Self::Vector(skin) => skin.preview().and_then(|_| {
+                skin.render(&AssetRef::new("preview", State::Normal, None), 1)
+                    .ok()
+            }),
+            Self::Legacy(skin) => skin.preview.clone(),
+        }
+    }
+
+    /// Whether the skin has a **whole-state tile** for a reference.
+    ///
+    /// The mode button needs to know the difference between "a picture of the
+    /// whole button, text included" and "a plate that still needs its word":
+    /// both rasterise to an image, but only the first may suppress the live text
+    /// (`docs/SKIN_FORMAT.md` §3.5). A legacy skin's every picture is a whole
+    /// tile; a vector skin's `<avro:plate>` is not.
+    #[must_use]
+    pub fn is_whole_tile(&self, asset: &AssetRef<'_>) -> bool {
+        match self {
+            Self::Vector(skin) => skin
+                .asset(asset)
+                .is_some_and(|decl| matches!(decl.kind, AssetKind::Tile { .. })),
+            Self::Legacy(skin) => skin.image(asset).is_some(),
+        }
+    }
+}
+
+/// A nearest-neighbour enlargement, for a format whose art is 1× only.
+fn enlarge(image: &RgbaImage, scale: u32) -> Result<RgbaImage, SkinError> {
+    if scale == 0 {
+        return Err(SkinError::BadScale(scale));
+    }
+    if scale == 1 {
+        return Ok(image.clone());
+    }
+    let width = image.width.saturating_mul(scale);
+    let height = image.height.saturating_mul(scale);
+    let mut pixels = vec![0_u8; (width as usize) * (height as usize) * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let source = image.pixel(x / scale, y / scale).unwrap_or([0, 0, 0, 255]);
+            let at = ((y * width + x) * 4) as usize;
+            pixels[at..at + 4].copy_from_slice(&source);
+        }
+    }
+    Ok(RgbaImage {
+        width,
+        height,
+        pixels,
+    })
+}
 
 /// The namespace the vector manifest lives in (`docs/SKIN_FORMAT.md` §3.1).
 ///
@@ -341,6 +515,60 @@ pub enum SkinError {
     MissingNormal(String),
     /// A legacy node the reader requires is absent.
     MissingNode(String),
+    /// A manifest element the format allows only once appears twice.
+    ///
+    /// Two bars or two previews leave the reader choosing by document order,
+    /// which is the one thing a manifest must never decide.
+    DuplicateElement(String),
+    /// An attribute's value is unusable: not a whole number, not one of the
+    /// allowed words, a colour that is not `#rrggbb`, a weight outside 100–900.
+    InvalidAttribute {
+        /// The element, by its local name, with the `avro:` prefix when it has
+        /// one (`avro:bar`, `svg`).
+        element: String,
+        /// The attribute's name.
+        attribute: String,
+        /// What is wrong with the value.
+        why: String,
+    },
+    /// A reference names a picture the skin does not declare.
+    ///
+    /// The bar only asks for the nine controls and the two sheet pictures, so
+    /// this is a skin that validated but is missing the state the bar wants —
+    /// which the format's fallbacks (`over`/`down` to `normal`) already reduce to
+    /// almost nothing.
+    MissingAsset(String),
+    /// A render was asked for at scale zero.
+    ///
+    /// The scale is an integer for a reason (§4, rule 1): a fractional scale
+    /// would need a resample the contract forbids, and zero would produce an
+    /// empty bitmap with no error of its own.
+    BadScale(u32),
+    /// A `<use>` reference that comes back to where it started.
+    ///
+    /// Refused rather than followed: a cycle is a hang in any renderer that
+    /// expands references, and `usvg` would have to detect it too.
+    CyclicReference(String),
+    /// A document nested deeper than the limit.
+    ///
+    /// `usvg` recurses per container, so the depth is a stack-overflow budget,
+    /// not a style rule; the element is named because "too deep" without a
+    /// location is not a message an author can act on.
+    NestingTooDeep {
+        /// The element that crossed the line, by local name.
+        element: String,
+        /// How deep it was.
+        depth: usize,
+        /// The limit that was exceeded.
+        limit: usize,
+    },
+    /// A version-1 skin carries no raster content.
+    ///
+    /// Not a style preference: with `raster-images` off, `usvg` skips the image
+    /// and logs a line nobody reads, so accepting one would be the silent hole
+    /// the whole security pass exists to close. It is refused for every
+    /// reference, `data:` URIs included.
+    RasterNotAllowed,
     /// A BMP bit depth this build does not read.
     UnsupportedBitDepth(u16),
     /// A BMP compression mode this build does not implement, named as Windows
@@ -422,6 +650,38 @@ impl fmt::Display for SkinError {
             }
             Self::MissingNormal(id) => write!(f, "the `{id}` button has no `normal` art"),
             Self::MissingNode(node) => write!(f, "the legacy skin has no `<{node}>`"),
+            Self::DuplicateElement(element) => {
+                write!(f, "`<{element}>` is declared more than once")
+            }
+            Self::InvalidAttribute {
+                element,
+                attribute,
+                why,
+            } => write!(f, "`<{element}>`'s `{attribute}` is unusable: {why}"),
+            Self::MissingAsset(what) => {
+                write!(f, "the skin declares no picture for `{what}`")
+            }
+            Self::BadScale(scale) => write!(
+                f,
+                "a scale of {scale} cannot be rasterised (the scale is at least 1)",
+            ),
+            Self::CyclicReference(id) => write!(
+                f,
+                "`<use href=\"#{id}\">` refers back to `#{id}`, which is a cycle",
+            ),
+            Self::NestingTooDeep {
+                element,
+                depth,
+                limit,
+            } => write!(
+                f,
+                "the artwork nests `{element}` at depth {depth}; the limit is {limit}",
+            ),
+            Self::RasterNotAllowed => write!(
+                f,
+                "a version 1 skin has no raster content: remove the `<image>` element \
+                 (a `data:` URI counts as raster content)",
+            ),
             Self::UnsupportedBitDepth(bits) => write!(
                 f,
                 "a {bits}-bit BMP is not supported (8, 16, 24 and 32 bpp are)",

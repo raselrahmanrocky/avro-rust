@@ -293,6 +293,11 @@ Notes:
   *(Measured: none of the twelve legacy files carries an alpha channel at all — 8 bpp paletted,
   24 bpp `BI_RGB`, or 16 bpp with a zero alpha mask (§6.3) — so every shipped tile is opaque. The
   reference raster `mode-english.png` is opaque too, 1210/1210.)*
+- **A legacy `Normal` tile is the control's icon over the bar, not a whole-bar crop.** Measured
+  against the bar's own backdrop, a `Normal` tile differs only in its icon area — 82–267 of 900
+  pixels for a 30×30 control — while `Over`/`Down` differ on essentially every pixel (1024 of 1024
+  for the `Avro Flat` skins), because they carry a plate. Phase 7 therefore composites the backdrop
+  and then the opaque tile per control, and needs no colour key, no alpha and no mask anywhere.
 - The mode button has no rest-state plate in the **current compiled-in** artwork
   (`ui/images/mode-over.svg` / `mode-down.svg` only); the reference raster `mode-english.png` is
   text with **no** plate at rest — 136/1210 pixels differ from `background.png` at (35,0), glyphs
@@ -362,6 +367,12 @@ The format constrains the window, so these are part of the spec rather than of t
   same numbers plus `hit` (§3.4). No geometry is duplicated in the bar.
 - A scale-factor change re-rasterises and pushes new `Image`s. An `Image` is never rescaled in the
   shader: that is how a pixel-exact bar goes soft on a 150 % monitor (§4).
+- Rasterisation is per asset: a pixmap of exactly `w*scale × h*scale`, with a transform that maps the
+  asset's rect to the origin and scales by `scale`. A 4096×4096 sheet whose bar is 285×30 never
+  allocates the sheet (§4, rule 2).
+- The cache lives **outside** the renderer, keyed by skin id, asset id, label, state and scale. The
+  label is part of the key because the mode button's picture depends on it; the scale is part of it
+  because a 1× raster must never be shown at 2×.
 - The nine controls stay explicit elements with their fixed callbacks. A skin moves them; it never
   turns the bar into a repeater, because the menu wiring is per-id.
 - A manifest that fails to load shows the built-in skin and a notice naming the reason. Never a
@@ -420,6 +431,10 @@ Hard rules:
 
 - The SVG is parsed with `usvg::Options { resources_dir: None, .. }`: no external file, no network,
   no font loading. A skin is self-contained; if it needs a resource it must inline it.
+- The manifest pass runs **before** `usvg`, and that order is the security property: with
+  `resources_dir: None`, `usvg` silently *skips* an external `<image href>` and renders the rest, so
+  a successful render proves nothing about self-containment. Only our own refusal does, and only our
+  own message names the href.
 - Reject `<script>`, `<foreignObject>`, and `<text>`/`<tspan>` **anywhere in the document** (text is
   metadata in this format, see §3.5 — a `<text>` element would be a second, invisible label that
   `skin diff` cannot see).
@@ -526,31 +541,62 @@ documents whose root happens to be `<Skin>` (§6.1).
 Header rules:
 
 - `BITMAPINFOHEADER` (`biSize` = 40). Older/newer header variants are refused by name.
-- Bottom-up (`biHeight` > 0) and top-down (`biHeight` < 0) are both supported. All shipped images are
-  bottom-up.
+- Bottom-up (`biHeight` > 0) only. **No shipped image is top-down**, and a top-down file is refused
+  rather than guessed at: a decoder that gets the direction wrong renders every tile upside down while
+  still producing a plausible picture.
 - `biPlanes` = 1; rows are padded to a 4-byte boundary (`stride = ((w × bpp + 31) / 32) × 4`).
 - `biCompression`: `0` (`BI_RGB`) and `3` (`BI_BITFIELDS`) are implemented. Any other mode is refused
   **by name** — `BI_RLE8`, `BI_RLE4`, `BI_JPEG`, `BI_PNG`, … — because a wrong guess is a corrupt
   picture, and a named refusal is a fixable message.
 - For `BI_BITFIELDS`, read the masks from the header (three DWORDs at offset 54 for a 40-byte
-  header), shift and scale each channel to 8 bits. A zero mask on R/G/B is an error. A fourth
-  (alpha) mask is honoured when present and non-zero.
+  header), shift and scale each channel to 8 bits. A zero mask on R/G/B is an error, and so is a mask
+  that is not a contiguous run of bits. **The masks are read, never assumed:** `Aero7 dark` is 5-5-5
+  (`0x7C00/0x03E0/0x001F`), and a decoder that hard-coded 5-6-5 would render it with a green cast.
 - For 8 bpp, the 256 palette entries are `B,G,R,reserved`. **The fourth byte is reserved and is `0`
   in every shipped file** (measured). It is not alpha. Treating it as alpha blanks the whole skin —
   and since it is uniformly zero, the symptom is "the bar is invisible", not "the colours are
   wrong". Ignore it.
 
-**The alpha pitfall.** A 32 bpp `BI_RGB` image's alpha plane is frequently all zero: GDI blitted
-those pixels opaquely and the author never touched alpha. The rule:
+**The alpha rule: there is no alpha in this format.** `TBitmap.AlphaFormat` defaults to `afIgnored`
+and `SkinLoader.pas` never sets it, so VCL drew every image opaquely:
 
-- alpha plane entirely zero → treat the image as **opaque** (clear alpha to 255);
-- alpha plane mixed → honour it;
-- 8/16/24 bpp → always opaque, there is no alpha plane.
+- 32 bpp `BI_RGB` → **alpha is always 255; the fourth byte is not read**, whether it is all zero or
+  mixed. An earlier draft honoured a mixed plane, which was wrong: it would make a bar invisible on a
+  skin the original drew.
+- 8/16/24 bpp → opaque; there is no alpha channel at all.
+- `BI_ALPHABITFIELDS` is the only mode that carries alpha, no skin uses it, and it is **refused by
+  name** rather than half-implemented.
 
-The twelve shipped files contain no 32 bpp image, so this rule is proven by the unit-test fixture,
-not by the shipped set.
+Measured: none of the twelve shipped files contains a 32 bpp image, so this rule is proven by the
+unit-test fixture, not by the shipped set.
 
-### 6.4 Scaling and text
+**16 bpp is our convention, not a proven parity.** A 5-bit channel is widened to 8 by **bit
+replication** (`vvvvv` → `vvvvv vvv`), which is what GDI's 5-5-5 path does; GDI may round
+differently at the half-way values, and only `Aero7 dark` uses 16 bpp at all. Its parity with the
+original is therefore "decoded", not "proven".
+
+### 6.4 What the reader returns
+
+`LegacySkin` carries `name`, `designer`, `comment`, `bar`, `buttons`, `preview` and the state images,
+and its geometry uses the **same** `Rect` and `ButtonDecl` shapes as the vector manifest, so Phase 7
+draws either format through one path. Measured against all twelve shipped files: each loads with nine
+buttons and 31 pictures (24 button states, six mode tiles, one backdrop), and its bar ranges from
+248×28 (`Avro Classic`, `iAvro`) to 339×29 (`Avro Vista`).
+
+- **`<Name>Added` = 0 means the control does not exist.** It produces no `ButtonDecl`, so the bar
+  neither draws nor hit-tests it, and its art nodes may be absent. An absent flag means "present":
+  a file that omits one is not asking for a control to disappear.
+- **A missing `normal` for a present control is a hard error**, naming the node. A missing
+  `over`/`down` reuses `normal`.
+- **An art node's pixels must equal the control's declared `Width`×`Height`.** The error names both
+  sizes: a skin with a misplaced tile is not a skin that degrades well, it is a skin whose author
+  needs the message.
+- **`<Preview>` is accepted at any size.** Measured: all twelve ship a full-bar BMP, but the reader
+  does not require that, and the bar must not resize the picture to the bar's size on the assumption
+  that it fits.
+- **A node that appears twice is refused**, because the winner would depend on document order.
+
+### 6.5 Scaling and text
 
 - **Legacy art is 1× only.** At scale > 1 it is sampled **nearest-neighbour**, so the pixels stay
   hard-edged; never bilinear. A legacy skin at 200 % is a doubled picture, which is the honest
@@ -560,7 +606,7 @@ not by the shipped set.
   a string the author did not draw (`ANSI` included).
 - Legacy tiles are opaque and carry the bar background, exactly like a traced vector skin (§3.5).
 
-### 6.5 Degradation
+### 6.6 Degradation
 
 Missing optional nodes degrade; the bar must still open:
 
@@ -769,6 +815,46 @@ vector), but it is not artist-friendly — it is a picture of a picture, with th
 no layers an author wants to edit. Hand-authored skins are the direction of travel; the traced
 default exists so that "vector" is true from day one without a single pixel changing.
 
+**Size is not the point, and it is not predictable.** Measured on the twelve shipped skins, the
+traced file is between **0.4× and 4.8×** the BMP: the four `Avro Flat` skins *shrink* (212 KB →
+78 KB — large areas of one colour merge into a few runs), while the gradient-heavy ones grow
+fourfold (`Avro Vista` 127 KB → 608 KB). In subpaths, an `Avro Flat` skin traces to **3,079
+subpaths at ~22 bytes each** (that is the 78 KB); the default to a few thousand more. Tracing buys
+exactness at 1× and clean scaling; anyone expecting a uniform size win is expecting the wrong thing.
+
+**Cost, in release.** Warm runs on the default skin: `trace` **50 ms**, `check` **256 ms**, `diff`
+**249 ms** (measured by the maintainer; this machine reproduces 50/300/305 ms, the difference being
+cold cache and process start). A debug build is three to five times slower and must not be quoted:
+Phase 7's startup budget is a fraction of that, and "1.5 s per check" reads as a problem that is not
+there.
+
+**The sheet holds 32 pictures, not 31.** A legacy file carries 30 states, `TopBarMain` and
+`<Preview>`; the preview is a full-bar picture, so it is a row of the sheet like anything else. It
+costs one bar-height of runs — an `Avro Flat` traced file grows 78.7 → **97.9 KB**, the default
+526 → **617 KB**, the largest (`Avro Vista 2`) **826,666 bytes** — well under the 1.5 MB stop line.
+Anyone counting the sheet's rows should count 32.
+
+### 8.5 `golden` — the fingerprints a change must not move
+
+```
+avro-cli skin golden <file.avroskin> --write <file> | --check <file> [--scale 1|2]
+```
+
+One line per picture, in the sheet's canonical order:
+`id<TAB>state<TAB>label<TAB>w<TAB>h<TAB>scale<TAB>fingerprint`. Thirty-two lines for the
+default skin — the preview is the 32nd — and `--check` exits 2 on any difference, naming the line.
+
+The committed pair is `crates/avro-ui/tests/fixtures/skins/default.avroskin` and `default.golden`,
+and `cargo test -p avro-ui --features skin` compares them with no display. The golden is generated
+from the traced file's render, which `skin diff` proved byte-for-byte equal to the legacy decode, so
+the in-repo fixture and the outside-repo oracle agree by construction. A rasteriser version change
+fails the same test twice: once through the fingerprints and once through a runtime check of
+`Cargo.lock`, whose message says to regenerate deliberately.
+
+**Measured at 2×:** every picture is exactly `2w × 2h`; the traced default's 2× render *is* its 1×
+pixels doubled (integer rectangles, as §8.4 promises); a box reduction back to 1× returns the 1×
+bytes exactly, so the pinned tolerance is **0**. A curved fixture is used to prove the opposite
+property — that a rasterised 2× differs from an upscale — because the traced default cannot.
 **Gate:** `avro-cli skin trace` of the parity oracle produces a skin whose `avro-cli skin diff`
 against the original is all zeros at 1×.
 
@@ -851,3 +937,38 @@ style preference.
     with the same display name in the other format, and refuses when the name fits more than one.
     The alternative — storing both ids — would put picker state in the shell's settings file and make
     "which file did I actually get?" depend on a field nobody looks at.
+14. **The layered mode picture is composed by the bar, not the rasteriser** (§3.5). A render request
+    resolves exactly one rectangle: the state tile, else the rest tile, else the state plate, else
+    the rest plate. Plate + glyph art and plate + live text are two rectangles, drawn in order by the
+    bar. Compositing inside the renderer would put UI layering — and then text shaping — into the
+    part of the code that has to stay pixel-predictable.
+15. **The security pass belongs to the manifest pass** (§5), not to `usvg`. See the bullet in §5:
+    `usvg` skips what a skin must refuse, so "it rendered" cannot be the proof.
+16. **Version 1 has no raster content at all** (§5). Not even a `data:` URI: `raster-images` is off,
+    so `usvg` would skip an inlined PNG and log to nobody, and an inlined *SVG* image would still
+    render through a path that allocates a full output-size pixmap. One refusal for every `<image>`
+    is the only rule that can be checked.
+17. **The artwork vocabulary is a whitelist, not a blacklist** (§5). `usvg` 0.47 links `simplecss`
+    unconditionally, so `<style>` is applied and can override presentation attributes while a
+    blacklist-style pass reports success; and a href check that only looked at `<image>` would never
+    see `<feImage href>` inside a filter. The allowed list is `svg g defs path rect circle ellipse
+    line polyline polygon linearGradient radialGradient stop use clipPath mask title desc metadata`
+    — everything `trace` emits, plus the containers a hand-authored bar needs.
+18. **Determinism includes a nesting and a pixel budget** (§4, §5). `usvg` builds its tree by
+    recursion, so 50 000 nested `<g>` is a stack overflow rather than a slow render
+    (`max_depth`, 64); and a 4096×4096 asset at scale 4 would be a 604 MiB allocation, so
+    `w × h × scale² ≤ max_pixels` (4096×4096) is checked **before** the allocator sees it.
+19. **`topbar.slint` hard-codes the default skin's geometry, and Phase 7 must stop it.** Lines
+    203-204, 256-257 and 263-264 write `285`/`30` as the window and backdrop size, while the shipped
+    bars measure 248×28 (`Avro Classic`, `iAvro`) through 339×29 (`Avro Vista`). Every shipped skin
+    now loads with its own bar size and its own per-control rects (§6.4), so the Slint layout has to
+    take those numbers from the skin model instead of the literals. Recorded here rather than
+    discovered in Phase 7.
+20. **A bitmap tile is composited, not colour-keyed** (§6.4). The legacy `Normal` tile already
+    carries the bar behind its icon, and `Over`/`Down` carry a plate; every tile is opaque. Phase 7
+    paints the backdrop and then each tile at its rect, with no transparency or key colour involved —
+    one more reason `check` refuses a translucent pixel instead of tolerating one.
+21. **`trace` is a compatibility bridge, not a size win** (§8.4). Traced files are three to six
+    times the BMP, because they are artwork rather than indexed bitmaps. The value is exactness at
+    1× and clean scaling; anyone expecting a smaller file is expecting the wrong thing.
+

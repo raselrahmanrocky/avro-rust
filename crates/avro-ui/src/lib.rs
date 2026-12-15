@@ -51,6 +51,47 @@ pub mod topbar;
 #[cfg(feature = "topbar")]
 pub mod topbar_position;
 
+/// The Top Bar's fade while it is inactive (`docs/DECISIONS.md` R-D53).
+///
+/// It is behind `topbar` because it is the window's own behaviour, and it holds
+/// no session state: the percentage is the Settings dialog's, and this turns it
+/// into the alpha a layered window takes.
+#[cfg(feature = "topbar")]
+pub mod topbar_transparency;
+
+/// The "Customize Avro Keyboard" dialog's options, in the shell's settings file
+/// (`docs/DECISIONS.md` R-D48, R-D49).
+///
+/// It is behind `settings-file` rather than `settings` because it holds no
+/// Slint type: a headless tool that only wants to read the options the dialog
+/// saved does not link a windowing toolkit to do it.
+#[cfg(feature = "settings-file")]
+pub mod settings_file;
+
+/// The table that turns a Top Bar menu entry into a change to those options
+/// (`docs/DECISIONS.md` R-D50).
+///
+/// It needs the options to exist, which is `settings-file`, and nothing else
+/// except the bar it pushes them into, which is behind `topbar`.
+#[cfg(feature = "settings-file")]
+pub mod shell_options;
+
+/// A running Top Bar with the Options dialog attached (`docs/DECISIONS.md`
+/// R-D50).
+///
+/// It is the one place that joins the two windows, and it needs both of them:
+/// the dialog is `settings` and the bar is `topbar`.
+#[cfg(all(feature = "settings", feature = "topbar"))]
+pub mod shell;
+
+/// The "Customize Avro Keyboard" dialog: its seven pages, drawn in Slint.
+///
+/// It is behind the `settings` feature for the same reason the bar is behind
+/// `topbar`: a shell that only blits the candidate card must not link a
+/// windowing toolkit, and the text service links this crate.
+#[cfg(feature = "settings")]
+pub mod settings;
+
 /// Emoji lookup for the picker: emoticon, GitHub shortcode and Bengali name.
 ///
 /// The tables come from `emojicon` (MIT) and are compiled into the binary, so

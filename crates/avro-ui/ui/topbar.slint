@@ -30,91 +30,22 @@
 // while one is open. A popup window would be the tidier choice, but this backend
 // draws popups inside their parent window, where a menu is clipped to 30 px.
 
-import { AboutSlint } from "std-widgets.slint";
-
-/// One bar button: an icon, with a plate behind it while hovered or pressed.
-component BarButton inherits Rectangle {
-    in property <image> icon;
-    in property <image> plate-over;
-    in property <image> plate-down;
-    in property <bool> is-hover;
-    in property <bool> is-pressed;
-
-    if root.is-hover || root.is-pressed : Image {
-        width: 100%;
-        height: 100%;
-        source: root.is-pressed ? root.plate-down : root.plate-over;
-    }
-
-    Image {
-        width: 100%;
-        height: 100%;
-        source: root.icon;
-    }
-}
-
-/// The keyboard mode button: a word on the same plate as an icon.
-component ModeButton inherits Rectangle {
-    in property <string> label;
-    in property <image> plate-over;
-    in property <image> plate-down;
-    in property <bool> is-hover;
-    in property <bool> is-pressed;
-
-    if root.is-hover || root.is-pressed : Image {
-        width: 100%;
-        height: 100%;
-        source: root.is-pressed ? root.plate-down : root.plate-over;
-    }
-
-    Text {
-        text: root.label;
-        color: #f4f8ff;
-        font-family: "Nirmala UI";
-        font-size: 11.5px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-
-/// One 30x30 icon of the bar. A left click does what the icon names; a right
-/// click opens the menu that belongs to it.
-component Icon inherits Rectangle {
-    in property <image> normal;
-    in property <image> plate-over;
-    in property <image> plate-down;
-    callback clicked();
-    callback right-clicked();
-
-    BarButton {
-        width: 100%;
-        height: 100%;
-        icon: root.normal;
-        plate-over: root.plate-over;
-        plate-down: root.plate-down;
-        is-hover: ta.has-hover;
-        is-pressed: ta.pressed;
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-        pointer-event(ev) => {
-            if (ev.kind == PointerEventKind.up
-                && ev.button == PointerEventButton.right) {
-                root.right-clicked();
-            }
-        }
-    }
-}
+import { AboutSlint, ScrollView } from "std-widgets.slint";
 
 /// One row of a Windows-style popup menu.
 component MenuRow inherits Rectangle {
     in property <string> label;
     in property <bool> has-check: false;
     in property <bool> checked: false;
+    /// Draws the arrow that says this row opens a submenu.
+    in property <bool> has-submenu: false;
     callback clicked();
+    /// The right button was pressed on this row, which is how the layout list
+    /// offers its own actions (`docs/REVERSE_ENGINEERING.md` §3a).
+    callback right-clicked();
+    /// The pointer arrived on this row. The parent uses it to open a submenu
+    /// after a delay, the way Windows does.
+    callback hovered();
 
     // A row keeps its own height: inside a VerticalLayout the children stretch
     // to fill the popup, and a fixed height would be ignored and clipped. 22 px
@@ -145,11 +76,33 @@ component MenuRow inherits Rectangle {
             font-size: 12px;
             vertical-alignment: center;
         }
+        // The submenu arrow, in the gutter a Windows menu puts it in.
+        Text {
+            text: root.has-submenu ? "▸" : "";
+            color: #1b1b1b;
+            font-family: "Tahoma";
+            font-size: 10px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
     }
 
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover) {
+                root.hovered();
+            }
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right
+                && event.kind == PointerEventKind.up) {
+                root.right-clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
     }
 }
 
@@ -172,6 +125,31 @@ component MenuPanel inherits Rectangle {
     border-color: #a0a0a0;
 }
 
+/// One control of the bar, as the loaded skin declares it.
+///
+/// Both rectangles are skin data: `x/y/width/height` is where the picture is
+/// drawn, `hit-*` is where a click is claimed. They are the same for eight of the
+/// nine controls in the built-in skin and differ for exactly one — the emblem,
+/// whose original clickable area is the 36 px menu gutter while its artwork is
+/// 30 px at x=3. Keeping both is what lets the hit test stay honest without
+/// hard-coding the exception here.
+export struct BarControl {
+    id: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    hit-x: length,
+    hit-y: length,
+    hit-width: length,
+    hit-height: length,
+    /// The picture for the state the control is in: normal, over or down.
+    picture: image,
+    /// `false` for a control the skin draws as text (the built-in mode button,
+    /// whose rest state is the word on the bar rather than a tile).
+    has-picture: bool,
+}
+
 /// The bar itself.
 export component AvroTopBar inherits Window {
     title: "Avro Top Bar";
@@ -179,29 +157,137 @@ export component AvroTopBar inherits Window {
     always-on-top: true;
     background: transparent;
 
-    // The bar has one size. The window grows while a menu is open, so the menu
-    // has room below the bar and beside it.
+    // The skin moves the row, and the popups hang below it. Every panel anchors
+    // at `root.bar-height`, so a taller bar (a traced `Avro Flat` is 32) moves
+    // the row and its menus together instead of starting a panel inside the bar
+    // and leaving a gap at the window's bottom. `extra-height`/`extra-width` are
+    // the panels' own sizes and do not follow the skin: the window grows by what
+    // a menu needs, not by what a skin needs.
     /// `0` for no menu; `2` main, `3` layout, `4` tools, `5` web, `6` help,
     /// `7` exit and `8` about. (`1` is left free, it was the old main menu.)
     in-out property <int> open-menu: 0;
 
+    // An open menu means the user is working with the bar, so it must not fade
+    // while one is up (R-D53): the original restores full opacity on focus, and
+    // a menu only exists while the bar has it.
+    changed open-menu => {
+        root.menu-changed(root.open-menu != 0);
+        if (root.open-menu != 3) {
+            root.submenu = 0;
+            root.pending-submenu = 0;
+        }
+    }
+
     out property <length> extra-height:
         root.open-menu == 2 ? 72px
-        : root.open-menu == 3 ? 183px
-        : root.open-menu == 4 ? 540px
+        : root.open-menu == 3
+            ? (root.submenu != 0
+                ? max(root.layout-menu-height, root.submenu-height(root.submenu))
+                : root.layout-menu-height)
+        : root.open-menu == 4 ? 562px
         : root.open-menu == 5 ? 162px
         : root.open-menu == 6 ? 29px
         : root.open-menu == 7 ? 50px
         : root.open-menu == 8 ? 108px
+        : root.open-menu == 9 ? 5 * 22px + 6px
+        : root.show-hint ? 23px
         : 0px;
 
     // The tools menu is 350 px wide and starts at x=45, so the window has to
     // reach 395 px while it is open.
     out property <length> extra-width:
-        root.open-menu == 4 ? 110px : 0px;
+        root.open-menu == 4 ? 110px
+        // The submenu hangs beside the layout panel, so the window has to be
+        // wide enough for both while it is open.
+        : root.open-menu == 3 && root.submenu != 0 ? 200px
+        : 0px;
 
-    height: 30px + root.extra-height;
-    width: 285px + root.extra-width;
+    /// The layout menu's height: the built-in mode, one row per language group
+    /// that has anything in it, a rule and the two commands.
+    out property <length> layout-menu-height:
+        (3 + (root.bangla-layouts.length > 0 ? 1 : 0)
+           + (root.other-layouts.length > 0 ? 1 : 0)) * 22px + 1px + 6px;
+
+    /// A submenu's height: one row per entry, plus the panel's 6 px.
+    pure function submenu-height(which: int) -> length {
+        let rows = which == 1 ? root.bangla-layouts.length
+            : which == 2 ? root.other-layouts.length : 0;
+        return rows * 22px + 6px;
+    }
+
+    // The bar row is the skin's. `bar-width`/`bar-height` come from the loaded
+    // skin's `<avro:bar>`; the defaults are the built-in artwork's own size, so a
+    // bar with no skin is exactly the bar this app has always drawn. The menu
+    // geometry (`extra-width`, `extra-height`) is not the skin's and does not
+    // move: a skin changes the row, never the popups.
+    /// The bar row's width, in logical pixels.
+    in property <length> bar-width: 285px;
+    /// The bar row's height, in logical pixels.
+    in property <length> bar-height: 30px;
+
+    /// The bar's controls, in the skin's order.
+    ///
+    /// Filled by the controller from the loaded skin; the default is empty, and
+    /// the controller always fills it before the first frame, so a bar is never
+    /// drawn without its buttons.
+    /// The built-in bar, as the model's default.
+    ///
+    /// A bar with no skin is exactly the bar this app has always drawn: the
+    /// original's nine controls, the original's rectangles, and the compiled-in
+    /// SVG artwork. The one deliberate difference from a legacy skin is the
+    /// emblem's hit rect — `0,0,36,30` against a `3,0,30,30` picture — which is
+    /// the original's 36 px menu gutter and is skin data, not a constant.
+    in property <[BarControl]> controls: [
+        { id: "avro-icon", x: 3px, y: 0px, width: 30px, height: 30px,
+          hit-x: 0px, hit-y: 0px, hit-width: 36px, hit-height: 30px,
+          picture: @image-url("images/avro-logo.svg"), has-picture: true },
+        { id: "keyboard-mode", x: 35px, y: 0px, width: 55px, height: 22px,
+          hit-x: 35px, hit-y: 0px, hit-width: 55px, hit-height: 22px,
+          picture: @image-url("images/mode-over.svg"), has-picture: false },
+        { id: "keyboard-layout", x: 35px, y: 22px, width: 55px, height: 8px,
+          hit-x: 35px, hit-y: 22px, hit-width: 55px, hit-height: 8px,
+          picture: @image-url("images/arrow-down.svg"), has-picture: true },
+        { id: "layout-viewer", x: 92px, y: 0px, width: 30px, height: 30px,
+          hit-x: 92px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
+          picture: @image-url("images/layout-viewer.svg"), has-picture: true },
+        { id: "avro-mouse", x: 124px, y: 0px, width: 30px, height: 30px,
+          hit-x: 124px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
+          picture: @image-url("images/avro-mouse.svg"), has-picture: true },
+        { id: "tools", x: 156px, y: 0px, width: 30px, height: 30px,
+          hit-x: 156px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
+          picture: @image-url("images/setting-gear.svg"), has-picture: true },
+        { id: "web", x: 188px, y: 0px, width: 30px, height: 30px,
+          hit-x: 188px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
+          picture: @image-url("images/web-browser.svg"), has-picture: true },
+        { id: "help", x: 220px, y: 0px, width: 30px, height: 30px,
+          hit-x: 220px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
+          picture: @image-url("images/help.svg"), has-picture: true },
+        { id: "exit", x: 252px, y: 0px, width: 30px, height: 30px,
+          hit-x: 252px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
+          picture: @image-url("images/exit-info.svg"), has-picture: true },
+    ];
+    /// The backdrop picture: the skin's `background`.
+    in property <image> backdrop: @image-url("images/background.svg");
+    /// Whether the mode label is drawn as text rather than as a skin tile.
+    in property <bool> mode-shows-text: true;
+    /// The mode button's rectangle, for the live-text fallback.
+    in property <length> mode-x: 0px;
+    in property <length> mode-y: 0px;
+    in property <length> mode-width: 55px;
+    in property <length> mode-height: 22px;
+
+    /// A control's state changed: `0` normal, `1` over, `2` down.
+    ///
+    /// The controller rasterises the state's picture and pushes it; the bar never
+    /// resamples an image, which is how a pixel-exact skin stays exact.
+    callback control-state(string, int);
+    /// A control was clicked with the left button, by id.
+    callback control-clicked(string);
+    /// A control was clicked with the right button, by id.
+    callback control-right-clicked(string);
+
+    height: root.bar-height + root.extra-height;
+    width: root.bar-width + root.extra-width;
 
     // A frameless, always-on-top bar has no title bar, so Escape is the way out
     // once the bar has the focus. It closes a menu first.
@@ -213,9 +299,9 @@ export component AvroTopBar inherits Window {
                 } else {
                     root.exit-requested();
                 }
-                return accept;
+                return EventResult.accept;
             }
-            return reject;
+            return EventResult.reject;
         }
     }
 
@@ -223,10 +309,78 @@ export component AvroTopBar inherits Window {
     in-out property <bool> is-bangla: false;
     /// The layout's menu label.
     in-out property <string> active-layout: "Avro Phonetic (English to Bangla)";
+    /// Every layout the menu offers, filled by the controller from the layouts
+    /// that are actually installed — the built-in phonetic mode first, then one
+    /// row per `.avrolayout` file, in the directory's own order.
+    in property <[string]> layouts: [
+        "Avro Phonetic (English to Bangla)",
+        "Avro Easy",
+        "Bornona",
+        "Munir Optima",
+        "National (Jatiya)",
+        "Probhat",
+    ];
+    /// The installed layouts split into the two submenus: Bangla names in one,
+    /// anything that names another script (Arabic, English) in the other. The
+    /// controller fills them; a group with nothing in it is not offered.
+    in property <[string]> bangla-layouts: [];
+    in property <[string]> other-layouts: [];
+    /// Which submenu is open: `0` none, `1` Bangla, `2` other.
+    in-out property <int> submenu: 0;
+    /// The submenu a hovered row is about to open, used by the hover delay.
+    property <int> pending-submenu: 0;
+    /// The layout the open context menu belongs to, so its five actions know
+    /// which row they were invoked on.
+    in-out property <string> context-layout: "";
     /// `true` for Unicode output, `false` for ANSI.
     in-out property <bool> output-unicode: true;
     /// Whether Caps Lock is ignored while typing Bengali.
     in-out property <bool> ignore-capslock: true;
+
+    /// Whether a drag has brought the bar close enough to the top edge to dock
+    /// there (R-D51). The controller sets it while the pointer moves, so the
+    /// window can show the bar is about to stick and a release can rely on the
+    /// same answer.
+in-out property <bool> docking: false;
+
+    /// The tooltip to show under the bar, and whether one is showing.
+    ///
+    /// The text is the original's own hint for the control the pointer is over
+    /// (`docs/REVERSE_ENGINEERING.md` §3): Delphi shows it in a `THintWindow`, a
+    /// 21 px panel that is a window of its own. A popup menu takes precedence,
+    /// because the original never shows a hint and a menu together.
+    in-out property <string> hint: "";
+    in-out property <bool> show-hint: false;
+
+    /// Whether the bar fades while it is inactive, and the opacity it fades to
+    /// (`docs/DECISIONS.md` R-D53). The percentage is the original's own 0–100
+    /// scale; the controller turns it into the alpha a layered window takes.
+    in property <bool> semi-transparent: true;
+    in property <int> transparency-percent: 80;
+
+    /// The pointer entered or left the bar's own row. A menu counts as active
+    /// too, which is why the controller watches `open-menu` as well.
+    callback hover-changed(bool);
+    /// A menu opened or closed, i.e. the bar went from idle to busy or back.
+    callback menu-changed(bool);
+
+    // The options the Tools menu switches, as the Settings dialog shows them
+    // (`docs/DECISIONS.md` R-D50). The bar is a *view*: the shell owns the record
+    // and pushes it here, so a check mark can never disagree with the dialog.
+    in property <bool> show-preview-window: true;
+    in property <bool> suggestion-dictionary: true;
+    in property <bool> suggestion-character: false;
+    in property <bool> suggestion-classic: false;
+    in property <bool> tab-browses: true;
+    in property <bool> remember-hint: true;
+    in property <bool> pipe-key-dot: false;
+    in property <bool> jo-nukta: true;
+    in property <bool> auto-correct: true;
+    in property <bool> fixed-modern: true;
+    in property <bool> fixed-old: false;
+    in property <bool> old-style-reph: true;
+    in property <bool> auto-vowel: true;
+    in property <bool> bangla-number-pad: true;
 
     // The bar moves as one piece: a press records where the pointer grabbed it
     // and every move reports the pointer, so the controller can put the window
@@ -237,6 +391,10 @@ export component AvroTopBar inherits Window {
 
     callback mode-toggled(bool);
     callback layout-selected(string);
+    /// A layout row was right-clicked, naming the layout it belongs to.
+    callback layout-context-requested(string);
+    /// One of the context menu's five actions, and the layout it was invoked on.
+    callback layout-context-command(string, string);
     callback output-mode-changed(bool);
     callback ignore-capslock-changed(bool);
     callback open-layout-viewer();
@@ -249,19 +407,61 @@ export component AvroTopBar inherits Window {
     callback menu-command(string);
     callback jump-to-top();
     callback tray-requested();
+    /// The Tools menu asked for the skin picker (Phase 8).
+    callback skin-picker-requested();
 
+    // The backdrop is the skin's `background` picture. A traced skin's tiles are
+    // opaque and already carry the bar, so this is drawn first and simply sits
+    // under them; a hand-authored skin may leave it empty and let the tiles show
+    // the desktop through — the format allows both, the bar assumes neither.
     Image {
         x: 0px;
         y: 0px;
-        width: 285px;
-        height: 30px;
-        source: @image-url("images/background.svg");
+        width: root.bar-width;
+        height: root.bar-height;
+        source: root.backdrop;
+    }
+
+    // While a drag is within reach of the top edge, a hairline runs along the
+    // bar's top: the bar is telling the user the edge has caught it (R-D51). It
+    // is drawn over the artwork and under the controls, so no button changes
+    // shape as the hint appears.
+    if root.docking : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.bar-width;
+        height: 2px;
+        background: #0067c0;
+    }
+
+    // The hint panel, where Delphi puts its `THintWindow`: a 21 px strip under
+    // the bar, in the tooltip colours the original inherits from Windows.
+    if root.show-hint && root.open-menu == 0 : Rectangle {
+        x: 0px;
+        y: root.bar-height;
+        width: hint-text.preferred-width + 12px;
+        height: 21px;
+        background: #ffffe1;
+        border-width: 1px;
+        border-color: #767676;
+
+        hint-text := Text {
+            x: 6px;
+            y: 0px;
+            width: self.preferred-width;
+            height: parent.height - 2px;
+            text: root.hint;
+            color: #1b1b1b;
+            font-family: "Tahoma";
+            font-size: 12px;
+            vertical-alignment: center;
+        }
     }
 
     // A click anywhere outside the open menu closes it.
     Rectangle {
         x: 0px;
-        y: 30px;
+        y: root.bar-height;
         width: 100%;
         height: root.extra-height;
         background: transparent;
@@ -277,9 +477,15 @@ export component AvroTopBar inherits Window {
     bar-drag := TouchArea {
         x: 0px;
         y: 0px;
-        width: 285px;
-        height: 30px;
+        width: root.bar-width;
+        height: root.bar-height;
         mouse-cursor: move;
+
+        // The bar is "active" while the pointer is over its row, and the fade
+        // is only for the idle state (R-D53).
+        changed has-hover => {
+            root.hover-changed(self.has-hover);
+        }
 
         // A move event carries no button, so it is tested by kind alone.
         pointer-event(ev) => {
@@ -299,183 +505,116 @@ export component AvroTopBar inherits Window {
     }
 
     // The emblem. It drags the bar, and a click that did not move opens the
-    // main menu, exactly as the original does.
-    logo := TouchArea {
-        x: 0px;
-        y: 0px;
-        width: 36px;
-        height: 30px;
-        mouse-cursor: move;
+    // main menu, exactly as the original does. That behaviour is per id and is
+    // kept in the touch area below, next to the other controls.
+    //
+    // The controls are drawn from the skin, one element each: a repeater over
+    // `root.controls`, never a hard-coded position. The drawing loop and the
+    // touch loop are separate because a control's hit rectangle may differ from
+    // its artwork — the built-in emblem claims the original's 36 px gutter while
+    // its picture is 30 px at x=3 — and the two must not become the same numbers
+    // by accident.
+    for control in root.controls : Rectangle {
+        x: control.x;
+        y: control.y;
+        width: control.width;
+        height: control.height;
+
+        if control.has-picture : Image {
+            width: 100%;
+            height: 100%;
+            source: control.picture;
+        }
+    }
+
+    // The mode label, drawn only when the skin has no whole-tile picture for the
+    // current state and string. It occupies the mode button's own rectangle, so
+    // both paths cover exactly the same box.
+    if root.mode-shows-text : Text {
+        x: root.mode-x;
+        y: root.mode-y;
+        width: root.mode-width;
+        height: root.mode-height;
+        text: root.is-bangla ? "বাংলা" : "English";
+        color: #f4f8ff;
+        font-family: "Nirmala UI";
+        font-size: 11.5px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    for control in root.controls : TouchArea {
+        x: control.hit-x;
+        y: control.hit-y;
+        width: control.hit-width;
+        height: control.hit-height;
+        mouse-cursor: control.id == "avro-icon" ? move : pointer;
 
         property <length> down-x;
         property <length> down-y;
         property <bool> dragged: false;
 
+        // Hover and press are reported to the controller, which rasterises the
+        // state's picture; the bar itself never resamples one.
+        changed has-hover => {
+            if (!self.pressed) {
+                root.control-state(control.id, self.has-hover ? 1 : 0);
+            }
+        }
+
         pointer-event(ev) => {
-            if (ev.kind == PointerEventKind.move) {
-                if (self.pressed) {
-                    if (abs(self.mouse-x - self.down-x) > 2px
-                        || abs(self.mouse-y - self.down-y) > 2px) {
-                        self.dragged = true;
+            if (control.id == "avro-icon") {
+                // The emblem: drag the bar, and open the main menu on a click
+                // that did not move.
+                if (ev.kind == PointerEventKind.move) {
+                    if (self.pressed) {
+                        if (abs(self.mouse-x - self.down-x) > 2px
+                            || abs(self.mouse-y - self.down-y) > 2px) {
+                            self.dragged = true;
+                        }
+                        root.drag-move(self.mouse-x, self.mouse-y);
                     }
-                    root.drag-move(self.mouse-x, self.mouse-y);
+                } else if (ev.button == PointerEventButton.left) {
+                    if (ev.kind == PointerEventKind.down) {
+                        self.down-x = self.mouse-x;
+                        self.down-y = self.mouse-y;
+                        self.dragged = false;
+                        root.open-menu = 0;
+                        root.drag-start(self.mouse-x, self.mouse-y);
+                    } else if (ev.kind == PointerEventKind.up) {
+                        root.drag-end();
+                        if (!self.dragged) {
+                            root.open-menu = root.open-menu == 2 ? 0 : 2;
+                        }
+                    }
                 }
-            } else if (ev.button == PointerEventButton.left) {
+                return;
+            }
+            if (ev.button == PointerEventButton.left) {
                 if (ev.kind == PointerEventKind.down) {
-                    self.down-x = self.mouse-x;
-                    self.down-y = self.mouse-y;
-                    self.dragged = false;
-                    root.drag-start(self.mouse-x, self.mouse-y);
+                    root.control-state(control.id, 2);
                 } else if (ev.kind == PointerEventKind.up) {
-                    root.drag-end();
-                    if (!self.dragged) {
-                        root.open-menu = root.open-menu == 2 ? 0 : 2;
-                    }
+                    root.control-state(control.id, self.has-hover ? 1 : 0);
+                }
+            } else if (ev.button == PointerEventButton.right) {
+                if (ev.kind == PointerEventKind.up) {
+                    root.control-right-clicked(control.id);
                 }
             }
         }
-    }
 
-    Image {
-        x: 3px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        source: @image-url("images/avro-logo.svg");
-    }
-
-    // The keyboard mode: English or বাংলা. The text sits on the mode plate
-    // while the pointer is over the button or the button is pressed.
-    ModeButton {
-        x: 35px;
-        y: 0px;
-        width: 55px;
-        height: 22px;
-        label: root.is-bangla ? "বাংলা" : "English";
-        plate-over: @image-url("images/mode-over.svg");
-        plate-down: @image-url("images/mode-down.svg");
-        is-hover: mode-ta.has-hover;
-        is-pressed: mode-ta.pressed;
-    }
-
-    mode-ta := TouchArea {
-        x: 35px;
-        y: 0px;
-        width: 55px;
-        height: 22px;
-        mouse-cursor: pointer;
         clicked => {
-            root.open-menu = 0;
-            root.is-bangla = !root.is-bangla;
-            root.mode-toggled(root.is-bangla);
+            root.control-clicked(control.id);
         }
     }
 
-    // The layout chevron: the 55x8 strip under the label.
-    Image {
-        x: 35px;
-        y: 22px;
-        width: 55px;
-        height: 8px;
-        source: arrow-ta.pressed ? @image-url("images/chevron-down.svg")
-              : arrow-ta.has-hover ? @image-url("images/chevron-over.svg")
-              : @image-url("images/arrow-down.svg");
-    }
-
-    arrow-ta := TouchArea {
-        x: 35px;
-        y: 22px;
-        width: 55px;
-        height: 8px;
-        mouse-cursor: pointer;
-        clicked => { root.open-menu = root.open-menu == 3 ? 0 : 3; }
-    }
-
-    // Layout Viewer. A left click views the layout; a right click, like the
-    // original, offers the layout list instead.
-    Icon {
-        x: 92px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        normal: @image-url("images/layout-viewer.svg");
-        plate-over: @image-url("images/btn-over.svg");
-        plate-down: @image-url("images/btn-down.svg");
-        clicked => {
-            root.open-menu = 0;
-            root.open-layout-viewer();
-        }
-        right-clicked => { root.open-menu = 3; }
-    }
-
-    Icon {
-        x: 124px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        normal: @image-url("images/avro-mouse.svg");
-        plate-over: @image-url("images/btn-over.svg");
-        plate-down: @image-url("images/btn-down.svg");
-        clicked => {
-            root.open-menu = 0;
-            root.open-avro-mouse();
-        }
-        right-clicked => { root.open-menu = 4; }
-    }
-
-    Icon {
-        x: 156px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        normal: @image-url("images/setting-gear.svg");
-        plate-over: @image-url("images/btn-over.svg");
-        plate-down: @image-url("images/btn-down.svg");
-        clicked => { root.open-menu = root.open-menu == 4 ? 0 : 4; }
-        right-clicked => { root.open-menu = 4; }
-    }
-
-    Icon {
-        x: 188px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        normal: @image-url("images/web-browser.svg");
-        plate-over: @image-url("images/btn-over.svg");
-        plate-down: @image-url("images/btn-down.svg");
-        clicked => { root.open-menu = root.open-menu == 5 ? 0 : 5; }
-        right-clicked => { root.open-menu = 5; }
-    }
-
-    Icon {
-        x: 220px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        normal: @image-url("images/help.svg");
-        plate-over: @image-url("images/btn-over.svg");
-        plate-down: @image-url("images/btn-down.svg");
-        clicked => { root.open-menu = root.open-menu == 6 ? 0 : 6; }
-        right-clicked => { root.open-menu = 6; }
-    }
-
-    Icon {
-        x: 252px;
-        y: 0px;
-        width: 30px;
-        height: 30px;
-        normal: @image-url("images/exit-info.svg");
-        plate-over: @image-url("images/exit-over.svg");
-        plate-down: @image-url("images/exit-down.svg");
-        clicked => { root.open-menu = root.open-menu == 7 ? 0 : 7; }
-        right-clicked => { root.open-menu = 7; }
-    }
 
     // The emblem's menu, as `Popup_Main` in the original: three commands, in
     // this order.
     if root.open-menu == 2 : MenuPanel {
         x: 0px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 183px;
         // Three rows of 22 px plus the panel's 3 px inset on both edges.
         panel-height: 72px;
@@ -511,28 +650,51 @@ export component AvroTopBar inherits Window {
     // adds the two commands under a rule.
     if root.open-menu == 3 : MenuPanel {
         x: 23px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 262px;
-        // Eight rows of 22 px, one rule and the panel's 6 px.
-        panel-height: 183px;
+        // The built-in mode, the language groups that have anything in them, a
+        // rule and the two commands; the count is `layout-menu-height`'s, which
+        // is also what the window grows by.
+        panel-height: root.layout-menu-height;
         VerticalLayout {
             padding: 3px;
             spacing: 0px;
-            for lay in [
-                "Avro Phonetic (English to Bangla)",
-                "Avro Easy",
-                "Bornona",
-                "Munir Optima",
-                "National (Jatiya)",
-                "Probhat",
-            ] : MenuRow {
-                label: lay;
+            // The built-in phonetic mode is not a file and gets its own row.
+            MenuRow {
+                label: root.layouts.length > 0 ? root.layouts[0] : "";
                 has-check: true;
-                checked: root.active-layout == lay;
+                checked: root.active-layout == (root.layouts.length > 0 ? root.layouts[0] : "");
                 clicked => {
                     root.open-menu = 0;
-                    root.active-layout = lay;
-                    root.layout-selected(lay);
+                    root.active-layout = root.layouts[0];
+                    root.layout-selected(root.layouts[0]);
+                }
+                right-clicked => {
+                    root.layout-context-requested(root.layouts[0]);
+                }
+            }
+            // A language group opens its submenu on hover, after the same delay
+            // Windows uses, and at once on a click.
+            if root.bangla-layouts.length > 0 : MenuRow {
+                label: "Bangla Layouts";
+                has-submenu: true;
+                hovered => {
+                    root.pending-submenu = 1;
+                    submenu-delay.running = true;
+                }
+                clicked => {
+                    root.submenu = 1;
+                }
+            }
+            if root.other-layouts.length > 0 : MenuRow {
+                label: "Other Layouts";
+                has-submenu: true;
+                hovered => {
+                    root.pending-submenu = 2;
+                    submenu-delay.running = true;
+                }
+                clicked => {
+                    root.submenu = 2;
                 }
             }
             MenuRule {}
@@ -553,13 +715,106 @@ export component AvroTopBar inherits Window {
         }
     }
 
+    // The hover delay: Windows opens a submenu after the pointer rests on its
+    // row, not the instant it passes over, so moving down a menu does not flash
+    // panels. 200 ms is the usual feel and the directive's number.
+    submenu-delay := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.open-menu == 3) {
+                root.submenu = root.pending-submenu;
+            }
+        }
+    }
+
+    // A layout group's submenu, beside the row it belongs to and anchored at the
+    // parent panel's right edge. Every entry picks a layout exactly as the flat
+    // list used to.
+    if root.open-menu == 3 && root.submenu != 0 && root.submenu-height(root.submenu) > 0
+        : MenuPanel {
+        x: 23px + 262px;
+        y: root.bar-height;
+        panel-width: 200px;
+        panel-height: root.submenu-height(root.submenu);
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            for lay in (root.submenu == 1 ? root.bangla-layouts : root.other-layouts) : MenuRow {
+                label: lay;
+                has-check: true;
+                checked: root.active-layout == lay;
+                clicked => {
+                    root.open-menu = 0;
+                    root.active-layout = lay;
+                    root.layout-selected(lay);
+                }
+                right-clicked => {
+                    root.layout-context-requested(lay);
+                }
+            }
+        }
+    }
+
+    // The layout row's context menu, beside the row it belongs to. It is a
+    // second panel rather than a submenu: Windows opens a context menu where
+    // the pointer is, and the five entries are the original's own actions.
+    if root.open-menu == 9 : MenuPanel {
+        x: root.bar-width - 30px;
+        y: root.bar-height;
+        panel-width: 188px;
+        // Five rows of 22 px and the panel's 6 px.
+        panel-height: 5 * 22px + 6px;
+        VerticalLayout {
+            padding: 3px;
+            spacing: 0px;
+            MenuRow {
+                label: "Edit";
+                clicked => {
+                    root.open-menu = 0;
+                    root.layout-context-command("Edit", root.context-layout);
+                }
+            }
+            MenuRow {
+                label: "Export";
+                clicked => {
+                    root.open-menu = 0;
+                    root.layout-context-command("Export", root.context-layout);
+                }
+            }
+            MenuRow {
+                label: "Check For Update";
+                clicked => {
+                    root.open-menu = 0;
+                    root.layout-context-command("Check For Update", root.context-layout);
+                }
+            }
+            MenuRow {
+                label: "Read Description";
+                clicked => {
+                    root.open-menu = 0;
+                    root.layout-context-command("Read Description", root.context-layout);
+                }
+            }
+            MenuRow {
+                label: "Delete";
+                clicked => {
+                    root.open-menu = 0;
+                    root.layout-context-command("Delete", root.context-layout);
+                }
+            }
+        }
+    }
+
     // The tools menu, item for item as `Popup_Tools` in the original.
     if root.open-menu == 4 : MenuPanel {
         x: 45px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 350px;
-        // Twenty-four rows of 22 px, six rules and the panel's 6 px.
-        panel-height: 540px;
+        // Twenty-five rows of 22 px, six rules and the panel's 6 px: the twenty-
+        // four `Popup_Tools` entries plus "Change Skin...".
+        panel-height: 562px;
         VerticalLayout {
             padding: 3px;
             spacing: 0px;
@@ -587,28 +842,102 @@ export component AvroTopBar inherits Window {
             MenuRow { label: "Avro Text Converter"; clicked => { root.menu-command("Avro Text Converter"); } }
             MenuRow { label: "Keyboard Layout Editor"; clicked => { root.menu-command("Keyboard Layout Editor"); } }
             MenuRow { label: "Skin Designer"; clicked => { root.menu-command("Skin Designer"); } }
+            MenuRow { label: "Change Skin..."; clicked => {
+                root.open-menu = 0;
+                root.skin-picker-requested();
+            } }
             MenuRow { label: "Spell checker..."; clicked => { root.menu-command("Spell checker..."); } }
             MenuRule {}
             MenuRow { label: "Avro Phonetic Options"; clicked => { root.menu-command("Avro Phonetic Options"); } }
-            MenuRow { label: "Show Preview Window"; clicked => { root.menu-command("Show Preview Window"); } }
-            MenuRow { label: "Dictionary mode is default in suggestion"; clicked => { root.menu-command("Dictionary mode"); } }
-            MenuRow { label: "Character mode is default in suggestion"; clicked => { root.menu-command("Character mode"); } }
-            MenuRow { label: "Classic phonetic (no suggestion)"; clicked => { root.menu-command("Classic phonetic"); } }
-            MenuRow { label: "Use Tab for browsing suggestions"; clicked => { root.menu-command("Use Tab for suggestions"); } }
-            MenuRow { label: "Remember my choice among suggestions"; clicked => { root.menu-command("Remember my choice"); } }
+            MenuRow {
+                label: "Show Preview Window";
+                has-check: true;
+                checked: root.show-preview-window;
+                clicked => { root.menu-command("Show Preview Window"); }
+            }
+            MenuRow {
+                label: "Dictionary mode is default in suggestion";
+                has-check: true;
+                checked: root.suggestion-dictionary;
+                clicked => { root.menu-command("Dictionary mode"); }
+            }
+            MenuRow {
+                label: "Character mode is default in suggestion";
+                has-check: true;
+                checked: root.suggestion-character;
+                clicked => { root.menu-command("Character mode"); }
+            }
+            MenuRow {
+                label: "Classic phonetic (no suggestion)";
+                has-check: true;
+                checked: root.suggestion-classic;
+                clicked => { root.menu-command("Classic phonetic"); }
+            }
+            MenuRow {
+                label: "Use Tab for browsing suggestions";
+                has-check: true;
+                checked: root.tab-browses;
+                clicked => { root.menu-command("Use Tab for suggestions"); }
+            }
+            MenuRow {
+                label: "Remember my choice among suggestions";
+                has-check: true;
+                checked: root.remember-hint;
+                clicked => { root.menu-command("Remember my choice"); }
+            }
             MenuRule {}
-            MenuRow { label: "Use Vertical Line/Pipe key (|) to type Dot (.)"; clicked => { root.menu-command("Pipe key types Dot"); } }
-            MenuRow { label: "Type Jo+Nukta with Shift+J"; clicked => { root.menu-command("Jo+Nukta with Shift+J"); } }
+            MenuRow {
+                label: "Use Vertical Line/Pipe key (|) to type Dot (.)";
+                has-check: true;
+                checked: root.pipe-key-dot;
+                clicked => { root.menu-command("Pipe key types Dot"); }
+            }
+            MenuRow {
+                label: "Type Jo+Nukta with Shift+J";
+                has-check: true;
+                checked: root.jo-nukta;
+                clicked => { root.menu-command("Jo+Nukta with Shift+J"); }
+            }
             MenuRule {}
-            MenuRow { label: "Enable Auto Correct"; clicked => { root.menu-command("Enable Auto Correct"); } }
+            MenuRow {
+                label: "Enable Auto Correct";
+                has-check: true;
+                checked: root.auto-correct;
+                clicked => { root.menu-command("Enable Auto Correct"); }
+            }
             MenuRow { label: "Edit/Import Auto Correct entries..."; clicked => { root.menu-command("Edit Auto Correct entries"); } }
             MenuRow { label: "Fixed Keyboard Layout Options"; clicked => { root.menu-command("Fixed Keyboard Layout Options"); } }
-            MenuRow { label: "Use \"Modern Style Typing\" in fixed keyboard layouts"; clicked => { root.menu-command("Modern Style Typing"); } }
-            MenuRow { label: "Use \"Old Style Typing\" in fixed keyboard layouts"; clicked => { root.menu-command("Old Style Typing"); } }
+            MenuRow {
+                label: "Use \"Modern Style Typing\" in fixed keyboard layouts";
+                has-check: true;
+                checked: root.fixed-modern;
+                clicked => { root.menu-command("Modern Style Typing"); }
+            }
+            MenuRow {
+                label: "Use \"Old Style Typing\" in fixed keyboard layouts";
+                has-check: true;
+                checked: root.fixed-old;
+                clicked => { root.menu-command("Old Style Typing"); }
+            }
             MenuRule {}
-            MenuRow { label: "Enable \"Old Style Reph\" (In Modern Typing Style)"; clicked => { root.menu-command("Old Style Reph"); } }
-            MenuRow { label: "Enable \"Automatic Vowel Forming\" (In Modern Typing Style)"; clicked => { root.menu-command("Automatic Vowel Forming"); } }
-            MenuRow { label: "Enable Bangla in NumberPad (In Fixed keyboard Layouts)"; clicked => { root.menu-command("Bangla in NumberPad"); } }
+            MenuRow {
+                label: "Enable \"Old Style Reph\" (In Modern Typing Style)";
+                has-check: true;
+                checked: root.old-style-reph;
+                clicked => { root.menu-command("Old Style Reph"); }
+            }
+            MenuRow {
+                label: "Enable \"Automatic Vowel Forming\" (In Modern Typing Style)";
+                has-check: true;
+                checked: root.auto-vowel;
+                clicked => { root.menu-command("Automatic Vowel Forming"); }
+            }
+            MenuRow {
+                label: "Enable Bangla in NumberPad (In Fixed keyboard Layouts)";
+                has-check: true;
+                checked: root.bangla-number-pad;
+                clicked => { root.menu-command("Bangla in NumberPad"); }
+            }
             MenuRule {}
             MenuRow { label: "Options..."; clicked => { root.menu-command("Options..."); } }
         }
@@ -617,7 +946,7 @@ export component AvroTopBar inherits Window {
     // The web menu, as `Popup_Web` in the original.
     if root.open-menu == 5 : MenuPanel {
         x: 45px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 250px;
         // Seven rows of 22 px, two rules and the panel's 6 px.
         panel-height: 162px;
@@ -638,7 +967,7 @@ export component AvroTopBar inherits Window {
     // The help menu, as `Popup_Help` in the original: a rule, then About.
     if root.open-menu == 6 : MenuPanel {
         x: 45px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 210px;
         panel-height: 29px;
         VerticalLayout {
@@ -655,7 +984,7 @@ export component AvroTopBar inherits Window {
     // The last icon's menu, as `Popup_Exit` in the original.
     if root.open-menu == 7 : MenuPanel {
         x: 105px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 170px;
         panel-height: 50px;
         VerticalLayout {
@@ -681,7 +1010,7 @@ export component AvroTopBar inherits Window {
     // The about box.
     if root.open-menu == 8 : MenuPanel {
         x: 30px;
-        y: 30px;
+        y: root.bar-height;
         panel-width: 220px;
         panel-height: 108px;
         VerticalLayout {
@@ -697,6 +1026,172 @@ export component AvroTopBar inherits Window {
             }
             // The Slint licence asks for this widget in the about box.
             AboutSlint { height: 55px; }
+        }
+    }
+}
+
+
+
+/// One row of the skin picker.
+export struct SkinRow {
+    /// The file stem, which is the identity a choice is stored as.
+    id: string,
+    /// The display name from inside the file.
+    name: string,
+    /// `SVG` or `Classic`, the format badge.
+    format: string,
+    /// Whether this is the skin the bar is drawing.
+    selected: bool,
+    /// This skin's own preview, at the picker's scale and at its native
+    /// logical size. Never downscaled to fit: a shrunk preview is the
+    /// resampling the rest of the project forbids.
+    preview: image,
+    preview-width: length,
+    preview-height: length,
+}
+
+/// The skin picker: a second window, opened from Tools → "Change Skin...".
+///
+/// One row per scanned id, and every row carries **its own preview** at the
+/// skin's native logical size — the bar's own size — so a user chooses by looking
+/// rather than by remembering. A row is that preview plus a text line (display
+/// name, file stem, format badge), because `Avro Vista` and `Avro Vista 2` both
+/// call themselves `Avro Vista` and the stem is what a choice is stored as.
+///
+/// Nothing is ever downscaled to fit: the window is as wide as the widest preview
+/// plus its padding, which is why the controller passes `picker-width` in rather
+/// than the window guessing at 310 and clipping `Avro Vista`'s 339-pixel bar.
+export component SkinPicker inherits Window {
+    title: "Change Skin";
+    // A dialog, not a bar: it has a frame so it can be moved and closed.
+    width: root.picker-width;
+    height: root.picker-height;
+    background: #f0f0f0;
+
+    /// The rows: one per skin found on disk, each with its own preview.
+    in property <[SkinRow]> rows: [];
+    /// A failure sentence shown as a disabled row at the top, or empty.
+    in property <string> notice: "";
+    /// The window's width: the widest preview plus the padding.
+    in property <length> picker-width: 351px;
+    /// The whole window's height.
+    in property <length> picker-height: 400px;
+    /// The scrolling list's height.
+    in property <length> list-height: 300px;
+
+    /// A row was chosen: the file stem. The bar applies it and this window closes.
+    callback chosen(string);
+    /// The window was dismissed.
+    callback dismissed();
+
+    // The failure sentence, as a disabled row: it is why the bar is not showing
+    // what the user asked for, and it belongs where they are looking.
+    if root.notice != "" : Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: 22px;
+        background: transparent;
+
+        Text {
+            x: 4px;
+            y: 3px;
+            width: parent.width - 8px;
+            height: parent.height - 6px;
+            text: root.notice;
+            color: #8a1c1c;
+            font-family: "Tahoma";
+            font-size: 11px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+
+    ScrollView {
+        x: 0px;
+        y: (root.notice == "" ? 3px : 25px);
+        width: parent.width;
+        height: root.list-height;
+
+        VerticalLayout {
+            spacing: 0px;
+            for row in root.rows : Rectangle {
+                height: row.preview-height + 18px;
+                background: ta.has-hover ? #cce8ff : transparent;
+
+                // The row's own preview, at its native size. A wide bar widens
+                // the window; it never shrinks the picture.
+                Image {
+                    x: 3px;
+                    y: 0px;
+                    width: row.preview-width;
+                    height: row.preview-height;
+                    source: row.preview;
+                    image-fit: contain;
+                }
+
+                // One text line: check mark, display name, file stem, badge.
+                HorizontalLayout {
+                    x: 3px;
+                    y: row.preview-height;
+                    width: parent.width - 6px;
+                    height: 18px;
+                    spacing: 6px;
+
+                    Text {
+                        width: 12px;
+                        text: row.selected ? "✓" : "";
+                        color: #1d4f86;
+                        font-family: "Tahoma";
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.name;
+                        color: #1b1b1b;
+                        font-family: "Tahoma";
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    // The file stem, because two skins can share a display name.
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.id;
+                        color: #6a6a6a;
+                        font-family: "Tahoma";
+                        font-size: 10px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    // The format badge.
+                    Text {
+                        width: 52px;
+                        text: row.format;
+                        color: #1d4f86;
+                        font-family: "Tahoma";
+                        font-size: 10px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.chosen(row.id); }
+                }
+            }
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismissed();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
         }
     }
 }

@@ -76,7 +76,7 @@ pub fn sniff(bytes: &[u8]) -> Result<SkinFormat, SkinError> {
 /// version node, and four shipped files are `<Skin>`-rooted v5 documents. The
 /// search covers the whole document because the node is a child of whichever
 /// root the author wrote, and the format does not constrain that.
-fn legacy_version(bytes: &[u8], at: usize) -> Result<SkinFormat, SkinError> {
+pub(crate) fn legacy_version(bytes: &[u8], at: usize) -> Result<SkinFormat, SkinError> {
     let document = document(bytes, at)?;
     let declared = document
         .descendants()
@@ -133,6 +133,21 @@ fn document(bytes: &[u8], at: usize) -> Result<roxmltree::Document<'_>, SkinErro
         .map_err(|_| SkinError::Malformed(String::from("the file is not UTF-8")))?;
     roxmltree::Document::parse_with_options(text, Default::default())
         .map_err(|error| SkinError::Malformed(error.to_string()))
+}
+
+/// The index of the root element's `<`, after the parts of a document that may
+/// precede it.
+///
+/// Public within the crate so the legacy reader starts where the sniffer stopped:
+/// a document with a UTF-8 BOM, comments and an XML declaration must parse the
+/// same way in both, and one implementation of the skip is one place to be right.
+pub(crate) fn preamble(bytes: &[u8]) -> Result<usize, SkinError> {
+    let start = if bytes.starts_with(&BOM) {
+        BOM.len()
+    } else {
+        0
+    };
+    skip_preamble(bytes, start)
 }
 
 /// The index of the first `<` of the root element, after the parts of a

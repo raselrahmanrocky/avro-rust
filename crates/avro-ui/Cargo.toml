@@ -24,12 +24,17 @@ tiny-skia = "0.12"
 # -> `i-slint-compiler` -> `i-slint-common`. Declaring it here reuses that exact
 # pin; `cargo add` must not be allowed to bump it.
 #
-# `resvg` is not declared yet: the rasteriser (`src/skin/render.rs`) is the next
-# phase, and until it exists Cargo rightly says the dependency is unused. It
-# joins this table with that file, as `resvg = { version = "0.47",
-# default-features = false, optional = true }` — no font stack, because a skin
-# carries no `<text>` element by design (spec §5).
 roxmltree = { version = "0.21", optional = true }
+# The rasteriser. `default-features = false` keeps the font stack and the image
+# codecs out of every binary that only checks or draws a skin: a skin carries no
+# `<text>` element and its only bitmap is an inlined `data:` URI (spec §5), so
+# both would be dead weight. The pin is the one `slint-build` already resolves.
+resvg = { version = "0.47", default-features = false, optional = true }
+# The legacy format stores every image as base64 inside an XML node. `alloc`
+# alone is enough: this reads a string and writes a `Vec<u8>`, and the
+# no-std-friendly engine options are not needed. The pin is the one `usvg`
+# already resolves, so the lockfile gains an edge and nothing else.
+base64 = { version = "0.22", default-features = false, features = ["alloc"], optional = true }
 # The floating Top Bar (`docs/DECISIONS.md` R-D46) is an **optional** target.
 # `avro-tsf` links this crate into a text-service DLL, and a text service must
 # not carry a windowing toolkit, so Slint is off unless the `topbar` feature
@@ -70,11 +75,53 @@ default = []
 # Parses and rasterises skins, with no windowing toolkit: the CLI's
 # `skin pack/check/diff/trace` and the headless raster tests build with this and
 # nothing else.
-skin = ["dep:roxmltree"]
+skin = ["dep:roxmltree", "dep:resvg", "dep:base64"]
 # Builds the Top Bar window and its `avro-topbar` binary.
-topbar = ["skin", "dep:slint", "dep:serde_json"]
+topbar = ["skin", "settings-file", "dep:slint", "dep:serde_json"]
+# The dialog's options as data: reads and writes the `dialog` key of the shell's
+# settings file (`src/settings_file.rs`). It links no toolkit, so a headless
+# tool can read the options the dialog saved.
+settings-file = ["dep:serde_json"]
+# Builds the "Customize Avro Keyboard" dialog (`ui/settings.slint`). Its own
+# file draws every control, so it needs Slint and none of the skin machinery
+# the bar does.
+settings = ["settings-file", "dep:slint"]
+# `settings` plus the software renderer, so `examples/settings_shot.rs` can
+# rasterise the dialog to a PNG with no display and no window.
+settings-shot = ["settings", "slint/renderer-software"]
 
 [[bin]]
 name = "avro-topbar"
 path = "src/main.rs"
 required-features = ["topbar"]
+
+[[example]]
+name = "settings_shot"
+path = "examples/settings_shot.rs"
+required-features = ["settings-shot"]
+
+# Opens the dialog in a real window, so it can be clicked and looked at. It does
+# not need `settings-shot`: the `settings` feature's Slint already carries the
+# window backend and a renderer.
+[[example]]
+name = "settings_live"
+path = "examples/settings_live.rs"
+required-features = ["settings"]
+
+# The skin tests read `avro_ui::skin`, which is behind `skin`. Without this they
+# are compiled by `cargo test --workspace` — a build with no features — and fail
+# to link the moment the module is off.
+[[test]]
+name = "geometry_skins"
+path = "tests/geometry_skins.rs"
+required-features = ["skin"]
+
+[[test]]
+name = "golden_skins"
+path = "tests/golden_skins.rs"
+required-features = ["skin"]
+
+[[test]]
+name = "scale_skins"
+path = "tests/scale_skins.rs"
+required-features = ["skin"]
