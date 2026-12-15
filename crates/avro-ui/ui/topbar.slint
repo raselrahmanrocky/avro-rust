@@ -240,34 +240,34 @@ export component AvroTopBar inherits Window {
     in property <[BarControl]> controls: [
         { id: "avro-icon", x: 3px, y: 0px, width: 30px, height: 30px,
           hit-x: 0px, hit-y: 0px, hit-width: 36px, hit-height: 30px,
-          picture: @image-url("images/avro-logo.svg"), has-picture: true },
+          picture: @image-url("images/Default/avro-logo.svg"), has-picture: true },
         { id: "keyboard-mode", x: 35px, y: 0px, width: 55px, height: 22px,
           hit-x: 35px, hit-y: 0px, hit-width: 55px, hit-height: 22px,
-          picture: @image-url("images/mode-over.svg"), has-picture: false },
+          picture: @image-url("images/Default/mode-over.svg"), has-picture: false },
         { id: "keyboard-layout", x: 35px, y: 22px, width: 55px, height: 8px,
           hit-x: 35px, hit-y: 22px, hit-width: 55px, hit-height: 8px,
-          picture: @image-url("images/arrow-down.svg"), has-picture: true },
+          picture: @image-url("images/Default/arrow-down.svg"), has-picture: true },
         { id: "layout-viewer", x: 92px, y: 0px, width: 30px, height: 30px,
           hit-x: 92px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
-          picture: @image-url("images/layout-viewer.svg"), has-picture: true },
+          picture: @image-url("images/Default/layout-viewer.svg"), has-picture: true },
         { id: "avro-mouse", x: 124px, y: 0px, width: 30px, height: 30px,
           hit-x: 124px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
-          picture: @image-url("images/avro-mouse.svg"), has-picture: true },
+          picture: @image-url("images/Default/avro-mouse.svg"), has-picture: true },
         { id: "tools", x: 156px, y: 0px, width: 30px, height: 30px,
           hit-x: 156px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
-          picture: @image-url("images/setting-gear.svg"), has-picture: true },
+          picture: @image-url("images/Default/setting-gear.svg"), has-picture: true },
         { id: "web", x: 188px, y: 0px, width: 30px, height: 30px,
           hit-x: 188px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
-          picture: @image-url("images/web-browser.svg"), has-picture: true },
+          picture: @image-url("images/Default/web-browser.svg"), has-picture: true },
         { id: "help", x: 220px, y: 0px, width: 30px, height: 30px,
           hit-x: 220px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
-          picture: @image-url("images/help.svg"), has-picture: true },
+          picture: @image-url("images/Default/help.svg"), has-picture: true },
         { id: "exit", x: 252px, y: 0px, width: 30px, height: 30px,
           hit-x: 252px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
-          picture: @image-url("images/exit-info.svg"), has-picture: true },
+          picture: @image-url("images/Default/exit-info.svg"), has-picture: true },
     ];
     /// The backdrop picture: the skin's `background`.
-    in property <image> backdrop: @image-url("images/background.svg");
+    in property <image> backdrop: @image-url("images/Default/background.svg");
     /// Whether the mode label is drawn as text rather than as a skin tile.
     in property <bool> mode-shows-text: true;
     /// The mode button's rectangle, for the live-text fallback.

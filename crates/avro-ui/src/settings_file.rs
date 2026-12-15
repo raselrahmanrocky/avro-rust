@@ -1,420 +1,177 @@
-//! Every option the "Customize Avro Keyboard" dialog edits, in the shell's
-//! settings file (R-D48, R-D49).
+//! The 36 options the "Customize Avro Keyboard" dialog edits, in the shell's
+//! settings file.
 //!
 //! The options live in `%APPDATA%\Avro\settings.json`, under the `dialog` key,
-//! beside the Top Bar's own `topbar` key (R-D46) and the card's `theme` (R-D41):
+//! beside the Top Bar's own `topbar` key and the card's `theme`. A save replaces
+//! only `dialog` with the 36 current fields, so keys outside it are kept.
 //!
-//! ```json
-//! {"theme": "dark",
-//!  "topbar": {"x": 1180, "y": 0},
-//!  "dialog": {"start_with_windows": true, "startup_run_mode": "last-used"}}
-//! ```
-//!
-//! **Only that key is written, and inside it every field this version owns.**
-//! A save reads the file, merges, and renames a temporary file over the target,
-//! so:
-//!
-//! * saving the dialog cannot delete the bar's position or the card's theme;
-//! * a field a later version adds beside these is kept, even though this build
-//!   does not know what it means;
-//! * a crash cannot leave half a settings file behind.
-//!
-//! A missing file, a file that is not JSON, a `dialog` value that is not an
-//! object, and a field of the wrong shape each cost only that field, so a
-//! damaged settings file never stops the dialog from opening — it costs the
-//! remembered options, never the dialog.
-//!
-//! Nothing here mentions Slint. That is deliberate: the file is the shell's, and
-//! [`crate::settings`] is the small bridge that copies these values into the
-//! window's `Settings` global. Keeping the two apart is what lets this module —
-//! the part with the rules — be tested with no display at all.
-//!
-//! The path is a parameter, not a constant, so a test never reads or writes the
-//! real profile; [`settings_path`] is what the window uses.
+//! Old profile files stored closed choices as strings and transparency as a
+//! percentage. [`load`] maps those values to the current indices and 0-255
+//! range, ignores fields that no longer exist, and falls back per field when a
+//! value has the wrong shape. A damaged file never stops the dialog from
+//! opening.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// The key every option in this module is stored under.
 const KEY: &str = "dialog";
 
-/// Declares one closed set of options: its variants, the id each one is stored
-/// as, and the conversion to and from the index the dialog's radio buttons use.
-///
-/// The order of the variants **is** the order of the controls in
-/// `ui/settings.slint`: [`Self::ALL`] is what an index means, so the two lists
-/// have to agree, and a test asserts that every id round-trips.
-macro_rules! choices {
-    ($(#[$doc:meta])* $name:ident { $($variant:ident => $id:literal),+ $(,)? }) => {
-        $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum $name {
-            $(
-                #[doc = concat!("The option stored as `", $id, "`.")]
-                $variant,
-            )+
-        }
+/// The number of options in [`AvroSettingsState`].
+pub const FIELD_COUNT: usize = 36;
 
-        impl $name {
-            /// Every variant, in the order the dialog shows them.
-            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
-
-            /// The id this option is stored under.
-            #[must_use]
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $id),+
-                }
-            }
-
-            /// The option an id names, or `None` when it names nothing this
-            /// build knows — a file edited by hand, or by a later version.
-            #[must_use]
-            pub fn parse(text: &str) -> Option<Self> {
-                Self::ALL.iter().copied().find(|option| option.as_str() == text)
-            }
-
-            /// The radio button's index for this option.
-            #[must_use]
-            pub fn index(self) -> i32 {
-                i32::try_from(
-                    Self::ALL
-                        .iter()
-                        .position(|option| *option == self)
-                        .unwrap_or_default(),
-                )
-                .unwrap_or_default()
-            }
-
-            /// The option a radio button's index names, or `None` when the
-            /// index is past the end of the list.
-            #[must_use]
-            pub fn from_index(index: i32) -> Option<Self> {
-                usize::try_from(index)
-                    .ok()
-                    .and_then(|index| Self::ALL.get(index))
-                    .copied()
-            }
-        }
-    };
-}
-
-choices! {
-    /// What the dialog runs as when Windows starts.
-    StartupRunMode {
-        TopBar => "top-bar",
-        Tray => "tray",
-        LastUsed => "last-used",
-    }
-}
-
-choices! {
-    /// What the Top Bar's close button does.
-    CloseButtonMode {
-        Tray => "tray",
-        Exit => "exit",
-        Ask => "ask",
-    }
-}
-
-choices! {
-    /// The Top Bar's colour theme.
-    ThemeChoice {
-        Default => "default",
-        Windows10 => "windows10",
-        Light => "light",
-        Dark => "dark",
-    }
-}
-
-choices! {
-    /// Which Bangla the layouts type.
-    BanglaLocale {
-        India => "india",
-        Bangladesh => "bangladesh",
-        Assamese => "assamese",
-    }
-}
-
-choices! {
-    /// Where Avro Phonetic's suggestions come from by default.
-    SuggestionMode {
-        Dictionary => "dictionary",
-        Character => "character",
-        ClassicOnly => "classic-only",
-    }
-}
-
-choices! {
-    /// How the fixed keyboard layouts type.
-    FixedTypingStyle {
-        Modern => "modern",
-        Old => "old",
-    }
-}
-
-choices! {
-    /// Which windows a keyboard mode change applies to.
-    ModeSwitchScope {
-        Global => "global",
-        PerWindow => "per-window",
-    }
-}
-
-choices! {
-    /// Whether the dialog and the rest of the shell follow Windows' own light
-    /// and dark mode, or force one of them.
-    ///
-    /// The registry key is `AppThemeMode`, whose live value is `WINDOWS`.
-    AppTheme {
-        Windows => "windows",
-        Light => "light",
-        Dark => "dark",
-    }
-}
-
-/// Every option the dialog edits, with the defaults a fresh profile gets.
-///
-/// The defaults are the `.slint` file's own defaults: opening the dialog on a
-/// machine with no settings file must show exactly what
-/// [`DialogSettings::default`] says, or the first `Apply` would silently change
-/// options the user never touched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DialogSettings {
+/// Every option the dialog edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AvroSettingsState {
     /// Whether Avro Keyboard starts with Windows.
     pub start_with_windows: bool,
     /// Whether the splash screen shows at startup.
-    pub show_splash: bool,
-    /// What Avro Keyboard runs as when Windows starts.
-    pub startup_run_mode: StartupRunMode,
+    #[serde(alias = "show_splash")]
+    pub show_splash_at_startup: bool,
+    /// What Avro Keyboard runs as at startup: 0 Top Bar, 1 tray, 2 last used.
+    pub startup_run_mode: i32,
     /// Whether the weekly update check runs on its own.
     pub auto_check_updates: bool,
-    /// Whether that check also offers beta and pre-release versions.
-    pub include_prerelease: bool,
-    /// What the Top Bar's close button does.
-    pub close_button_mode: CloseButtonMode,
+    /// Whether the update check includes beta and pre-release versions.
+    #[serde(alias = "include_prerelease")]
+    pub include_beta_updates: bool,
+    /// What the Top Bar close button does: 0 tray, 1 exit, 2 show options.
+    pub close_button_mode: i32,
+
     /// Whether the Top Bar fades while it is inactive.
     pub semi_transparent: bool,
-    /// The inactive Top Bar's opacity, `0` (clear) to `255` (opaque).
-    pub transparency_level: u8,
-    /// The chosen skin's id, or `"none"` for the built-in bar.
-    ///
-    /// It is an id and not a display name, for the reason R-D47 gives: two
-    /// skins can call themselves the same thing, so a name would name two
-    /// files. Resolving it to a skin is the shell's job.
-    pub skin: String,
-    /// The Top Bar's colour theme.
-    pub theme: ThemeChoice,
-    /// The key that switches keyboard mode.
-    pub hotkey_mode_switch: String,
-    /// The key that switches between Unicode and ANSI output.
-    pub hotkey_output_toggle: String,
-    /// The key that opens the Bangla spell checker.
-    pub hotkey_spell_checker: String,
-    /// The key that opens the text converter.
-    pub hotkey_text_converter: String,
-    /// The key that opens the layout switcher.
-    pub hotkey_layout_switcher: String,
+    /// The inactive Top Bar's opacity, 0 (clear) to 255 (opaque).
+    pub transparency_level: f32,
+    /// The chosen entry of `None`, `Avro Classic`, `Aero7 dark`, `iAvro`.
+    #[serde(alias = "skin")]
+    pub selected_skin_idx: i32,
+    /// The chosen entry of `Default`, `Windows10`, `Light`, `Dark`.
+    #[serde(alias = "theme")]
+    pub selected_theme_idx: i32,
+
+    /// Keyboard mode switching key: index into its dialog list.
+    pub hotkey_mode_switch_idx: i32,
+    /// Unicode/ANSI toggle key: index into its dialog list.
+    pub hotkey_output_toggle_idx: i32,
+    /// Spell checker launcher key: index into its dialog list.
+    pub hotkey_spell_checker_idx: i32,
+    /// Text converter launcher key: index into its dialog list.
+    pub hotkey_text_converter_idx: i32,
+    /// Layout switcher key: index into its dialog list.
+    pub hotkey_layout_switcher_idx: i32,
+
     /// Whether the input locale follows the keyboard mode.
-    pub locale_follows_mode: bool,
-    /// Which Bangla the layouts type.
-    pub bangla_locale: BanglaLocale,
+    #[serde(alias = "locale_follows_mode")]
+    pub auto_change_input_locale: bool,
+    /// Bangla locale: 0 India, 1 Bangladesh, 2 Assamese.
+    pub bangla_locale: i32,
+
     /// Whether the phonetic preview window shows.
     pub show_preview_window: bool,
-    /// Where suggestions come from by default.
-    pub phonetic_suggestion_mode: SuggestionMode,
-    /// Whether Tab browses the suggestions like the Down Arrow key.
-    pub tab_browses_suggestions: bool,
+    /// Suggestion mode: 0 dictionary, 1 character, 2 classic only.
+    pub phonetic_suggestion_mode: i32,
+    /// Whether Tab browses suggestions like the Down Arrow key.
+    #[serde(alias = "tab_browses_suggestions")]
+    pub use_tab_to_browse: bool,
     /// Whether the choice is remembered when several hints fit.
-    pub remember_hint_choice: bool,
+    #[serde(alias = "remember_hint_choice")]
+    pub remember_choice: bool,
     /// Whether auto-correction is on.
-    pub auto_correct: bool,
+    #[serde(alias = "auto_correct")]
+    pub enable_auto_correct: bool,
     /// Whether Shift+J types Jo+Nukta.
-    pub jo_nukta_shift_j: bool,
+    #[serde(alias = "jo_nukta_shift_j")]
+    pub type_jo_nukta_shift_j: bool,
     /// Whether the pipe key types a dot.
-    pub dot_with_pipe_key: bool,
-    /// How the fixed keyboard layouts type.
-    pub fixed_typing_style: FixedTypingStyle,
+    #[serde(alias = "dot_with_pipe_key")]
+    pub type_dot_with_pipe: bool,
+
+    /// Fixed layout typing style: 0 modern, 1 full old style.
+    pub fixed_typing_style: i32,
     /// Whether the old-style Reph is enabled.
-    pub old_style_reph: bool,
+    #[serde(alias = "old_style_reph")]
+    pub enable_old_style_reph: bool,
     /// Whether vowels form automatically.
-    pub automatic_vowel_forming: bool,
+    #[serde(alias = "automatic_vowel_forming")]
+    pub enable_auto_vowel_forming: bool,
     /// Whether Chandra's position is corrected automatically.
-    pub fix_chandra: bool,
+    #[serde(alias = "fix_chandra")]
+    pub auto_fix_chandra_position: bool,
     /// Whether the number pad types Bangla digits.
-    pub bangla_number_pad: bool,
+    #[serde(alias = "bangla_number_pad")]
+    pub enable_bangla_in_numpad: bool,
+
     /// Whether output is ANSI rather than Unicode.
     pub output_as_ansi: bool,
-    /// Which windows a mode change applies to.
-    pub mode_switch_scope: ModeSwitchScope,
-    /// Whether the hotkeys are shown on the Top Bar's menus.
+    /// Mode switching scope: 0 global, 1 per application window.
+    #[serde(alias = "mode_switch_scope")]
+    pub mode_switch_scope_idx: i32,
+    /// Whether hotkeys are shown on the Top Bar's menus.
     pub show_hotkeys_on_menu: bool,
     /// Whether ANSI mode shows a warning.
     pub show_ansi_warning: bool,
-    /// Whether Ctrl+Alt+V switches to Unicode mode.
-    pub ctrl_alt_v_unicode: bool,
-    /// Whether Ctrl+Alt+B switches to ANSI mode.
-    pub ctrl_alt_b_ansi: bool,
+    /// Whether Ctrl+Alt+V enables Unicode mode.
+    #[serde(alias = "ctrl_alt_v_unicode")]
+    pub enable_ctrl_alt_v_unicode: bool,
+    /// Whether Ctrl+Alt+B enables ANSI mode.
+    #[serde(alias = "ctrl_alt_b_ansi")]
+    pub enable_ctrl_alt_b_ansi: bool,
     /// Whether Caps Lock is ignored while typing Bangla.
     pub ignore_caps_lock: bool,
-
-    /// Whether the first-run startup wizard is shown.
-    ///
-    /// The original stores the negative (`DontShowStartupWizard`, live `NO`);
-    /// this build stores the positive, so `true` means "the wizard shows" and a
-    /// field that is missing from an older file reads the same way a first run
-    /// behaves.
-    pub show_startup_wizard: bool,
-    /// Whether the UI follows the operating system's theme or forces one.
-    pub app_theme: AppTheme,
-    /// Whether a keyboard layout change shows a notification.
-    pub show_layout_switch_notification: bool,
-    /// Whether switching between Unicode and ANSI shows a notification.
-    pub show_ansi_switch_notification: bool,
-    /// The key that cycles the ANSI encoding (`AnsiVersionSwitchKey`).
-    ///
-    /// Like every other hotkey it is a key **name**, not an index into a list
-    /// (R-D49): `"CTRL + SHIFT + F12"` in an original profile and the combo's
-    /// own spelling both name the same key.
-    pub hotkey_ansi_version_switch: String,
-    /// Whether the phonetic preview window follows the caret.
-    pub follow_caret: bool,
-    /// Whether the candidate the user picked is remembered.
-    pub save_candidate: bool,
-    /// Whether a typed word is added to the phonetic dictionary.
-    pub add_to_phonetic_dict: bool,
-    /// Whether the caret sniffer is enabled for the fixed layouts.
-    pub caret_sniffer: bool,
-    /// The ANSI encoding's id.
-    ///
-    /// The original's `AnsiVersion` names a file (`V5 (SRV & Samit & TopType)`);
-    /// this build stores the id of a discovered `.AvroEnco` file — its leading
-    /// version token, lowercased (`"v5"`) — so a reordering of the directory
-    /// cannot change what a saved setting means. [`ansi_version_ids`] is what
-    /// turns a directory into these ids and the labels the dialog shows.
-    pub ansi_version: String,
-    /// Whether the original's Unicode toggle shortcut is enabled
-    /// (`UnicodeToggleShortcut`, live `NO`).
-    pub unicode_toggle_shortcut: bool,
-    /// Whether the original's ANSI toggle shortcut is enabled
-    /// (`ANSIToggleShortcut`, live `NO`).
-    pub ansi_toggle_shortcut: bool,
-    /// The label of the layout the Layout Viewer opens with
-    /// (`DefaultLayout`).
-    ///
-    /// It is a layout's label rather than one of this build's ids because the
-    /// originals are `Keyboard Layouts\*.avrolayout` files discovered from a
-    /// directory (`topbar::discover_layouts`), exactly like the ANSI list.
-    pub default_layout: String,
-    /// Whether the Layout Viewer stays above other windows
-    /// (`ShowLayoutOnTop`).
-    pub show_layout_on_top: bool,
-    /// The Layout Viewer's size as a percentage of its natural size
-    /// (`LayoutViewerSize`, live `80%`), `25..=200`.
-    pub layout_viewer_size: u8,
-    /// How many times the tray hint shows, `0..=10` (`TrayHintShowTimes`).
-    pub tray_hint_show_times: u8,
-    /// How many times the Top Bar's hint shows, `0..=10` (`TopHintShowTimes`).
-    pub top_hint_show_times: u8,
-    /// Whether the bar snaps to the top edge of the monitor it is dragged over.
-    ///
-    /// This is **this project's own addition** and has no registry key: the
-    /// original's bar never leaves `y = 0` (`docs/REVERSE_ENGINEERING.md` §2),
-    /// so it has no option to turn the lock off. The Rust build keeps
-    /// free-floating available and makes the 20px snap a choice instead.
-    pub snap_to_top: bool,
-    /// Whether the bar stays above other windows.
-    ///
-    /// **This project's own addition**, like [`Self::snap_to_top`]: the
-    /// original is always topmost and offers no switch, so a profile written by
-    /// it says nothing about this field.
-    pub topbar_always_on_top: bool,
 }
 
-impl Default for DialogSettings {
+/// The old name used by the Top Bar's type signature.
+pub type DialogSettings = AvroSettingsState;
+
+impl Default for AvroSettingsState {
     fn default() -> Self {
         Self {
-            // The reference dialog opens with these two switched on, and with
-            // "UI mode used last time" chosen.
             start_with_windows: true,
-            show_splash: true,
-            startup_run_mode: StartupRunMode::LastUsed,
+            show_splash_at_startup: true,
+            startup_run_mode: 2,
             auto_check_updates: true,
-            include_prerelease: false,
-            close_button_mode: CloseButtonMode::Ask,
+            include_beta_updates: false,
+            close_button_mode: 2,
             semi_transparent: true,
-            // 80 per cent: the original's own live `TopBarTransparencyLevel`
-            // (`docs/REVERSE_ENGINEERING.md` §2), not the mock-up's 114 of 255.
-            transparency_level: 80,
-            skin: String::from("none"),
-            theme: ThemeChoice::Default,
-            hotkey_mode_switch: String::from("F9"),
-            hotkey_output_toggle: String::from("F8"),
-            hotkey_spell_checker: String::from("F7"),
-            hotkey_text_converter: String::from("F6"),
-            hotkey_layout_switcher: String::from("F5"),
-            locale_follows_mode: false,
-            // Bangladesh, not India: the word lists this project ships
-            // (`upodesh`, the corpus's own data) are Bangladeshi.
-            bangla_locale: BanglaLocale::Bangladesh,
+            transparency_level: 80.0,
+            selected_skin_idx: 0,
+            selected_theme_idx: 0,
+            hotkey_mode_switch_idx: 0,
+            hotkey_output_toggle_idx: 0,
+            hotkey_spell_checker_idx: 0,
+            hotkey_text_converter_idx: 0,
+            hotkey_layout_switcher_idx: 0,
+            auto_change_input_locale: false,
+            bangla_locale: 1,
             show_preview_window: true,
-            phonetic_suggestion_mode: SuggestionMode::Dictionary,
-            tab_browses_suggestions: true,
-            remember_hint_choice: true,
-            auto_correct: true,
-            jo_nukta_shift_j: true,
-            dot_with_pipe_key: false,
-            fixed_typing_style: FixedTypingStyle::Modern,
-            old_style_reph: true,
-            automatic_vowel_forming: true,
-            fix_chandra: true,
-            bangla_number_pad: true,
+            phonetic_suggestion_mode: 0,
+            use_tab_to_browse: true,
+            remember_choice: true,
+            enable_auto_correct: true,
+            type_jo_nukta_shift_j: true,
+            type_dot_with_pipe: false,
+            fixed_typing_style: 0,
+            enable_old_style_reph: true,
+            enable_auto_vowel_forming: true,
+            auto_fix_chandra_position: true,
+            enable_bangla_in_numpad: true,
             output_as_ansi: false,
-            mode_switch_scope: ModeSwitchScope::Global,
+            mode_switch_scope_idx: 0,
             show_hotkeys_on_menu: false,
             show_ansi_warning: false,
-            ctrl_alt_v_unicode: true,
-            ctrl_alt_b_ansi: false,
+            enable_ctrl_alt_v_unicode: true,
+            enable_ctrl_alt_b_ansi: false,
             ignore_caps_lock: true,
-
-            // The original's live values, where it has one: a new profile shows
-            // the startup wizard (`DontShowStartupWizard` is `NO`), follows
-            // Windows' theme (`WINDOWS`), shows both switch notifications and
-            // follows the caret, and saves the candidate and the dictionary
-            // word. `AnsiVersion` names the fifth encoding, `DefaultLayout` the
-            // Layout Viewer's default, and both hints show twice.
-            show_startup_wizard: true,
-            app_theme: AppTheme::Windows,
-            show_layout_switch_notification: true,
-            show_ansi_switch_notification: true,
-            hotkey_ansi_version_switch: String::from("CTRL + SHIFT + F12"),
-            follow_caret: true,
-            save_candidate: true,
-            add_to_phonetic_dict: true,
-            caret_sniffer: true,
-            ansi_version: String::from("v5"),
-            unicode_toggle_shortcut: false,
-            ansi_toggle_shortcut: false,
-            default_layout: String::from("Avro Phonetic (English to Bangla)"),
-            show_layout_on_top: true,
-            layout_viewer_size: 80,
-            tray_hint_show_times: 2,
-            top_hint_show_times: 2,
-            // Both of these are this build's own options and default to the
-            // original's own behaviour: the bar snaps and is always on top.
-            snap_to_top: true,
-            topbar_always_on_top: true,
         }
     }
 }
 
 /// The shell's settings file: `%APPDATA%\Avro\settings.json`.
-///
-/// `None` means the profile has no roaming folder, and then the dialog simply
-/// has no options to remember.
 #[must_use]
 pub fn settings_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
@@ -424,30 +181,26 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 /// The options stored in `path`, or the defaults.
-///
-/// A missing file, a file that is not JSON, a `dialog` value that is not an
-/// object, and a field of the wrong shape each cost only that field.
 #[must_use]
-pub fn load(path: &Path) -> DialogSettings {
+pub fn load(path: &Path) -> AvroSettingsState {
     let Ok(text) = fs::read_to_string(path) else {
-        return DialogSettings::default();
+        return AvroSettingsState::default();
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return DialogSettings::default();
+        return AvroSettingsState::default();
     };
-    settings_in(&value)
+    state_from(value.get(KEY).and_then(Value::as_object))
 }
 
-/// Writes `settings` into `path`, merging with what is already there.
+/// Writes `settings` into `path`, replacing only the `dialog` object.
 ///
-/// Every key outside `dialog` is kept, and so is every key inside it that this
-/// version does not own. The write goes to a temporary file and is renamed over
-/// the target, so a crash cannot leave half a settings file behind.
+/// Keys outside `dialog` are kept. The write goes to a temporary file and is
+/// renamed over the target, so a crash cannot leave half a settings file behind.
 ///
 /// # Errors
 ///
 /// [`io::Error`] when the folder or the file cannot be written.
-pub fn save(path: &Path, settings: &DialogSettings) -> io::Result<()> {
+pub fn save(path: &Path, settings: &AvroSettingsState) -> io::Result<()> {
     let mut value = fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -457,17 +210,8 @@ pub fn save(path: &Path, settings: &DialogSettings) -> io::Result<()> {
         value = Value::Object(Map::new());
     }
     if let Some(root) = value.as_object_mut() {
-        // Read the existing `dialog` object and edit it in place: replacing it
-        // would delete a field this build does not know about.
-        let entry = root
-            .entry(KEY.to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
-        }
-        if let Some(dialog) = entry.as_object_mut() {
-            write_fields(dialog, settings);
-        }
+        let dialog = serde_json::to_value(settings).map_err(io::Error::other)?;
+        root.insert(String::from(KEY), dialog);
     }
 
     if let Some(parent) = path.parent() {
@@ -480,570 +224,443 @@ pub fn save(path: &Path, settings: &DialogSettings) -> io::Result<()> {
     fs::rename(&temp, path)
 }
 
-/// The options in a parsed settings file.
-fn settings_in(value: &Value) -> DialogSettings {
-    let entry = value.get(KEY).and_then(Value::as_object);
-    let defaults = DialogSettings::default();
-    DialogSettings {
-        start_with_windows: flag(entry, "start_with_windows", defaults.start_with_windows),
-        show_splash: flag(entry, "show_splash", defaults.show_splash),
-        startup_run_mode: choice(
-            entry,
-            "startup_run_mode",
-            StartupRunMode::parse,
-            defaults.startup_run_mode,
-        ),
-        auto_check_updates: flag(entry, "auto_check_updates", defaults.auto_check_updates),
-        include_prerelease: flag(entry, "include_prerelease", defaults.include_prerelease),
-        close_button_mode: choice(
-            entry,
-            "close_button_mode",
-            CloseButtonMode::parse,
-            defaults.close_button_mode,
-        ),
-        semi_transparent: flag(entry, "semi_transparent", defaults.semi_transparent),
-        transparency_level: level(entry, "transparency_level", defaults.transparency_level),
-        skin: text(entry, "skin", &defaults.skin),
-        theme: choice(entry, "theme", ThemeChoice::parse, defaults.theme),
-        hotkey_mode_switch: text(entry, "hotkey_mode_switch", &defaults.hotkey_mode_switch),
-        hotkey_output_toggle: text(
-            entry,
-            "hotkey_output_toggle",
-            &defaults.hotkey_output_toggle,
-        ),
-        hotkey_spell_checker: text(
-            entry,
-            "hotkey_spell_checker",
-            &defaults.hotkey_spell_checker,
-        ),
-        hotkey_text_converter: text(
-            entry,
-            "hotkey_text_converter",
-            &defaults.hotkey_text_converter,
-        ),
-        hotkey_layout_switcher: text(
-            entry,
-            "hotkey_layout_switcher",
-            &defaults.hotkey_layout_switcher,
-        ),
-        locale_follows_mode: flag(entry, "locale_follows_mode", defaults.locale_follows_mode),
-        bangla_locale: choice(
-            entry,
-            "bangla_locale",
-            BanglaLocale::parse,
-            defaults.bangla_locale,
-        ),
-        show_preview_window: flag(entry, "show_preview_window", defaults.show_preview_window),
-        phonetic_suggestion_mode: choice(
-            entry,
-            "phonetic_suggestion_mode",
-            SuggestionMode::parse,
-            defaults.phonetic_suggestion_mode,
-        ),
-        tab_browses_suggestions: flag(
-            entry,
-            "tab_browses_suggestions",
-            defaults.tab_browses_suggestions,
-        ),
-        remember_hint_choice: flag(entry, "remember_hint_choice", defaults.remember_hint_choice),
-        auto_correct: flag(entry, "auto_correct", defaults.auto_correct),
-        jo_nukta_shift_j: flag(entry, "jo_nukta_shift_j", defaults.jo_nukta_shift_j),
-        dot_with_pipe_key: flag(entry, "dot_with_pipe_key", defaults.dot_with_pipe_key),
-        fixed_typing_style: choice(
-            entry,
-            "fixed_typing_style",
-            FixedTypingStyle::parse,
-            defaults.fixed_typing_style,
-        ),
-        old_style_reph: flag(entry, "old_style_reph", defaults.old_style_reph),
-        automatic_vowel_forming: flag(
-            entry,
-            "automatic_vowel_forming",
-            defaults.automatic_vowel_forming,
-        ),
-        fix_chandra: flag(entry, "fix_chandra", defaults.fix_chandra),
-        bangla_number_pad: flag(entry, "bangla_number_pad", defaults.bangla_number_pad),
-        output_as_ansi: flag(entry, "output_as_ansi", defaults.output_as_ansi),
-        mode_switch_scope: choice(
-            entry,
-            "mode_switch_scope",
-            ModeSwitchScope::parse,
-            defaults.mode_switch_scope,
-        ),
-        show_hotkeys_on_menu: flag(entry, "show_hotkeys_on_menu", defaults.show_hotkeys_on_menu),
-        show_ansi_warning: flag(entry, "show_ansi_warning", defaults.show_ansi_warning),
-        ctrl_alt_v_unicode: flag(entry, "ctrl_alt_v_unicode", defaults.ctrl_alt_v_unicode),
-        ctrl_alt_b_ansi: flag(entry, "ctrl_alt_b_ansi", defaults.ctrl_alt_b_ansi),
-        ignore_caps_lock: flag(entry, "ignore_caps_lock", defaults.ignore_caps_lock),
-        show_startup_wizard: flag(entry, "show_startup_wizard", defaults.show_startup_wizard),
-        app_theme: choice(entry, "app_theme", AppTheme::parse, defaults.app_theme),
-        show_layout_switch_notification: flag(
-            entry,
-            "show_layout_switch_notification",
-            defaults.show_layout_switch_notification,
-        ),
-        show_ansi_switch_notification: flag(
-            entry,
-            "show_ansi_switch_notification",
-            defaults.show_ansi_switch_notification,
-        ),
-        hotkey_ansi_version_switch: text(
-            entry,
-            "hotkey_ansi_version_switch",
-            &defaults.hotkey_ansi_version_switch,
-        ),
-        follow_caret: flag(entry, "follow_caret", defaults.follow_caret),
-        save_candidate: flag(entry, "save_candidate", defaults.save_candidate),
-        add_to_phonetic_dict: flag(entry, "add_to_phonetic_dict", defaults.add_to_phonetic_dict),
-        caret_sniffer: flag(entry, "caret_sniffer", defaults.caret_sniffer),
-        ansi_version: text(entry, "ansi_version", &defaults.ansi_version),
-        unicode_toggle_shortcut: flag(
-            entry,
-            "unicode_toggle_shortcut",
-            defaults.unicode_toggle_shortcut,
-        ),
-        ansi_toggle_shortcut: flag(entry, "ansi_toggle_shortcut", defaults.ansi_toggle_shortcut),
-        default_layout: text(entry, "default_layout", &defaults.default_layout),
-        show_layout_on_top: flag(entry, "show_layout_on_top", defaults.show_layout_on_top),
-        layout_viewer_size: percent(
-            entry,
-            "layout_viewer_size",
-            defaults.layout_viewer_size,
-            25,
-            200,
-        ),
-        tray_hint_show_times: percent(
-            entry,
-            "tray_hint_show_times",
-            defaults.tray_hint_show_times,
-            0,
-            10,
-        ),
-        top_hint_show_times: percent(
-            entry,
-            "top_hint_show_times",
-            defaults.top_hint_show_times,
-            0,
-            10,
-        ),
-        snap_to_top: flag(entry, "snap_to_top", defaults.snap_to_top),
-        topbar_always_on_top: flag(entry, "topbar_always_on_top", defaults.topbar_always_on_top),
-    }
-}
+const SKIN_CHOICES: &[&str] = &["none", "avro classic", "aero7 dark", "iavro"];
+const THEME_CHOICES: &[&str] = &["default", "windows10", "light", "dark"];
+const STARTUP_CHOICES: &[&str] = &["top bar", "tray", "last used"];
+const CLOSE_CHOICES: &[&str] = &["tray", "exit", "ask"];
+const LOCALE_CHOICES: &[&str] = &["india", "bangladesh", "assamese"];
+const SUGGESTION_CHOICES: &[&str] = &["dictionary", "character", "classic only"];
+const FIXED_CHOICES: &[&str] = &["modern", "old"];
+const SCOPE_CHOICES: &[&str] = &["global", "per window"];
+const MODE_SWITCH_KEYS: &[&str] = &["f9", "f12", "ctrl + space"];
+const OUTPUT_TOGGLE_KEYS: &[&str] = &["f8", "f10", "ctrl + alt + b"];
+const SPELL_CHECKER_KEYS: &[&str] = &["f7", "f6", "ctrl + alt + s"];
+const TEXT_CONVERTER_KEYS: &[&str] = &["ctrl + alt + t", "ctrl + shift + t", "f11"];
+const LAYOUT_SWITCHER_KEYS: &[&str] = &["ctrl + alt + l", "alt + shift", "ctrl + shift"];
 
-/// Writes every field into a `dialog` object.
-fn write_fields(dialog: &mut Map<String, Value>, settings: &DialogSettings) {
-    dialog.insert(
-        String::from("start_with_windows"),
-        json!(settings.start_with_windows),
-    );
-    dialog.insert(String::from("show_splash"), json!(settings.show_splash));
-    dialog.insert(
-        String::from("startup_run_mode"),
-        json!(settings.startup_run_mode.as_str()),
-    );
-    dialog.insert(
-        String::from("auto_check_updates"),
-        json!(settings.auto_check_updates),
-    );
-    dialog.insert(
-        String::from("include_prerelease"),
-        json!(settings.include_prerelease),
-    );
-    dialog.insert(
-        String::from("close_button_mode"),
-        json!(settings.close_button_mode.as_str()),
-    );
-    dialog.insert(
-        String::from("semi_transparent"),
-        json!(settings.semi_transparent),
-    );
-    dialog.insert(
-        String::from("transparency_level"),
-        json!(settings.transparency_level),
-    );
-    dialog.insert(String::from("skin"), json!(settings.skin));
-    dialog.insert(String::from("theme"), json!(settings.theme.as_str()));
-    dialog.insert(
-        String::from("hotkey_mode_switch"),
-        json!(settings.hotkey_mode_switch),
-    );
-    dialog.insert(
-        String::from("hotkey_output_toggle"),
-        json!(settings.hotkey_output_toggle),
-    );
-    dialog.insert(
-        String::from("hotkey_spell_checker"),
-        json!(settings.hotkey_spell_checker),
-    );
-    dialog.insert(
-        String::from("hotkey_text_converter"),
-        json!(settings.hotkey_text_converter),
-    );
-    dialog.insert(
-        String::from("hotkey_layout_switcher"),
-        json!(settings.hotkey_layout_switcher),
-    );
-    dialog.insert(
-        String::from("locale_follows_mode"),
-        json!(settings.locale_follows_mode),
-    );
-    dialog.insert(
-        String::from("bangla_locale"),
-        json!(settings.bangla_locale.as_str()),
-    );
-    dialog.insert(
-        String::from("show_preview_window"),
-        json!(settings.show_preview_window),
-    );
-    dialog.insert(
-        String::from("phonetic_suggestion_mode"),
-        json!(settings.phonetic_suggestion_mode.as_str()),
-    );
-    dialog.insert(
-        String::from("tab_browses_suggestions"),
-        json!(settings.tab_browses_suggestions),
-    );
-    dialog.insert(
-        String::from("remember_hint_choice"),
-        json!(settings.remember_hint_choice),
-    );
-    dialog.insert(String::from("auto_correct"), json!(settings.auto_correct));
-    dialog.insert(
-        String::from("jo_nukta_shift_j"),
-        json!(settings.jo_nukta_shift_j),
-    );
-    dialog.insert(
-        String::from("dot_with_pipe_key"),
-        json!(settings.dot_with_pipe_key),
-    );
-    dialog.insert(
-        String::from("fixed_typing_style"),
-        json!(settings.fixed_typing_style.as_str()),
-    );
-    dialog.insert(
-        String::from("old_style_reph"),
-        json!(settings.old_style_reph),
-    );
-    dialog.insert(
-        String::from("automatic_vowel_forming"),
-        json!(settings.automatic_vowel_forming),
-    );
-    dialog.insert(String::from("fix_chandra"), json!(settings.fix_chandra));
-    dialog.insert(
-        String::from("bangla_number_pad"),
-        json!(settings.bangla_number_pad),
-    );
-    dialog.insert(
-        String::from("output_as_ansi"),
-        json!(settings.output_as_ansi),
-    );
-    dialog.insert(
-        String::from("mode_switch_scope"),
-        json!(settings.mode_switch_scope.as_str()),
-    );
-    dialog.insert(
-        String::from("show_hotkeys_on_menu"),
-        json!(settings.show_hotkeys_on_menu),
-    );
-    dialog.insert(
-        String::from("show_ansi_warning"),
-        json!(settings.show_ansi_warning),
-    );
-    dialog.insert(
-        String::from("ctrl_alt_v_unicode"),
-        json!(settings.ctrl_alt_v_unicode),
-    );
-    dialog.insert(
-        String::from("ctrl_alt_b_ansi"),
-        json!(settings.ctrl_alt_b_ansi),
-    );
-    dialog.insert(
-        String::from("ignore_caps_lock"),
-        json!(settings.ignore_caps_lock),
-    );
-    dialog.insert(
-        String::from("show_startup_wizard"),
-        json!(settings.show_startup_wizard),
-    );
-    dialog.insert(
-        String::from("app_theme"),
-        json!(settings.app_theme.as_str()),
-    );
-    dialog.insert(
-        String::from("show_layout_switch_notification"),
-        json!(settings.show_layout_switch_notification),
-    );
-    dialog.insert(
-        String::from("show_ansi_switch_notification"),
-        json!(settings.show_ansi_switch_notification),
-    );
-    dialog.insert(
-        String::from("hotkey_ansi_version_switch"),
-        json!(settings.hotkey_ansi_version_switch),
-    );
-    dialog.insert(String::from("follow_caret"), json!(settings.follow_caret));
-    dialog.insert(
-        String::from("save_candidate"),
-        json!(settings.save_candidate),
-    );
-    dialog.insert(
-        String::from("add_to_phonetic_dict"),
-        json!(settings.add_to_phonetic_dict),
-    );
-    dialog.insert(String::from("caret_sniffer"), json!(settings.caret_sniffer));
-    dialog.insert(String::from("ansi_version"), json!(settings.ansi_version));
-    dialog.insert(
-        String::from("unicode_toggle_shortcut"),
-        json!(settings.unicode_toggle_shortcut),
-    );
-    dialog.insert(
-        String::from("ansi_toggle_shortcut"),
-        json!(settings.ansi_toggle_shortcut),
-    );
-    dialog.insert(
-        String::from("default_layout"),
-        json!(settings.default_layout),
-    );
-    dialog.insert(
-        String::from("show_layout_on_top"),
-        json!(settings.show_layout_on_top),
-    );
-    dialog.insert(
-        String::from("layout_viewer_size"),
-        json!(settings.layout_viewer_size),
-    );
-    dialog.insert(
-        String::from("tray_hint_show_times"),
-        json!(settings.tray_hint_show_times),
-    );
-    dialog.insert(
-        String::from("top_hint_show_times"),
-        json!(settings.top_hint_show_times),
-    );
-    dialog.insert(String::from("snap_to_top"), json!(settings.snap_to_top));
-    dialog.insert(
-        String::from("topbar_always_on_top"),
-        json!(settings.topbar_always_on_top),
-    );
-}
+/// Fields that only an older profile can contain.
+const LEGACY_KEYS: &[&str] = &[
+    "show_splash",
+    "include_prerelease",
+    "skin",
+    "theme",
+    "locale_follows_mode",
+    "tab_browses_suggestions",
+    "remember_hint_choice",
+    "auto_correct",
+    "jo_nukta_shift_j",
+    "dot_with_pipe_key",
+    "old_style_reph",
+    "automatic_vowel_forming",
+    "fix_chandra",
+    "bangla_number_pad",
+    "mode_switch_scope",
+    "ctrl_alt_v_unicode",
+    "ctrl_alt_b_ansi",
+    "show_startup_wizard",
+    "app_theme",
+    "show_layout_switch_notification",
+    "show_ansi_switch_notification",
+    "hotkey_ansi_version_switch",
+    "follow_caret",
+    "save_candidate",
+    "add_to_phonetic_dict",
+    "caret_sniffer",
+    "ansi_version",
+    "unicode_toggle_shortcut",
+    "ansi_toggle_shortcut",
+    "default_layout",
+    "show_layout_on_top",
+    "layout_viewer_size",
+    "tray_hint_show_times",
+    "top_hint_show_times",
+    "snap_to_top",
+    "topbar_always_on_top",
+];
 
-/// A flag from the file, or `fallback` when it is missing or not a boolean.
-fn flag(dialog: Option<&Map<String, Value>>, key: &str, fallback: bool) -> bool {
-    dialog
-        .and_then(|dialog| dialog.get(key))
-        .and_then(Value::as_bool)
-        .unwrap_or(fallback)
-}
-
-/// A string from the file, or `fallback` when it is missing, not a string, or
-/// empty after trimming.
-fn text(dialog: Option<&Map<String, Value>>, key: &str, fallback: &str) -> String {
-    dialog
-        .and_then(|dialog| dialog.get(key))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| String::from(fallback), str::to_owned)
-}
-
-/// A closed option from the file, or `fallback` when it is missing or names
-/// nothing this build knows.
-fn choice<T: Copy>(
-    dialog: Option<&Map<String, Value>>,
-    key: &str,
-    parse: fn(&str) -> Option<T>,
-    fallback: T,
-) -> T {
-    dialog
-        .and_then(|dialog| dialog.get(key))
-        .and_then(Value::as_str)
-        .and_then(parse)
-        .unwrap_or(fallback)
-}
-
-/// The transparency level from the file, clamped to `0..=100` per cent.
-///
-/// The original's `TopBarTransparencyLevel` is a percentage, not the `0..=255`
-/// the mock-up drew (`docs/REVERSE_ENGINEERING.md` §2), so `80` is 80 % here.
-/// A hand-edited `900` is a typo, not a reason to fail: it reads as fully
-/// opaque, which is what the user meant.
-fn level(dialog: Option<&Map<String, Value>>, key: &str, fallback: u8) -> u8 {
-    percent(dialog, key, fallback, 0, 100)
-}
-
-/// A whole number from the file, clamped to `minimum..=maximum`.
-///
-/// Used for the options the original stores as numbers with a known domain
-/// (`TopBarTransparencyLevel` 0–100, `LayoutViewerSize` 25–200 and the two hint
-/// counters 0–10). A value outside the domain is a hand edit, so the nearest
-/// legal one is the user's meaning; a value that is not a number at all costs
-/// only that field, which falls back to the documented default like any other
-/// damaged field.
-fn percent(
-    dialog: Option<&Map<String, Value>>,
-    key: &str,
-    fallback: u8,
-    minimum: u8,
-    maximum: u8,
-) -> u8 {
-    dialog
-        .and_then(|dialog| dialog.get(key))
-        .and_then(Value::as_u64)
-        .map_or(fallback, |value| {
-            u8::try_from(value.clamp(u64::from(minimum), u64::from(maximum))).unwrap_or(fallback)
-        })
-}
-
-/// The extension the original's ANSI encodings carry, lowercased for the
-/// comparison because a Windows file name is case-insensitive.
-const ANSI_EXTENSION: &str = ".avroenco";
-
-/// The directory the original keeps its ANSI encodings in.
-///
-/// `AVRO_ANSI_DIR` is a harness seam, like `AVRO_LAYOUT_DIR` and
-/// `AVRO_SKIN_DIR`: it makes one directory the whole encoding world, so a test
-/// or a demo never depends on the machine's install. Without it the original's
-/// own folder is used, because the `.AvroEnco` files are its data
-/// (`docs/REVERSE_ENGINEERING.md` §1).
-#[must_use]
-pub fn ansi_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("AVRO_ANSI_DIR").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    std::env::var_os("PROGRAMDATA")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .map(|dir| dir.join("Avro Keyboard").join("AnsiMapping"))
-}
-
-/// The ANSI encodings in `dir`, as the id the settings file stores and the
-/// label the dialog shows, sorted by label.
-///
-/// The original's `AnsiVersion` names a file (`V5 (SRV & Samit & TopType)`),
-/// and the files are data, not an enum: the selector has to be built from the
-/// directory (`docs/REVERSE_ENGINEERING.md` §2). The label is the file's own
-/// name without `.AvroEnco` — the original's own spelling — while the id is the
-/// leading version token lowercased (`v5`), so a reordering of the directory
-/// cannot change what a saved id means.
-///
-/// Two files whose leading version is the same would share an id; the first in
-/// label order is kept, because an id has to name exactly one encoding. A
-/// missing directory, or one with no `.AvroEnco` files, yields an empty list,
-/// and the dialog then keeps its documented default.
-#[must_use]
-pub fn ansi_version_ids(dir: &Path) -> Vec<(String, String)> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+/// Reads the `dialog` object field by field, so one wrong value costs only that
+/// field. Old names and string choices are mapped before serde builds the struct.
+fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
+    let Some(dialog) = dialog else {
+        return AvroSettingsState::default();
     };
-    let mut versions: Vec<(String, String)> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let label = ansi_label(name.to_str()?)?;
-            Some((ansi_id(label), String::from(label)))
-        })
-        .collect();
-    versions.sort_by_key(|(_, label)| label.to_lowercase());
-    versions.dedup_by(|left, right| left.0 == right.0);
-    versions
+    let legacy = looks_legacy(dialog);
+    let mut fields = Map::new();
+
+    copy_bool(
+        dialog,
+        &mut fields,
+        "start_with_windows",
+        &["start_with_windows"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "show_splash_at_startup",
+        &["show_splash_at_startup", "show_splash"],
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "startup_run_mode",
+        &["startup_run_mode"],
+        STARTUP_CHOICES,
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "auto_check_updates",
+        &["auto_check_updates"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "include_beta_updates",
+        &["include_beta_updates", "include_prerelease"],
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "close_button_mode",
+        &["close_button_mode"],
+        CLOSE_CHOICES,
+    );
+
+    copy_bool(
+        dialog,
+        &mut fields,
+        "semi_transparent",
+        &["semi_transparent"],
+    );
+    copy_transparency(dialog, &mut fields, legacy);
+    copy_index(
+        dialog,
+        &mut fields,
+        "selected_skin_idx",
+        &["selected_skin_idx", "skin"],
+        SKIN_CHOICES,
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "selected_theme_idx",
+        &["selected_theme_idx", "theme"],
+        THEME_CHOICES,
+    );
+
+    copy_index(
+        dialog,
+        &mut fields,
+        "hotkey_mode_switch_idx",
+        &["hotkey_mode_switch_idx", "hotkey_mode_switch"],
+        MODE_SWITCH_KEYS,
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "hotkey_output_toggle_idx",
+        &["hotkey_output_toggle_idx", "hotkey_output_toggle"],
+        OUTPUT_TOGGLE_KEYS,
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "hotkey_spell_checker_idx",
+        &["hotkey_spell_checker_idx", "hotkey_spell_checker"],
+        SPELL_CHECKER_KEYS,
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "hotkey_text_converter_idx",
+        &["hotkey_text_converter_idx", "hotkey_text_converter"],
+        TEXT_CONVERTER_KEYS,
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "hotkey_layout_switcher_idx",
+        &["hotkey_layout_switcher_idx", "hotkey_layout_switcher"],
+        LAYOUT_SWITCHER_KEYS,
+    );
+
+    copy_bool(
+        dialog,
+        &mut fields,
+        "auto_change_input_locale",
+        &["auto_change_input_locale", "locale_follows_mode"],
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "bangla_locale",
+        &["bangla_locale"],
+        LOCALE_CHOICES,
+    );
+
+    copy_bool(
+        dialog,
+        &mut fields,
+        "show_preview_window",
+        &["show_preview_window"],
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "phonetic_suggestion_mode",
+        &["phonetic_suggestion_mode"],
+        SUGGESTION_CHOICES,
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "use_tab_to_browse",
+        &["use_tab_to_browse", "tab_browses_suggestions"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "remember_choice",
+        &["remember_choice", "remember_hint_choice"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_auto_correct",
+        &["enable_auto_correct", "auto_correct"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "type_jo_nukta_shift_j",
+        &["type_jo_nukta_shift_j", "jo_nukta_shift_j"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "type_dot_with_pipe",
+        &["type_dot_with_pipe", "dot_with_pipe_key"],
+    );
+
+    copy_index(
+        dialog,
+        &mut fields,
+        "fixed_typing_style",
+        &["fixed_typing_style"],
+        FIXED_CHOICES,
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_old_style_reph",
+        &["enable_old_style_reph", "old_style_reph"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_auto_vowel_forming",
+        &["enable_auto_vowel_forming", "automatic_vowel_forming"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "auto_fix_chandra_position",
+        &["auto_fix_chandra_position", "fix_chandra"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_bangla_in_numpad",
+        &["enable_bangla_in_numpad", "bangla_number_pad"],
+    );
+
+    copy_bool(dialog, &mut fields, "output_as_ansi", &["output_as_ansi"]);
+    copy_index(
+        dialog,
+        &mut fields,
+        "mode_switch_scope_idx",
+        &["mode_switch_scope_idx", "mode_switch_scope"],
+        SCOPE_CHOICES,
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "show_hotkeys_on_menu",
+        &["show_hotkeys_on_menu"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "show_ansi_warning",
+        &["show_ansi_warning"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_ctrl_alt_v_unicode",
+        &["enable_ctrl_alt_v_unicode", "ctrl_alt_v_unicode"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_ctrl_alt_b_ansi",
+        &["enable_ctrl_alt_b_ansi", "ctrl_alt_b_ansi"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "ignore_caps_lock",
+        &["ignore_caps_lock"],
+    );
+
+    let mut state: AvroSettingsState =
+        serde_json::from_value(Value::Object(fields)).unwrap_or_default();
+    state.startup_run_mode = clamp_choice(state.startup_run_mode, 3);
+    state.close_button_mode = clamp_choice(state.close_button_mode, 3);
+    state.selected_skin_idx = clamp_choice(state.selected_skin_idx, 4);
+    state.selected_theme_idx = clamp_choice(state.selected_theme_idx, 4);
+    state.hotkey_mode_switch_idx = clamp_choice(state.hotkey_mode_switch_idx, 3);
+    state.hotkey_output_toggle_idx = clamp_choice(state.hotkey_output_toggle_idx, 3);
+    state.hotkey_spell_checker_idx = clamp_choice(state.hotkey_spell_checker_idx, 3);
+    state.hotkey_text_converter_idx = clamp_choice(state.hotkey_text_converter_idx, 3);
+    state.hotkey_layout_switcher_idx = clamp_choice(state.hotkey_layout_switcher_idx, 3);
+    state.bangla_locale = clamp_choice(state.bangla_locale, 3);
+    state.phonetic_suggestion_mode = clamp_choice(state.phonetic_suggestion_mode, 3);
+    state.fixed_typing_style = clamp_choice(state.fixed_typing_style, 2);
+    state.mode_switch_scope_idx = clamp_choice(state.mode_switch_scope_idx, 2);
+    state.transparency_level = state.transparency_level.clamp(0.0, 255.0);
+    state
 }
 
-/// The label a file name names, or `None` when it is not an ANSI encoding.
-fn ansi_label(name: &str) -> Option<&str> {
-    name.to_ascii_lowercase()
-        .ends_with(ANSI_EXTENSION)
-        .then(|| &name[..name.len() - ANSI_EXTENSION.len()])
+fn looks_legacy(dialog: &Map<String, Value>) -> bool {
+    LEGACY_KEYS.iter().any(|key| dialog.contains_key(*key))
 }
 
-/// The id an encoding's label is stored under.
-///
-/// `V5 (SRV & Samit & TopType)` becomes `v5`; a file that does not start with a
-/// version token keeps its own label lowercased, which is still a stable id for
-/// that file.
-fn ansi_id(label: &str) -> String {
-    let token = label.split_whitespace().next().unwrap_or_default();
-    let digits = token
-        .strip_prefix('V')
-        .or_else(|| token.strip_prefix('v'))
-        .unwrap_or_default();
-    if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        format!("v{digits}")
-    } else {
-        label.trim().to_lowercase()
+fn first<'a>(dialog: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| dialog.get(*key))
+}
+
+fn copy_bool(dialog: &Map<String, Value>, out: &mut Map<String, Value>, name: &str, keys: &[&str]) {
+    if let Some(value) = first(dialog, keys).and_then(Value::as_bool) {
+        out.insert(String::from(name), Value::Bool(value));
     }
+}
+
+fn copy_index(
+    dialog: &Map<String, Value>,
+    out: &mut Map<String, Value>,
+    name: &str,
+    keys: &[&str],
+    choices: &[&str],
+) {
+    let Some(value) = first(dialog, keys) else {
+        return;
+    };
+    let index = match value {
+        Value::Number(number) => number
+            .as_i64()
+            .and_then(|number| i32::try_from(number).ok()),
+        Value::String(text) => choice_index(text, choices),
+        _ => None,
+    };
+    if let Some(index) = index {
+        out.insert(String::from(name), json!(index));
+    }
+}
+
+fn copy_transparency(dialog: &Map<String, Value>, out: &mut Map<String, Value>, legacy: bool) {
+    let Some(value) = dialog.get("transparency_level").and_then(Value::as_f64) else {
+        return;
+    };
+    if !value.is_finite() {
+        return;
+    }
+    let level = if legacy {
+        (value.clamp(0.0, 100.0) * 255.0 / 100.0).round()
+    } else {
+        value.clamp(0.0, 255.0)
+    };
+    out.insert(String::from("transparency_level"), json!(level));
+}
+
+fn choice_index(text: &str, choices: &[&str]) -> Option<i32> {
+    let wanted = canonical(text);
+    choices
+        .iter()
+        .position(|choice| canonical(choice) == wanted)
+        .and_then(|index| i32::try_from(index).ok())
+}
+
+fn canonical(text: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for character in text.trim().chars() {
+        if character == '-' || character == '_' || character.is_whitespace() {
+            gap = !out.is_empty();
+        } else {
+            if gap {
+                out.push(' ');
+                gap = false;
+            }
+            out.extend(character.to_lowercase());
+        }
+    }
+    out
+}
+
+fn clamp_choice(value: i32, count: i32) -> i32 {
+    value.clamp(0, count - 1)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
-    /// A folder that starts empty and is removed by the test that made it.
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("avro-dialog-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
 
-    /// Options where no field holds its default, so a field that is not saved,
-    /// not loaded, or not bridged shows up as a difference.
-    pub(crate) fn everything_changed() -> DialogSettings {
-        DialogSettings {
+    /// A state where every field differs from its default.
+    pub(crate) fn everything_changed() -> AvroSettingsState {
+        AvroSettingsState {
             start_with_windows: false,
-            show_splash: false,
-            startup_run_mode: StartupRunMode::Tray,
+            show_splash_at_startup: false,
+            startup_run_mode: 1,
             auto_check_updates: false,
-            include_prerelease: true,
-            close_button_mode: CloseButtonMode::Exit,
+            include_beta_updates: true,
+            close_button_mode: 1,
             semi_transparent: false,
-            transparency_level: 55,
-            skin: String::from("aero7-dark"),
-            theme: ThemeChoice::Dark,
-            hotkey_mode_switch: String::from("F12"),
-            hotkey_output_toggle: String::from("F9"),
-            hotkey_spell_checker: String::from("F2"),
-            hotkey_text_converter: String::from("F3"),
-            hotkey_layout_switcher: String::from("F4"),
-            locale_follows_mode: true,
-            bangla_locale: BanglaLocale::Assamese,
+            transparency_level: 180.0,
+            selected_skin_idx: 2,
+            selected_theme_idx: 3,
+            hotkey_mode_switch_idx: 1,
+            hotkey_output_toggle_idx: 1,
+            hotkey_spell_checker_idx: 1,
+            hotkey_text_converter_idx: 1,
+            hotkey_layout_switcher_idx: 1,
+            auto_change_input_locale: true,
+            bangla_locale: 2,
             show_preview_window: false,
-            phonetic_suggestion_mode: SuggestionMode::ClassicOnly,
-            tab_browses_suggestions: false,
-            remember_hint_choice: false,
-            auto_correct: false,
-            jo_nukta_shift_j: false,
-            dot_with_pipe_key: true,
-            fixed_typing_style: FixedTypingStyle::Old,
-            old_style_reph: false,
-            automatic_vowel_forming: false,
-            fix_chandra: false,
-            bangla_number_pad: false,
+            phonetic_suggestion_mode: 2,
+            use_tab_to_browse: false,
+            remember_choice: false,
+            enable_auto_correct: false,
+            type_jo_nukta_shift_j: false,
+            type_dot_with_pipe: true,
+            fixed_typing_style: 1,
+            enable_old_style_reph: false,
+            enable_auto_vowel_forming: false,
+            auto_fix_chandra_position: false,
+            enable_bangla_in_numpad: false,
             output_as_ansi: true,
-            mode_switch_scope: ModeSwitchScope::PerWindow,
+            mode_switch_scope_idx: 1,
             show_hotkeys_on_menu: true,
             show_ansi_warning: true,
-            ctrl_alt_v_unicode: false,
-            ctrl_alt_b_ansi: true,
+            enable_ctrl_alt_v_unicode: false,
+            enable_ctrl_alt_b_ansi: true,
             ignore_caps_lock: false,
-            show_startup_wizard: false,
-            app_theme: AppTheme::Dark,
-            show_layout_switch_notification: false,
-            show_ansi_switch_notification: false,
-            hotkey_ansi_version_switch: String::from("F11"),
-            follow_caret: false,
-            save_candidate: false,
-            add_to_phonetic_dict: false,
-            caret_sniffer: false,
-            ansi_version: String::from("v7"),
-            unicode_toggle_shortcut: true,
-            ansi_toggle_shortcut: true,
-            default_layout: String::from("Bijoy Layout"),
-            show_layout_on_top: false,
-            layout_viewer_size: 150,
-            tray_hint_show_times: 0,
-            top_hint_show_times: 9,
-            snap_to_top: false,
-            topbar_always_on_top: false,
         }
     }
 
@@ -1053,115 +670,161 @@ pub(crate) mod tests {
         let path = dir.join("settings.json");
         assert_eq!(
             load(&path),
-            DialogSettings::default(),
+            AvroSettingsState::default(),
             "no file, no options"
         );
 
-        // Every field is non-default, so a field this module forgets to write
-        // or to read back lands on its default and fails this comparison.
         save(&path, &everything_changed()).expect("written");
         assert_eq!(load(&path), everything_changed());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn every_choice_round_trips_its_id_and_its_index() {
-        macro_rules! assert_round_trip {
-            ($($name:ident),+ $(,)?) => {$(
-                for option in $name::ALL {
-                    assert_eq!($name::parse(option.as_str()), Some(*option), "{}", option.as_str());
-                    assert_eq!($name::from_index(option.index()), Some(*option));
-                }
-                assert_eq!($name::from_index(-1), None);
-                assert_eq!($name::from_index($name::ALL.len() as i32), None);
-                assert_eq!($name::parse("not-an-option"), None);
-            )+};
+    fn a_saved_dialog_has_exactly_the_current_fields() {
+        let dir = folder("keys");
+        let path = dir.join("settings.json");
+        save(&path, &everything_changed()).expect("written");
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let dialog = value[KEY].as_object().expect("a dialog object");
+        assert_eq!(dialog.len(), FIELD_COUNT);
+        for removed in [
+            "show_startup_wizard",
+            "app_theme",
+            "snap_to_top",
+            "topbar_always_on_top",
+            "ansi_version",
+            "default_layout",
+            "follow_caret",
+            "skin",
+            "theme",
+        ] {
+            assert!(!dialog.contains_key(removed), "{removed} must not be saved");
         }
-        assert_round_trip!(
-            StartupRunMode,
-            CloseButtonMode,
-            ThemeChoice,
-            BanglaLocale,
-            SuggestionMode,
-            FixedTypingStyle,
-            ModeSwitchScope,
-            AppTheme,
-        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_defaults_are_the_documented_ones() {
-        // A change here is a change to what a fresh profile reads as, so it has
-        // to be deliberate: this test is the place where that shows up.
-        let defaults = DialogSettings::default();
+        let defaults = AvroSettingsState::default();
         assert!(defaults.start_with_windows);
-        assert!(defaults.show_splash);
-        assert_eq!(defaults.startup_run_mode, StartupRunMode::LastUsed);
+        assert!(defaults.show_splash_at_startup);
+        assert_eq!(defaults.startup_run_mode, 2);
         assert!(defaults.auto_check_updates);
-        assert!(!defaults.include_prerelease);
-        assert_eq!(defaults.close_button_mode, CloseButtonMode::Ask);
+        assert!(!defaults.include_beta_updates);
+        assert_eq!(defaults.close_button_mode, 2);
         assert!(defaults.semi_transparent);
-        // The original's own scale: 80 per cent, not the mock-up's 114 of 255.
-        assert_eq!(defaults.transparency_level, 80);
-        assert_eq!(defaults.skin, "none");
-        assert_eq!(defaults.theme, ThemeChoice::Default);
-        assert_eq!(defaults.bangla_locale, BanglaLocale::Bangladesh);
-        assert_eq!(
-            defaults.phonetic_suggestion_mode,
-            SuggestionMode::Dictionary
-        );
-        assert_eq!(defaults.fixed_typing_style, FixedTypingStyle::Modern);
-        assert_eq!(defaults.mode_switch_scope, ModeSwitchScope::Global);
+        assert_eq!(defaults.transparency_level, 80.0);
+        assert_eq!(defaults.selected_skin_idx, 0);
+        assert_eq!(defaults.selected_theme_idx, 0);
+        assert_eq!(defaults.hotkey_mode_switch_idx, 0);
+        assert_eq!(defaults.hotkey_output_toggle_idx, 0);
+        assert_eq!(defaults.hotkey_spell_checker_idx, 0);
+        assert_eq!(defaults.hotkey_text_converter_idx, 0);
+        assert_eq!(defaults.hotkey_layout_switcher_idx, 0);
+        assert!(!defaults.auto_change_input_locale);
+        assert_eq!(defaults.bangla_locale, 1);
+        assert!(defaults.show_preview_window);
+        assert_eq!(defaults.phonetic_suggestion_mode, 0);
+        assert!(defaults.use_tab_to_browse);
+        assert!(defaults.remember_choice);
+        assert!(defaults.enable_auto_correct);
+        assert!(defaults.type_jo_nukta_shift_j);
+        assert!(!defaults.type_dot_with_pipe);
+        assert_eq!(defaults.fixed_typing_style, 0);
+        assert!(defaults.enable_old_style_reph);
+        assert!(defaults.enable_auto_vowel_forming);
+        assert!(defaults.auto_fix_chandra_position);
+        assert!(defaults.enable_bangla_in_numpad);
         assert!(!defaults.output_as_ansi);
+        assert_eq!(defaults.mode_switch_scope_idx, 0);
+        assert!(!defaults.show_hotkeys_on_menu);
+        assert!(!defaults.show_ansi_warning);
+        assert!(defaults.enable_ctrl_alt_v_unicode);
+        assert!(!defaults.enable_ctrl_alt_b_ansi);
         assert!(defaults.ignore_caps_lock);
-        // The options the registry's live values give a name to.
-        assert!(defaults.show_startup_wizard);
-        assert_eq!(defaults.app_theme, AppTheme::Windows);
-        assert!(defaults.show_layout_switch_notification);
-        assert!(defaults.show_ansi_switch_notification);
-        assert_eq!(defaults.hotkey_ansi_version_switch, "CTRL + SHIFT + F12");
-        assert!(defaults.follow_caret);
-        assert!(defaults.save_candidate);
-        assert!(defaults.add_to_phonetic_dict);
-        assert!(defaults.caret_sniffer);
-        assert_eq!(defaults.ansi_version, "v5");
-        assert!(!defaults.unicode_toggle_shortcut);
-        assert!(!defaults.ansi_toggle_shortcut);
-        assert_eq!(defaults.default_layout, "Avro Phonetic (English to Bangla)");
-        assert!(defaults.show_layout_on_top);
-        assert_eq!(defaults.layout_viewer_size, 80);
-        assert_eq!(defaults.tray_hint_show_times, 2);
-        assert_eq!(defaults.top_hint_show_times, 2);
-        // This build's own two additions.
-        assert!(defaults.snap_to_top);
-        assert!(defaults.topbar_always_on_top);
     }
 
     #[test]
-    fn saving_the_dialog_does_not_delete_the_bar_or_the_theme() {
-        // The defect this merge exists to prevent: a save that replaces the
-        // whole file would drop every key the dialog does not own.
+    fn saving_the_dialog_keeps_the_bar_and_theme_and_drops_old_dialog_keys() {
         let dir = folder("merge");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         fs::write(
             &path,
             r#"{"theme": "dark", "topbar": {"x": 1180, "y": 0},
-                "dialog": {"future_option": 1}}"#,
+                "dialog": {"future_option": 1, "show_startup_wizard": false}}"#,
         )
         .unwrap();
 
-        save(&path, &DialogSettings::default()).expect("written");
+        save(&path, &AvroSettingsState::default()).expect("written");
 
-        let text = fs::read_to_string(&path).unwrap();
-        let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["theme"], "dark", "a key outside `dialog` is kept");
-        assert_eq!(value["topbar"]["x"], 1180, "the bar's position is kept");
-        assert_eq!(
-            value["dialog"]["future_option"], 1,
-            "a key inside it is kept too",
-        );
-        assert_eq!(value["dialog"]["show_splash"], true);
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["theme"], "dark");
+        assert_eq!(value["topbar"]["x"], 1180);
+        let dialog = value[KEY].as_object().unwrap();
+        assert_eq!(dialog.len(), FIELD_COUNT);
+        assert!(!dialog.contains_key("future_option"));
+        assert!(!dialog.contains_key("show_startup_wizard"));
+        assert_eq!(dialog["show_splash_at_startup"], true);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_file_maps_old_names_choices_and_transparency() {
+        let dir = folder("legacy");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"dialog": {
+                "show_splash": false, "include_prerelease": true,
+                "startup_run_mode": "top-bar", "close_button_mode": "exit",
+                "skin": "aero7-dark", "theme": "light",
+                "hotkey_mode_switch": "F12", "hotkey_output_toggle": "Ctrl + Alt + B",
+                "hotkey_spell_checker": "F6", "hotkey_text_converter": "F11",
+                "hotkey_layout_switcher": "Alt + Shift", "transparency_level": 80,
+                "locale_follows_mode": true, "bangla_locale": "assamese",
+                "phonetic_suggestion_mode": "classic-only",
+                "tab_browses_suggestions": false, "remember_hint_choice": false,
+                "auto_correct": false, "jo_nukta_shift_j": false, "dot_with_pipe_key": true,
+                "fixed_typing_style": "old", "old_style_reph": false,
+                "automatic_vowel_forming": false, "fix_chandra": false,
+                "bangla_number_pad": false, "mode_switch_scope": "per-window",
+                "ctrl_alt_v_unicode": false, "ctrl_alt_b_ansi": true,
+                "show_startup_wizard": false, "app_theme": "dark", "ansi_version": "v7"
+            }}"#,
+        )
+        .unwrap();
+
+        let loaded = load(&path);
+        assert!(!loaded.show_splash_at_startup);
+        assert!(loaded.include_beta_updates);
+        assert_eq!(loaded.startup_run_mode, 0);
+        assert_eq!(loaded.close_button_mode, 1);
+        assert_eq!(loaded.selected_skin_idx, 2);
+        assert_eq!(loaded.selected_theme_idx, 2);
+        assert_eq!(loaded.hotkey_mode_switch_idx, 1);
+        assert_eq!(loaded.hotkey_output_toggle_idx, 2);
+        assert_eq!(loaded.hotkey_spell_checker_idx, 1);
+        assert_eq!(loaded.hotkey_text_converter_idx, 2);
+        assert_eq!(loaded.hotkey_layout_switcher_idx, 1);
+        assert_eq!(loaded.transparency_level, 204.0);
+        assert!(loaded.auto_change_input_locale);
+        assert_eq!(loaded.bangla_locale, 2);
+        assert_eq!(loaded.phonetic_suggestion_mode, 2);
+        assert!(!loaded.use_tab_to_browse);
+        assert!(!loaded.remember_choice);
+        assert!(!loaded.enable_auto_correct);
+        assert!(!loaded.type_jo_nukta_shift_j);
+        assert!(loaded.type_dot_with_pipe);
+        assert_eq!(loaded.fixed_typing_style, 1);
+        assert!(!loaded.enable_old_style_reph);
+        assert!(!loaded.enable_auto_vowel_forming);
+        assert!(!loaded.auto_fix_chandra_position);
+        assert!(!loaded.enable_bangla_in_numpad);
+        assert_eq!(loaded.mode_switch_scope_idx, 1);
+        assert!(!loaded.enable_ctrl_alt_v_unicode);
+        assert!(loaded.enable_ctrl_alt_b_ansi);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1171,17 +834,15 @@ pub(crate) mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         fs::write(&path, r#"{"dialog": {"theme": "light"}}"#).unwrap();
-
         let loaded = load(&path);
-        assert_eq!(loaded.theme, ThemeChoice::Light);
+        assert_eq!(loaded.selected_theme_idx, 2);
         assert!(loaded.start_with_windows);
-        assert_eq!(loaded.skin, "none");
-        assert_eq!(loaded.bangla_locale, BanglaLocale::Bangladesh);
+        assert_eq!(loaded.selected_skin_idx, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_broken_settings_file_reads_as_defaults_and_is_repaired() {
+    fn a_broken_file_or_field_falls_back_to_defaults() {
         let dir = folder("broken");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
@@ -1189,70 +850,36 @@ pub(crate) mod tests {
             "not json",
             "[]",
             r#"{"dialog": "left"}"#,
-            r#"{"dialog": {"show_splash": "yes"}}"#,
-            r#"{"dialog": {"theme": 7}}"#,
-            r#"{"dialog": {"skin": 7}}"#,
-            r#"{"dialog": {"hotkey_mode_switch": "  "}}"#,
+            r#"{"dialog": {"show_splash_at_startup": "yes"}}"#,
+            r#"{"dialog": {"selected_theme_idx": {"bad": 1}}}"#,
+            r#"{"dialog": {"startup_run_mode": "from-the-future"}}"#,
         ] {
             fs::write(&path, text).unwrap();
-            assert_eq!(load(&path), DialogSettings::default(), "{text}");
+            assert_eq!(load(&path), AvroSettingsState::default(), "{text}");
         }
-
-        save(&path, &everything_changed()).unwrap();
-        assert_eq!(load(&path), everything_changed());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_unknown_option_reads_as_the_default_rather_than_failing() {
-        let dir = folder("unknown");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        fs::write(
-            &path,
-            r#"{"dialog": {"startup_run_mode": "from-the-future",
-                            "close_button_mode": "explode",
-                            "theme": "solarized"}}"#,
-        )
-        .unwrap();
-
-        let loaded = load(&path);
-        assert_eq!(loaded.startup_run_mode, StartupRunMode::LastUsed);
-        assert_eq!(loaded.close_button_mode, CloseButtonMode::Ask);
-        assert_eq!(loaded.theme, ThemeChoice::Default);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_numbers_outside_their_domains_are_clamped() {
+    fn numbers_outside_their_domains_are_clamped() {
         let dir = folder("clamp");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
 
         fs::write(&path, r#"{"dialog": {"transparency_level": 900}}"#).unwrap();
-        assert_eq!(load(&path).transparency_level, 100);
-        fs::write(&path, r#"{"dialog": {"transparency_level": 0}}"#).unwrap();
-        assert_eq!(load(&path).transparency_level, 0);
+        assert_eq!(load(&path).transparency_level, 255.0);
         fs::write(&path, r#"{"dialog": {"transparency_level": -3}}"#).unwrap();
-        assert_eq!(
-            load(&path).transparency_level,
-            80,
-            "a negative number is not a level at all",
-        );
-
-        // The Layout Viewer's size is a percentage of its natural size, 25–200.
-        fs::write(&path, r#"{"dialog": {"layout_viewer_size": 900}}"#).unwrap();
-        assert_eq!(load(&path).layout_viewer_size, 200);
-        fs::write(&path, r#"{"dialog": {"layout_viewer_size": 3}}"#).unwrap();
-        assert_eq!(load(&path).layout_viewer_size, 25);
-        // The two hint counters show at most ten times.
+        assert_eq!(load(&path).transparency_level, 0.0);
         fs::write(
             &path,
-            r#"{"dialog": {"tray_hint_show_times": 11, "top_hint_show_times": 0}}"#,
+            r#"{"dialog": {"startup_run_mode": 99, "selected_skin_idx": -5, "selected_theme_idx": 7, "bangla_locale": 4}}"#,
         )
         .unwrap();
-        assert_eq!(load(&path).tray_hint_show_times, 10);
-        assert_eq!(load(&path).top_hint_show_times, 0);
+        let loaded = load(&path);
+        assert_eq!(loaded.startup_run_mode, 2);
+        assert_eq!(loaded.selected_skin_idx, 0);
+        assert_eq!(loaded.selected_theme_idx, 3);
+        assert_eq!(loaded.bangla_locale, 2);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1262,49 +889,6 @@ pub(crate) mod tests {
         let path = dir.join("nested").join("settings.json");
         save(&path, &everything_changed()).expect("the folder is made");
         assert_eq!(load(&path), everything_changed());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_ansi_encodings_are_discovered_as_ids_and_labels() {
-        // The ANSI encodings are data files, not an enum, so the only way to
-        // offer them is to read the directory the original keeps them in
-        // (`docs/REVERSE_ENGINEERING.md` §2).
-        let dir = folder("ansi");
-        fs::create_dir_all(&dir).unwrap();
-        for name in [
-            "V1 (Avro & Bijoy 2003).AvroEnco",
-            "V5 (SRV & Samit & TopType).AvroEnco",
-            // A lowercased extension is still the same file on Windows.
-            "V6 (BanglaPedia-Lekhoni).avroenco",
-            "V7 (AdarshaLipi-Proshika).AvroEnco",
-            // Not an encoding: ignored, and never offered.
-            "readme.txt",
-        ] {
-            fs::write(dir.join(name), b"the settings file never parses these").unwrap();
-        }
-
-        let ids = ansi_version_ids(&dir);
-        assert_eq!(
-            ids,
-            vec![
-                (String::from("v1"), String::from("V1 (Avro & Bijoy 2003)")),
-                (
-                    String::from("v5"),
-                    String::from("V5 (SRV & Samit & TopType)")
-                ),
-                (String::from("v6"), String::from("V6 (BanglaPedia-Lekhoni)"),),
-                (
-                    String::from("v7"),
-                    String::from("V7 (AdarshaLipi-Proshika)"),
-                ),
-            ],
-            "the list is the directory's .AvroEnco files, sorted by label, with the version as the id",
-        );
-        assert!(
-            ansi_version_ids(&dir.join("missing")).is_empty(),
-            "a missing directory offers nothing, and the dialog keeps its default",
-        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

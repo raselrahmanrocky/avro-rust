@@ -46,6 +46,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"], opt
 # side can move without changing the word list or the toolkit.
 # The bar's saved position is one key in the shell's settings file, so the
 # writer has to read and rewrite a JSON object (`src/topbar_position.rs`).
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 slint = { version = "1.17", optional = true, default-features = false, features = [
     "std",
@@ -81,7 +82,7 @@ topbar = ["skin", "settings-file", "dep:slint", "dep:serde_json"]
 # The dialog's options as data: reads and writes the `dialog` key of the shell's
 # settings file (`src/settings_file.rs`). It links no toolkit, so a headless
 # tool can read the options the dialog saved.
-settings-file = ["dep:serde_json"]
+settings-file = ["dep:serde", "dep:serde_json"]
 # Builds the "Customize Avro Keyboard" dialog (`ui/settings.slint`). Its own
 # file draws every control, so it needs Slint and none of the skin machinery
 # the bar does.

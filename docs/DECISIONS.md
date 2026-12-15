@@ -3093,3 +3093,83 @@ px in 6 text bands** — one per Bangla layout. Unit tests:
 `every_layout_lands_in_exactly_one_group`. Gates: 237 tests pass, `fmt` clean,
 `clippy -D warnings` clean, `--report` still nine controls, the dialog's render
 unchanged.
+## R-D55: The dialog is Fluent Light, drawn by `std-widgets`, with the 36 approved fields
+
+**Decision.** The Settings dialog is the **Fluent Light (Windows 11)** design:
+**604×434** in `ui/settings.slint` — the size the prototype's own DOM
+produces — as a 1 px `#dcdcdc` card with an 8 px radius: a 30 px title bar, a
+10+28+8 banner, a split fixed at **312 px** (a 152 px navigation card with a 3 px
+accent pill beside a scrolling page area), a 10+24+10 footer with 74×24
+Ok / Cancel / Apply, floating-legend group boxes, and the 0–255 transparency
+slider. `build.rs` compiles this file with the
+**`fluent-light`** style. The Top Bar keeps `fluent`, because it draws its own
+skin artwork and only its menus use the toolkit.
+
+**The option set is now exactly the prototype's.** `AvroSettingsState` has the 36
+fields named in the approved plan: General 6, Interface 4, Global Hotkeys 5,
+Locale/Language 2, Avro Phonetic 7, Fixed Layouts 5, Global Output 7. The 19 fields
+that were not named — startup wizard, app theme, layout viewer and hint settings,
+notification toggles, ANSI encoding selector, caret/dictionary extras, snap and
+always-on-top — are removed from the dialog, the state, persistence, the shell
+bridge and the tests. Only the 4 fixed skin choices and 5 hotkey lists remain.
+The preview uses the real asset `ui/images/wmp11/background.png`; the prototype's
+`../images/...` path does not resolve from `ui/`.
+
+**Persistence stays in `settings.json`.** The file remains
+`%APPDATA%\Avro\settings.json`; the `dialog` object is written with exactly the
+36 fields, while `topbar` and other keys outside it are kept. `load` still accepts
+old names, old string choices, and the old 0–100 transparency, mapping them to
+the new indices and 0–255 range. Unknown fields are ignored, and one bad field
+costs only that field. The dialog's skin index maps to the Top Bar's existing
+skin ids, and its 0–255 transparency maps to the Top Bar's existing 0–100 API, so
+the Top Bar source and its skin picker are unchanged.
+
+**Callbacks follow the prototype's shape:** `apply-settings` (push to the bar and
+save), `ok-clicked` (close), `cancel-clicked` (restore the last saved options and
+close), `close-requested`, plus `about-skin`, `install-locale` and
+`edit-autocorrect`, which a shell binds when those windows exist. `Cancel` and the
+window's own close now hide the dialog, where the old file had a single
+`cancel-dialog`.
+
+**A separate repair, recorded because it changed the tree.** Commit `e5dc450
+(style(ui): update default skin assets)` moved the Top Bar's ten SVGs from
+`ui/images/*.svg` into `ui/images/Default/*.svg` and redrew them, but left
+`topbar.slint`'s `@image-url("images/…")` paths pointing at the old location — so
+the crate did not compile, and the directive forbids changing the Top Bar's UI.
+The repair is the smallest one that keeps both: the **ten image URLs** now read
+`images/Default/…` and nothing else in the file changed
+(`git diff --numstat` = 10 insertions, 10 deletions, all `image-url` lines). The
+Top Bar's own controls, rectangles, hit areas and state machine are untouched, and
+it again reports nine controls with nine pictures. The alternative — copying the
+files back to `ui/images/` — was rejected because it would leave duplicate art and
+ignore the reorganisation the commit intended.
+
+**How the geometry was pinned to the running prototype.** The showcase app on
+`localhost:3000` renders the same Fluent dialog in React/Tailwind, and its source
+is the specification: `max-w-[604px]`, `h-[30px]` title bar, `px-3.5 pt-2.5 pb-2`
+banner with a 28 px `rounded-full` gear, `px-3 flex gap-2.5 h-[312px]` split, a
+`w-[152px]` sidebar with `p-1.5` and `space-y-0.5`, `74×24` footer buttons in
+`px-3.5 py-2.5`. Two Slint details had to be handled to land on the same pixels:
+a **border does not inset a Slint container**, so the content layout is offset by
+the card's 1 px by hand; and **a layout stretches a child to the row height**, so
+the gear discs are placed absolutely inside fixed-size cells (otherwise the circle
+became a pill). The card's title bar also paints no background of its own, because
+the clip rect is rectangular even though the card is rounded.
+
+**What it binds.** `handle`/`ComponentHandle` imports move to the `settings`
+feature only. The dialog's render is now **604×434** per page.
+
+**What would change it.** The status line, `About this skin`, `Install Locale`
+and `Edit/Import Auto correct` are callbacks with no window behind them yet.
+
+**Evidence.** `settings_shot` renders seven **604×434** pages. Measured against the
+prototype's border-box arithmetic, on tab 0's render: the window is 604×434; the
+card border reads `#dcdcdc` and all four corners are cut by the 8 px radius; the
+title bar's rule is at **y=30**; the navigation card's `#fafafa` runs **x 14…163,
+y 78…387** — i.e. `1 + 12` in and exactly 312 tall; the primary button's accent
+block sits at **y 399…421**, the footer's 10+24+10 band; the accent gear discs are
+16×16 at (11,9) and 28×28 at (15,42); and a live window measures **client
+604×434**. The unit tests pin
+the 36-field round trip, the exact saved key set, legacy file migration, clamping,
+the window bridge, the menu mapping and the shell wiring. `--report` still lists
+nine Top Bar controls, and the Top Bar source files are unchanged.

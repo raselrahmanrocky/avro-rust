@@ -470,6 +470,7 @@ dependencies = [
  "emojicon",
  "resvg",
  "roxmltree",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",
