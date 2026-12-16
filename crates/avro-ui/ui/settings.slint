@@ -11,6 +11,9 @@ export global AppTheme {
     // 0: Auto (System), 1: Light, 2: Dark
     in-out property <int> theme-mode: 0;
 
+    // Notifies the Rust bridge when the dialog switches between light and dark.
+    callback titlebar-theme-changed(bool);
+
     changed theme-mode => {
         if (root.theme-mode == 2) {
             Palette.color-scheme = ColorScheme.dark;
@@ -24,7 +27,11 @@ export global AppTheme {
     // It will be true if the computer theme is dark, or if the user selects the dark option.
     out property <bool> is-dark:
         root.theme-mode == 2 ? true :
-        (root.theme-mode == 1 ? false : (Palette.color-scheme == ColorScheme.dark));
+        (root.theme-mode == 1 ? false : (Palette.background.to-oklch().lightness < 0.5));
+
+    changed is-dark => {
+        root.titlebar-theme-changed(root.is-dark);
+    }
 
     // Dynamic color palette (Matched with Windows 11 Fluent Dark prototype)
     out property <color> window-bg: root.is-dark ? #202020 : #f3f3f3;
