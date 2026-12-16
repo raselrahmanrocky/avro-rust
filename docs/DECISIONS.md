@@ -2275,8 +2275,10 @@ border and the system drop shadow, sized `text + 6` px each way with the status
 font, placed at the pointer's X and `CursorHeightMargin` below it (19 px for the
 arrow, 29 px for the emblem's drag cursor). Entering a control arms it for 500 ms
 (`Application.HintPause`, the two-line emblem and mode captions included);
-leaving, pressing, or opening a menu cancels it, and it hides itself after
-2,500 ms (`Application.HintHidePause`). The captions are `uTopBar.InitHints`'
+leaving or pressing cancels it, and it hides itself after 2,500 ms
+(`Application.HintHidePause`). While a popup menu is open no hint is armed or
+shown, and opening a menu cancels a visible hint: hint and menu never appear
+together, as in the original. The captions are `uTopBar.InitHints`'
 own strings, with the mode hint naming the configured `ModeSwitchKey`.
 
 The bar remembers where it was. A finished drag writes the window's position

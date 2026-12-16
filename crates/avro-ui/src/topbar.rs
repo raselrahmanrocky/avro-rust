@@ -169,13 +169,15 @@ pub fn hint_for(id: &str, mode_switch_key: &str) -> String {
 /// `TTopBar` has one `THintWindow` and one timer pair: `MouseEnter` arms the
 /// show timer (`Application.HintPause`, 500 ms), `MouseLeave` or `MouseDown`
 /// cancels it, and once shown the hint stays for `Application.HintHidePause`
-/// (2,500 ms) unless one of those events takes it down first. `single_shot`
-/// timers cannot be stopped, so a generation number makes a cancelled timer's
-/// callback a no-op.
+/// (2,500 ms) unless one of those events takes it down first. While a popup menu
+/// is open no hint is armed or shown: the original never shows a hint and a
+/// menu together. `single_shot` timers cannot be stopped, so a generation number
+/// makes a cancelled timer's callback a no-op.
 struct HintState {
     window: RefCell<HintWindow>,
     generation: Cell<u64>,
     visible: Cell<bool>,
+    menu_open: Cell<bool>,
 }
 
 impl HintState {
@@ -184,19 +186,36 @@ impl HintState {
             window: RefCell::new(HintWindow::new()),
             generation: Cell::new(0),
             visible: Cell::new(false),
+            menu_open: Cell::new(false),
+        }
+    }
+
+    /// Whether a menu is open and therefore suppressing hints right now.
+    fn menu_open(&self) -> bool {
+        self.menu_open.get()
+    }
+
+    /// Records that a menu opened or closed; opening one takes a hint down.
+    fn set_menu_open(&self, open: bool) {
+        self.menu_open.set(open);
+        if open {
+            self.cancel();
         }
     }
 
     /// Arms the hint for `text` after the VCL hint pause.
     fn arm(self: &Rc<Self>, text: String, drag_cursor: bool) {
         self.cancel();
+        if self.menu_open.get() {
+            return;
+        }
         let token = self.generation.get();
         let weak = Rc::downgrade(self);
         slint::Timer::single_shot(Duration::from_millis(HINT_PAUSE_MS), move || {
             let Some(hint) = weak.upgrade() else {
                 return;
             };
-            if hint.generation.get() != token {
+            if hint.generation.get() != token || hint.menu_open.get() {
                 return;
             }
             hint.window.borrow().show(&text, drag_cursor);
@@ -507,8 +526,10 @@ impl AvroTopBarController {
         let mode_key = Rc::clone(&self.mode_key);
         self.ui.on_control_state(move |id, state| {
             if state == 1 {
-                let text = hint_for(id.as_str(), &mode_key.borrow());
-                hint.arm(text, id.as_str() == "avro-icon");
+                if !hint.menu_open() {
+                    let text = hint_for(id.as_str(), &mode_key.borrow());
+                    hint.arm(text, id.as_str() == "avro-icon");
+                }
             } else {
                 hint.cancel();
             }
@@ -618,9 +639,7 @@ impl AvroTopBarController {
         let activity = Rc::clone(&activity);
         let hint = Rc::clone(&self.hint);
         self.ui.on_menu_changed(move |open| {
-            if open {
-                hint.cancel();
-            }
+            hint.set_menu_open(open);
             let mut now = activity.get();
             now.menu = open;
             activity.set(now);
