@@ -1,40 +1,82 @@
-// The "Customize Avro Keyboard" dialog, in the Fluent Light (Windows 11) look.
-//
-// Pixel-exact match to the Website Preview prototype:
-// - 604px card (434px with custom titlebar, 404px with native OS chrome)
-// - 13x13px FluentCheck & FluentRadio (never stretches on multi-line labels)
-// - 24px height FluentComboBox with interactive PopupWindow dropdown
-// - 24px/25px/26px FluentButton & 74x24px footer buttons
-// - Self-contained floating-legend FluentGroupBox (legend never clips in ScrollView)
+// The "Customize Avro Keyboard" dialog, in the Fluent (Windows 11) look.
+// Fully adaptive to System Theme (Auto / Light / Dark).
+// Exact Color Matching with Slint fluent-dark & fluent-light standards.
 
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, Palette } from "std-widgets.slint";
 
-/// The dialog's own text: 12 px Segoe UI in the Fluent ink.
+// ---------------------------------------------------------------------------
+// Centralized Fluent Theme Engine (High-Contrast Fluent Dark / Light)
+// ---------------------------------------------------------------------------
+export global AppTheme {
+    // 0: Auto (System), 1: Light, 2: Dark
+    in-out property <int> theme-mode: 0;
+
+    // It will be true if the computer theme is dark, or if the user selects the dark option.
+    out property <bool> is-dark:
+        root.theme-mode == 2 ? true :
+        (root.theme-mode == 1 ? false : (Palette.color-scheme == ColorScheme.dark));
+
+    // Dynamic color palette (Matched with fluent-dark prototype)
+    out property <color> window-bg: root.is-dark ? #1c1c1c : #f3f3f3;
+    out property <color> card-bg: root.is-dark ? #252525 : #ffffff;
+    out property <color> card-border: root.is-dark ? #383838 : #e5e5e5;
+    out property <color> nav-bg: root.is-dark ? #202020 : #fafafa;
+    out property <color> nav-border: root.is-dark ? #333333 : #e5e5e5;
+    out property <color> nav-selected: root.is-dark ? #333333 : #eaeaea;
+    out property <color> nav-hover: root.is-dark ? #2a2a2a : #efefef;
+
+    // High-contrast, clear text color (no blur)
+    out property <color> text-primary: root.is-dark ? #ffffff : #1a1a1a;
+    out property <color> text-secondary: root.is-dark ? #d1d1d6 : #5c5c5c;
+
+    // Control background and visible sharp borders
+    out property <color> control-bg: root.is-dark ? #2d2d2d : #ffffff;
+    out property <color> control-border: root.is-dark ? #555555 : #d1d1d1;
+    out property <color> control-hover: root.is-dark ? #383838 : #f6f6f6;
+    out property <color> control-pressed: root.is-dark ? #242424 : #ededed;
+
+    out property <color> popup-bg: root.is-dark ? #252525 : #ffffff;
+    out property <color> popup-border: root.is-dark ? #404040 : #c8c8c8;
+    out property <color> item-hover: root.is-dark ? #333333 : #f3f3f3;
+    out property <color> item-selected: root.is-dark ? #1c3d5a : #e8f1fb;
+
+    out property <color> track-bg: root.is-dark ? #454545 : #d4d4d4;
+    out property <color> preview-bg: root.is-dark ? #181818 : #f9f9f9;
+    out property <color> rule-color: root.is-dark ? #333333 : #e5e5e5;
+
+    // Fluent Dark accents: Cyan-Blue (#4cc2ff) and Light Blue (#0067c0)
+    out property <color> accent-bg: root.is-dark ? #4cc2ff : #0067c0;
+    out property <color> accent-fg: root.is-dark ? #000000 : #ffffff;
+    out property <color> accent-hover: root.is-dark ? #6ad7ff : #005ba8;
+    out property <color> accent-pressed: root.is-dark ? #3bb2ef : #005196;
+}
+
+/// The dialog's own text
 component Label inherits Text {
     font-size: 12px;
-    color: #1a1a1a;
+    color: AppTheme.text-primary;
     vertical-alignment: center;
 }
 
-/// A section label or a page heading, which Fluent sets in a heavier weight.
+/// A section label or a page heading
 component Bold inherits Label {
     font-weight: 700;
 }
 
-/// A quiet second line, for the explanation under an option.
+/// A quiet second line for explanations
 component Muted inherits Label {
     font-size: 11.5px;
-    color: #5c5c5c;
+    color: AppTheme.text-secondary;
     wrap: word-wrap;
 }
 
-/// A one-pixel rule between two groups of rows.
+/// A one-pixel rule between two groups of rows
 component Rule inherits Rectangle {
     height: 1px;
-    background: #e5e5e5;
+    background: AppTheme.rule-color;
 }
 
-/// One row of the left navigation card (28px height, 3px #0067c0 left pill).
+/// One row of the left navigation card
 component FluentNavItem inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
@@ -42,7 +84,7 @@ component FluentNavItem inherits Rectangle {
 
     height: 28px;
     border-radius: 4px;
-    background: root.selected ? #eaeaea : (touch.has-hover ? #efefef : transparent);
+    background: root.selected ? AppTheme.nav-selected : (touch.has-hover ? AppTheme.nav-hover : transparent);
     animate background { duration: 100ms; }
 
     if root.selected: Rectangle {
@@ -51,7 +93,7 @@ component FluentNavItem inherits Rectangle {
         width: 3px;
         height: parent.height - 12px;
         border-radius: 1.5px;
-        background: #0067c0;
+        background: AppTheme.accent-bg;
     }
 
     Text {
@@ -61,7 +103,7 @@ component FluentNavItem inherits Rectangle {
         text: root.label;
         font-size: 12px;
         font-weight: root.selected ? 500 : 400;
-        color: root.selected ? #1a1a1a : #333333;
+        color: root.selected ? AppTheme.text-primary : AppTheme.text-secondary;
         vertical-alignment: center;
     }
 
@@ -73,38 +115,37 @@ component FluentNavItem inherits Rectangle {
     }
 }
 
-// Group box with an 8px top inset so the floating legend sits at y=0
-// inside bounds and can never be clipped by ScrollView.
+/// Adaptive Group box with floating legend
 component FluentGroupBox inherits Rectangle {
     in property <string> title;
 
     height: layout.preferred-height;
 
-    // White card surface starting at y=8px (center of the 16px legend)
+    // Card surface
     Rectangle {
         y: 8px;
         width: parent.width;
         height: parent.height - 8px;
-        background: #ffffff;
+        background: AppTheme.card-bg;
         border-width: 1px;
-        border-color: #0067c0;
+        border-color: AppTheme.card-border;
         border-radius: 6px;
     }
 
-    // Floating legend pill fixed at the top border (y: 0px)
+    // Floating legend pill
     Rectangle {
         x: 10px;
         y: 0px;
         height: 16px;
         width: lbl.preferred-width + 12px;
-        background: #f3f3f3; // ব্যাকগ্রাউন্ড সাদা রাখলে কার্ডের বর্ডারের সাথে ক্লিন দেখাবে
+        background: AppTheme.card-bg;
         border-radius: 3px;
 
         lbl := Text {
             text: root.title;
             font-size: 12px;
             font-weight: 600;
-            color: #1a1a1a;
+            color: AppTheme.text-primary;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -120,7 +161,7 @@ component FluentGroupBox inherits Rectangle {
     }
 }
 
-/// Pixel-exact 13x13 Fluent radio button aligned to the first text line.
+/// Pixel-exact 14x14 Crisp Fluent radio button
 component FluentRadio inherits Rectangle {
     in property <string> text;
     in property <bool> checked: false;
@@ -132,32 +173,34 @@ component FluentRadio inherits Rectangle {
     opacity: root.enabled ? 1 : 0.45;
 
     HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         alignment: start;
 
         VerticalLayout {
-            min-width: 13px;
-            max-width: 13px;
+            min-width: 14px;
+            max-width: 14px;
             padding-top: 2px;
             alignment: start;
 
             Rectangle {
-                min-width: 13px;
-                max-width: 13px;
-                min-height: 13px;
-                max-height: 13px;
-                border-radius: 6.5px;
-                background: #ffffff;
-                border-width: 1px;
-                border-color: root.checked ? #0067c0 : (row-touch.has-hover ? #444444 : #767676);
+                min-width: 14px;
+                max-width: 14px;
+                min-height: 14px;
+                max-height: 14px;
+                border-radius: 7px;
+                background: AppTheme.control-bg;
+                border-width: 1.2px;
+                border-color: root.checked
+                    ? (AppTheme.is-dark ? #38a6e8 : #0067c0)
+                    : (row-touch.has-hover ? (AppTheme.is-dark ? #b0b0b0 : #444444) : (AppTheme.is-dark ? #777777 : #8a8a8a));
 
                 if root.checked: Rectangle {
-                    x: 3px;
-                    y: 3px;
-                    width: 7px;
-                    height: 7px;
-                    border-radius: 3.5px;
-                    background: #0067c0;
+                    x: 4px;
+                    y: 4px;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 4px;
+                    background: AppTheme.is-dark ? #38a6e8 : #0067c0;
                 }
             }
         }
@@ -166,7 +209,7 @@ component FluentRadio inherits Rectangle {
             text: root.text;
             font-size: 12px;
             font-weight: root.bold ? 700 : 400;
-            color: #1a1a1a;
+            color: AppTheme.text-primary;
             vertical-alignment: center;
             wrap: root.wrap ? word-wrap : no-wrap;
             horizontal-stretch: 1;
@@ -182,7 +225,7 @@ component FluentRadio inherits Rectangle {
     }
 }
 
-/// Pixel-exact 13x13 Fluent check box pinned to line 1 (supports word-wrap).
+/// Pixel-exact 14x14 Crisp Vector Fluent check box
 component FluentCheck inherits Rectangle {
     in property <string> text;
     in-out property <bool> checked: false;
@@ -191,32 +234,50 @@ component FluentCheck inherits Rectangle {
     opacity: root.enabled ? 1 : 0.48;
 
     HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         alignment: start;
 
         VerticalLayout {
-            min-width: 13px;
-            max-width: 13px;
+            min-width: 14px;
+            max-width: 14px;
             padding-top: 2px;
             alignment: start;
 
             Rectangle {
-                min-width: 13px;
-                max-width: 13px;
-                min-height: 13px;
-                max-height: 13px;
+                min-width: 14px;
+                max-width: 14px;
+                min-height: 14px;
+                max-height: 14px;
                 border-radius: 3px;
-                background: root.checked ? #0067c0 : #ffffff;
+                background: root.checked ? (AppTheme.is-dark ? #38a6e8 : #0067c0) : AppTheme.control-bg;
                 border-width: 1px;
-                border-color: root.checked ? #0067c0 : (row-touch.has-hover ? #444444 : #767676);
+                border-color: root.checked
+                    ? (AppTheme.is-dark ? #38a6e8 : #0067c0)
+                    : (row-touch.has-hover ? (AppTheme.is-dark ? #b0b0b0 : #444444) : (AppTheme.is-dark ? #777777 : #8a8a8a));
 
-                if root.checked: Text {
-                    text: "✓";
-                    color: #ffffff;
-                    font-size: 10px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                // ক্রিস্প ভেক্টর পাথ
+                if root.checked: Path {
+                    width: 8px;
+                    height: 6px;
+                    stroke: #ffffff;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+
+                    MoveTo {
+                        x: 1;
+                        y: 3.2;
+                    }
+
+                    LineTo {
+                        x: 3.2;
+                        y: 5.2;
+                    }
+
+                    LineTo {
+                        x: 7.2;
+                        y: 1.0;
+                    }
                 }
             }
         }
@@ -224,7 +285,7 @@ component FluentCheck inherits Rectangle {
         Text {
             text: root.text;
             font-size: 12px;
-            color: #1a1a1a;
+            color: AppTheme.text-primary;
             vertical-alignment: center;
             wrap: word-wrap;
             horizontal-stretch: 1;
@@ -242,7 +303,7 @@ component FluentCheck inherits Rectangle {
     }
 }
 
-/// Pixel-exact Fluent button (24px–26px height, crisp 4px radius).
+/// Adaptive Fluent button
 component FluentButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
@@ -252,10 +313,10 @@ component FluentButton inherits Rectangle {
     min-height: 24px;
     border-radius: 4px;
     background: root.primary
-        ? (btn-touch.pressed ? #005196 : (btn-touch.has-hover ? #005ba8 : #0067c0))
-        : (btn-touch.pressed ? #ededed : (btn-touch.has-hover ? #f6f6f6 : #ffffff));
+        ? (btn-touch.pressed ? AppTheme.accent-pressed : (btn-touch.has-hover ? AppTheme.accent-hover : AppTheme.accent-bg))
+        : (btn-touch.pressed ? AppTheme.control-pressed : (btn-touch.has-hover ? AppTheme.control-hover : AppTheme.control-bg));
     border-width: 1px;
-    border-color: root.primary ? #005a9e : #d1d1d1;
+    border-color: root.primary ? AppTheme.accent-bg : AppTheme.control-border;
 
     HorizontalLayout {
         padding-left: 8px;
@@ -288,8 +349,8 @@ component FluentButton inherits Rectangle {
         Text {
             text: root.text;
             font-size: 12px;
-            font-weight: root.primary ? 500 : 400;
-            color: root.primary ? #ffffff : #1a1a1a;
+            font-weight: root.primary ? 600 : 400;
+            color: root.primary ? AppTheme.accent-fg : AppTheme.text-primary;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -303,21 +364,22 @@ component FluentButton inherits Rectangle {
     }
 }
 
-/// Pixel-exact 24px height ComboBox with native PopupWindow dropdown.
+/// Adaptive Fluent ComboBox
 component FluentComboBox inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current-index: 0;
     in property <bool> focused-border: false;
     in property <bool> bold-text: false;
+    callback selected(int);
 
     min-height: 24px;
     max-height: 24px;
     border-radius: 4px;
-    background: #ffffff;
+    background: AppTheme.control-bg;
     border-width: 1px;
     border-color: root.focused-border
-        ? #0067c0
-        : (box-touch.has-hover ? #a8a8a8 : #d1d1d1);
+        ? AppTheme.accent-bg
+        : (box-touch.has-hover ? (AppTheme.is-dark ? #888888 : #a8a8a8) : AppTheme.control-border);
 
     Text {
         x: 8px;
@@ -328,7 +390,7 @@ component FluentComboBox inherits Rectangle {
             : "";
         font-size: 12px;
         font-weight: root.bold-text ? 700 : 400;
-        color: #1a1a1a;
+        color: AppTheme.text-primary;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -337,8 +399,8 @@ component FluentComboBox inherits Rectangle {
         x: parent.width - 18px;
         width: 14px;
         height: 100%;
-        font-size: 12px;
-        color: #333333;
+        font-size: 10px;
+        color: AppTheme.text-secondary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -351,9 +413,9 @@ component FluentComboBox inherits Rectangle {
         close-policy: close-on-click-outside;
 
         Rectangle {
-            background: #ffffff;
+            background: AppTheme.popup-bg;
             border-width: 1px;
-            border-color: #c8c8c8;
+            border-color: AppTheme.popup-border;
             border-radius: 4px;
 
             VerticalLayout {
@@ -363,8 +425,8 @@ component FluentComboBox inherits Rectangle {
                     height: 24px;
                     border-radius: 3px;
                     background: idx == root.current-index
-                        ? #e8f1fb
-                        : (opt-touch.has-hover ? #f3f3f3 : transparent);
+                        ? AppTheme.item-selected
+                        : (opt-touch.has-hover ? AppTheme.item-hover : transparent);
 
                     Text {
                         x: 6px;
@@ -373,7 +435,7 @@ component FluentComboBox inherits Rectangle {
                         text: item;
                         font-size: 12px;
                         font-weight: root.bold-text ? 700 : 400;
-                        color: #1a1a1a;
+                        color: AppTheme.text-primary;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -383,6 +445,7 @@ component FluentComboBox inherits Rectangle {
                         clicked => {
                             root.current-index = idx;
                             popup.close();
+                            root.selected(idx);
                         }
                     }
                 }
@@ -398,8 +461,7 @@ component FluentComboBox inherits Rectangle {
     }
 }
 
-/// Pixel-exact slider matching the Website Preview (4px track + 14px thumb).
-/// Pixel-exact slider matching the Website Preview (4px track + 14px thumb).
+/// Pixel-exact Slider matching Windows 11 Fluent Slider (No right overflow gap)
 component SliderRow inherits HorizontalLayout {
     in property <string> text;
     in-out property <int> value;
@@ -423,23 +485,23 @@ component SliderRow inherits HorizontalLayout {
             0,
             1);
 
-        // Background Track (Gray)
+        // Background Track
         Rectangle {
             x: 0px;
             y: 7px;
-            width: parent.width;
+            width: parent.width - 2px;
             height: 4px;
             border-radius: 2px;
-            background: #d4d4d4;
+            background: AppTheme.track-bg;
 
-            // Active Track (Blue) - একদম বাম (x: 0px) থেকে শুরু হবে
+            // Active Track (Vibrant Cyan-Blue)
             Rectangle {
-                x: 0px; // <--- এই লাইনটি যোগ করায় নীল দাগটি সবসময় বাম পাশ থেকে শুরু হবে
+                x: 0px;
                 y: 0px;
                 width: track-box.ratio * parent.width;
                 height: 4px;
                 border-radius: 2px;
-                background: #0067c0;
+                background: AppTheme.accent-bg;
             }
         }
 
@@ -450,9 +512,9 @@ component SliderRow inherits HorizontalLayout {
             width: 14px;
             height: 14px;
             border-radius: 7px;
-            background: slider-touch.has-hover || slider-touch.pressed ? #0067c0 : #6b7280;
+            background: slider-touch.has-hover || slider-touch.pressed ? AppTheme.accent-bg : (AppTheme.is-dark ? #ffffff : #6b7280);
             border-width: 2px;
-            border-color: #ffffff;
+            border-color: AppTheme.card-bg;
         }
 
         slider-touch := TouchArea {
@@ -486,14 +548,11 @@ component SliderRow inherits HorizontalLayout {
 }
 
 // ---------------------------------------------------------------------------
-// What the dialog edits.
+// Global Settings
 // ---------------------------------------------------------------------------
-
-/// Every option the dialog edits, with the names the Rust bridge reads.
 export global Settings {
     in-out property <int> active-tab: 0;
 
-    /// The page names, in the navigation card's order.
     out property <[string]> tabs: [
         "General",
         "Interface",
@@ -503,7 +562,7 @@ export global Settings {
         "Fixed Layouts",
         "Global output",
     ];
-    /// Each page's own heading, above the page area.
+
     out property <[string]> headings: [
         "General Settings...",
         "Interface Settings...",
@@ -526,7 +585,7 @@ export global Settings {
     in-out property <bool> semi-transparent: true;
     in-out property <int> transparency-level: 80;
     in-out property <int> selected-skin-idx: 0;
-    in-out property <int> selected-theme-idx: 0;
+    in-out property <int> selected-theme-idx <=> AppTheme.theme-mode;
 
     // Global Hotkeys (5)
     in-out property <int> hotkey-mode-switch: 0;
@@ -566,9 +625,8 @@ export global Settings {
 }
 
 // ---------------------------------------------------------------------------
-// The window.
+// TitleBar
 // ---------------------------------------------------------------------------
-
 component TitleBar inherits Rectangle {
     width: 100%;
     height: 30px;
@@ -577,7 +635,7 @@ component TitleBar inherits Rectangle {
         width: parent.width;
         height: 1px;
         y: parent.height - 1px;
-        background: #e5e5e5;
+        background: AppTheme.rule-color;
     }
 
     HorizontalLayout {
@@ -598,11 +656,11 @@ component TitleBar inherits Rectangle {
                     width: 16px;
                     height: 16px;
                     border-radius: 8px;
-                    background: #0067c0;
+                    background: AppTheme.accent-bg;
 
                     Text {
                         text: "⚙";
-                        color: #ffffff;
+                        color: AppTheme.accent-fg;
                         font-size: 10px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -614,7 +672,7 @@ component TitleBar inherits Rectangle {
                 text: "Customize Avro Keyboard...";
                 font-size: 12px;
                 font-weight: 500;
-                color: #1a1a1a;
+                color: AppTheme.text-primary;
                 vertical-alignment: center;
             }
         }
@@ -631,7 +689,7 @@ component TitleBar inherits Rectangle {
                 vertical-alignment: center;
                 text: "—";
                 font-size: 11px;
-                color: #333333;
+                color: AppTheme.text-secondary;
             }
 
             Text {
@@ -643,7 +701,7 @@ component TitleBar inherits Rectangle {
                 vertical-alignment: center;
                 text: "□";
                 font-size: 11px;
-                color: #333333;
+                color: AppTheme.text-secondary;
                 opacity: 0.5;
             }
 
@@ -656,12 +714,15 @@ component TitleBar inherits Rectangle {
                 vertical-alignment: center;
                 text: "✕";
                 font-size: 12px;
-                color: #333333;
+                color: AppTheme.text-secondary;
             }
         }
     }
 }
 
+// ---------------------------------------------------------------------------
+// Main SettingsWindow
+// ---------------------------------------------------------------------------
 export component SettingsWindow inherits Window {
     title: "Customize Avro Keyboard...";
     width: 610px;
@@ -672,7 +733,7 @@ export component SettingsWindow inherits Window {
     in property <bool> native-chrome: false;
     in-out property <int> active-tab <=> Settings.active-tab;
     in-out property <string> status-text: "";
-    out property <length> design-width: 604px;
+    out property <length> design-width: 610px;
     out property <length> design-height: root.native-chrome ? 404px : 434px;
 
     callback apply-settings();
@@ -685,9 +746,9 @@ export component SettingsWindow inherits Window {
     callback edit-autocorrect();
 
     Rectangle {
-        background: #f3f3f3;
+        background: AppTheme.window-bg;
         border-width: root.native-chrome ? 0px : 1px;
-        border-color: #dcdcdc;
+        border-color: AppTheme.control-border;
         border-radius: root.native-chrome ? 0px : 8px;
         clip: true;
 
@@ -719,11 +780,11 @@ export component SettingsWindow inherits Window {
                             width: 28px;
                             height: 28px;
                             border-radius: 14px;
-                            background: #0067c0;
+                            background: AppTheme.accent-bg;
 
                             Text {
                                 text: "⚙";
-                                color: #ffffff;
+                                color: AppTheme.accent-fg;
                                 font-size: 16px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -750,7 +811,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            // Split Body (312px)
+            // Split Body
             HorizontalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
@@ -761,9 +822,9 @@ export component SettingsWindow inherits Window {
                 Rectangle {
                     min-width: 152px;
                     max-width: 152px;
-                    background: #fafafa;
+                    background: AppTheme.nav-bg;
                     border-width: 1px;
-                    border-color: #e5e5e5;
+                    border-color: AppTheme.nav-border;
                     border-radius: 6px;
 
                     VerticalLayout {
@@ -944,11 +1005,11 @@ export component SettingsWindow inherits Window {
                                 }
 
                                 Rectangle {
-                                    min-height: 60px;
-                                    max-height: 60px;
-                                    background: #f9f9f9;
+                                    min-height: 52px;
+                                    max-height: 52px;
+                                    background: AppTheme.preview-bg;
                                     border-width: 1px;
-                                    border-color: #e5e5e5;
+                                    border-color: AppTheme.card-border;
                                     border-radius: 6px;
 
                                     Image {
@@ -971,11 +1032,12 @@ export component SettingsWindow inherits Window {
                                         max-width: 64px;
                                     }
 
+                                    // Auto (System) / Light / Dark
                                     FluentComboBox {
-                                        model: ["Default", "Windows10", "Light", "Dark"];
-                                        current-index <=> Settings.selected-theme-idx;
-                                        min-width: 150px;
-                                        max-width: 150px;
+                                        model: ["Auto (System)", "Light", "Dark"];
+                                        current-index <=> AppTheme.theme-mode;
+                                        min-width: 160px;
+                                        max-width: 160px;
                                     }
 
                                     Rectangle {
@@ -993,6 +1055,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
+                        // =====================================================
                         // TAB 2: Global Hotkeys
                         // =====================================================
                         if Settings.active-tab == 2: VerticalLayout {
@@ -1418,7 +1481,6 @@ export component SettingsWindow inherits Window {
                         if Settings.active-tab == 6: VerticalLayout {
                             spacing: 10px;
 
-                            // ১. Output as Unicode: output-as-ansi যদি false হয়, তবে এটি সিলেক্টেড থাকবে
                             FluentRadio {
                                 text: "Output as Unicode";
                                 bold: true;
@@ -1428,7 +1490,6 @@ export component SettingsWindow inherits Window {
                                 }
                             }
 
-                            // ২. Output as ANSI: output-as-ansi যদি true হয়, তবে এটি সিলেক্টেড থাকবে
                             FluentRadio {
                                 text: "Output as ANSI";
                                 bold: true;
@@ -1508,7 +1569,7 @@ export component SettingsWindow inherits Window {
                                         link-txt := Text {
                                             text: "Global Hotkeys setting";
                                             font-size: 12px;
-                                            color: #0067c0;
+                                            color: AppTheme.accent-bg;
                                             vertical-alignment: center;
                                         }
 
@@ -1516,7 +1577,7 @@ export component SettingsWindow inherits Window {
                                             y: 14px;
                                             width: 100%;
                                             height: 1px;
-                                            background: #0067c0;
+                                            background: AppTheme.accent-bg;
                                         }
 
                                         TouchArea {
@@ -1544,7 +1605,7 @@ export component SettingsWindow inherits Window {
                 Text {
                     text: root.status-text;
                     font-size: 11px;
-                    color: #5c5c5c;
+                    color: AppTheme.text-secondary;
                     vertical-alignment: center;
                 }
 

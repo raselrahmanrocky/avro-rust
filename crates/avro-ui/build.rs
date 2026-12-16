@@ -29,12 +29,7 @@ fn main() {
         // script can only point that variable at one file. `src/settings.rs`
         // includes this output by path instead, so the two windows compile
         // independently and enabling one leaves the other alone.
-        //
-        // The dialog is the Fluent Light (Windows 11) design, so its
-        // `std-widgets` controls — CheckBox, ComboBox, Slider, Button — are
-        // compiled with that style. The Top Bar above keeps `fluent`, because it
-        // draws its own skin artwork (R-D46) and only its menus use the toolkit.
-        let config = slint_build::CompilerConfiguration::new().with_style("fluent-light".into());
+        let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
         let manifest = std::path::PathBuf::from(
             std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
         );
