@@ -125,14 +125,13 @@ component MenuPanel inherits Rectangle {
     border-color: #a0a0a0;
 }
 
-/// One control of the bar, as the loaded skin declares it.
+/// One control of the bar.
 ///
-/// Both rectangles are skin data: `x/y/width/height` is where the picture is
-/// drawn, `hit-*` is where a click is claimed. They are the same for eight of the
-/// nine controls in the built-in skin and differ for exactly one — the emblem,
-/// whose original clickable area is the 36 px menu gutter while its artwork is
-/// 30 px at x=3. Keeping both is what lets the hit test stay honest without
-/// hard-coding the exception here.
+/// `x/y/width/height` is where the picture is drawn and `hit-*` is where a click
+/// is claimed. They differ for exactly one control — the emblem, whose original
+/// clickable area is the 36 px menu gutter while its artwork is 30 px at x=3.
+/// Keeping both is what lets the hit test stay honest without hard-coding the
+/// exception here.
 export struct BarControl {
     id: string,
     x: length,
@@ -145,8 +144,8 @@ export struct BarControl {
     hit-height: length,
     /// The picture for the state the control is in: normal, over or down.
     picture: image,
-    /// `false` for a control the skin draws as text (the built-in mode button,
-    /// whose rest state is the word on the bar rather than a tile).
+    /// `false` for a control drawn as text (the mode button, whose rest state is
+    /// the word on the bar rather than a tile).
     has-picture: bool,
 }
 
@@ -157,12 +156,11 @@ export component AvroTopBar inherits Window {
     always-on-top: true;
     background: transparent;
 
-    // The skin moves the row, and the popups hang below it. Every panel anchors
-    // at `root.bar-height`, so a taller bar (a traced `Avro Flat` is 32) moves
-    // the row and its menus together instead of starting a panel inside the bar
-    // and leaving a gap at the window's bottom. `extra-height`/`extra-width` are
-    // the panels' own sizes and do not follow the skin: the window grows by what
-    // a menu needs, not by what a skin needs.
+    // The popups hang below the row. Every panel anchors at `root.bar-height`,
+    // so a change to the row height moves it and its menus together instead of
+    // starting a panel inside the bar and leaving a gap at the window's bottom.
+    // `extra-height`/`extra-width` are the panels' own sizes: the window grows
+    // by what a menu needs.
     /// `0` for no menu; `2` main, `3` layout, `4` tools, `5` web, `6` help,
     /// `7` exit and `8` about. (`1` is left free, it was the old main menu.)
     in-out property <int> open-menu: 0;
@@ -184,7 +182,7 @@ export component AvroTopBar inherits Window {
             ? (root.submenu != 0
                 ? max(root.layout-menu-height, root.submenu-height(root.submenu))
                 : root.layout-menu-height)
-        : root.open-menu == 4 ? 562px
+        : root.open-menu == 4 ? 519px
         : root.open-menu == 5 ? 162px
         : root.open-menu == 6 ? 29px
         : root.open-menu == 7 ? 50px
@@ -215,28 +213,20 @@ export component AvroTopBar inherits Window {
         return rows * 22px + 6px;
     }
 
-    // The bar row is the skin's. `bar-width`/`bar-height` come from the loaded
-    // skin's `<avro:bar>`; the defaults are the built-in artwork's own size, so a
-    // bar with no skin is exactly the bar this app has always drawn. The menu
-    // geometry (`extra-width`, `extra-height`) is not the skin's and does not
-    // move: a skin changes the row, never the popups.
+    // The bar row is fixed by the compiled-in artwork. The menu geometry
+    // (`extra-width`, `extra-height`) is the popups' own and does not move with
+    // it.
     /// The bar row's width, in logical pixels.
     in property <length> bar-width: 285px;
     /// The bar row's height, in logical pixels.
     in property <length> bar-height: 30px;
 
-    /// The bar's controls, in the skin's order.
+    /// The bar's controls, in the bar's order.
     ///
-    /// Filled by the controller from the loaded skin; the default is empty, and
-    /// the controller always fills it before the first frame, so a bar is never
-    /// drawn without its buttons.
-    /// The built-in bar, as the model's default.
-    ///
-    /// A bar with no skin is exactly the bar this app has always drawn: the
-    /// original's nine controls, the original's rectangles, and the compiled-in
-    /// SVG artwork. The one deliberate difference from a legacy skin is the
-    /// emblem's hit rect — `0,0,36,30` against a `3,0,30,30` picture — which is
-    /// the original's 36 px menu gutter and is skin data, not a constant.
+    /// The original's nine controls, the original's rectangles, and the
+    /// compiled-in SVG artwork. The emblem's hit rect is `0,0,36,30` against a
+    /// `3,0,30,30` picture: the original's 36 px menu gutter, kept as data so the
+    /// hit test can stay honest.
     in property <[BarControl]> controls: [
         { id: "avro-icon", x: 3px, y: 0px, width: 30px, height: 30px,
           hit-x: 0px, hit-y: 0px, hit-width: 36px, hit-height: 30px,
@@ -266,9 +256,9 @@ export component AvroTopBar inherits Window {
           hit-x: 252px, hit-y: 0px, hit-width: 30px, hit-height: 30px,
           picture: @image-url("images/Default/exit-info.svg"), has-picture: true },
     ];
-    /// The backdrop picture: the skin's `background`.
+    /// The backdrop picture.
     in property <image> backdrop: @image-url("images/Default/background.svg");
-    /// Whether the mode label is drawn as text rather than as a skin tile.
+    /// Whether the mode label is drawn as live text.
     in property <bool> mode-shows-text: true;
     /// The mode button's rectangle, for the live-text fallback.
     in property <length> mode-x: 0px;
@@ -278,8 +268,8 @@ export component AvroTopBar inherits Window {
 
     /// A control's state changed: `0` normal, `1` over, `2` down.
     ///
-    /// The controller rasterises the state's picture and pushes it; the bar never
-    /// resamples an image, which is how a pixel-exact skin stays exact.
+    /// The controller shows the matching tooltip; the artwork itself does not
+    /// change.
     callback control-state(string, int);
     /// A control was clicked with the left button, by id.
     callback control-clicked(string);
@@ -309,9 +299,8 @@ export component AvroTopBar inherits Window {
     in-out property <bool> is-bangla: false;
     /// The layout's menu label.
     in-out property <string> active-layout: "Avro Phonetic (English to Bangla)";
-    /// Every layout the menu offers, filled by the controller from the layouts
-    /// that are actually installed — the built-in phonetic mode first, then one
-    /// row per `.avrolayout` file, in the directory's own order.
+    /// Every layout the menu offers: the built-in phonetic mode first, then the
+    /// fixed layouts the engine compiles in.
     in property <[string]> layouts: [
         "Avro Phonetic (English to Bangla)",
         "Avro Easy",
@@ -320,7 +309,7 @@ export component AvroTopBar inherits Window {
         "National (Jatiya)",
         "Probhat",
     ];
-    /// The installed layouts split into the two submenus: Bangla names in one,
+    /// The fixed layouts split into the two submenus: Bangla names in one,
     /// anything that names another script (Arabic, English) in the other. The
     /// controller fills them; a group with nothing in it is not offered.
     in property <[string]> bangla-layouts: [];
@@ -407,13 +396,9 @@ in-out property <bool> docking: false;
     callback menu-command(string);
     callback jump-to-top();
     callback tray-requested();
-    /// The Tools menu asked for the skin picker (Phase 8).
-    callback skin-picker-requested();
 
-    // The backdrop is the skin's `background` picture. A traced skin's tiles are
-    // opaque and already carry the bar, so this is drawn first and simply sits
-    // under them; a hand-authored skin may leave it empty and let the tiles show
-    // the desktop through — the format allows both, the bar assumes neither.
+    // The backdrop is the compiled-in bar artwork, drawn first and simply sitting
+    // under the controls.
     Image {
         x: 0px;
         y: 0px;
@@ -508,7 +493,7 @@ in-out property <bool> docking: false;
     // main menu, exactly as the original does. That behaviour is per id and is
     // kept in the touch area below, next to the other controls.
     //
-    // The controls are drawn from the skin, one element each: a repeater over
+    // The controls are drawn from the model, one element each: a repeater over
     // `root.controls`, never a hard-coded position. The drawing loop and the
     // touch loop are separate because a control's hit rectangle may differ from
     // its artwork — the built-in emblem claims the original's 36 px gutter while
@@ -527,9 +512,7 @@ in-out property <bool> docking: false;
         }
     }
 
-    // The mode label, drawn only when the skin has no whole-tile picture for the
-    // current state and string. It occupies the mode button's own rectangle, so
-    // both paths cover exactly the same box.
+    // The mode label is live text in the mode button's own rectangle.
     if root.mode-shows-text : Text {
         x: root.mode-x;
         y: root.mode-y;
@@ -812,9 +795,8 @@ in-out property <bool> docking: false;
         x: 45px;
         y: root.bar-height;
         panel-width: 350px;
-        // Twenty-five rows of 22 px, six rules and the panel's 6 px: the twenty-
-        // four `Popup_Tools` entries plus "Change Skin...".
-        panel-height: 562px;
+        // Twenty-three rows of 22 px, seven rules and the panel's 6 px.
+        panel-height: 519px;
         VerticalLayout {
             padding: 3px;
             spacing: 0px;
@@ -841,11 +823,6 @@ in-out property <bool> docking: false;
             MenuRule {}
             MenuRow { label: "Avro Text Converter"; clicked => { root.menu-command("Avro Text Converter"); } }
             MenuRow { label: "Keyboard Layout Editor"; clicked => { root.menu-command("Keyboard Layout Editor"); } }
-            MenuRow { label: "Skin Designer"; clicked => { root.menu-command("Skin Designer"); } }
-            MenuRow { label: "Change Skin..."; clicked => {
-                root.open-menu = 0;
-                root.skin-picker-requested();
-            } }
             MenuRow { label: "Spell checker..."; clicked => { root.menu-command("Spell checker..."); } }
             MenuRule {}
             MenuRow { label: "Avro Phonetic Options"; clicked => { root.menu-command("Avro Phonetic Options"); } }
@@ -1026,172 +1003,6 @@ in-out property <bool> docking: false;
             }
             // The Slint licence asks for this widget in the about box.
             AboutSlint { height: 55px; }
-        }
-    }
-}
-
-
-
-/// One row of the skin picker.
-export struct SkinRow {
-    /// The file stem, which is the identity a choice is stored as.
-    id: string,
-    /// The display name from inside the file.
-    name: string,
-    /// `SVG` or `Classic`, the format badge.
-    format: string,
-    /// Whether this is the skin the bar is drawing.
-    selected: bool,
-    /// This skin's own preview, at the picker's scale and at its native
-    /// logical size. Never downscaled to fit: a shrunk preview is the
-    /// resampling the rest of the project forbids.
-    preview: image,
-    preview-width: length,
-    preview-height: length,
-}
-
-/// The skin picker: a second window, opened from Tools → "Change Skin...".
-///
-/// One row per scanned id, and every row carries **its own preview** at the
-/// skin's native logical size — the bar's own size — so a user chooses by looking
-/// rather than by remembering. A row is that preview plus a text line (display
-/// name, file stem, format badge), because `Avro Vista` and `Avro Vista 2` both
-/// call themselves `Avro Vista` and the stem is what a choice is stored as.
-///
-/// Nothing is ever downscaled to fit: the window is as wide as the widest preview
-/// plus its padding, which is why the controller passes `picker-width` in rather
-/// than the window guessing at 310 and clipping `Avro Vista`'s 339-pixel bar.
-export component SkinPicker inherits Window {
-    title: "Change Skin";
-    // A dialog, not a bar: it has a frame so it can be moved and closed.
-    width: root.picker-width;
-    height: root.picker-height;
-    background: #f0f0f0;
-
-    /// The rows: one per skin found on disk, each with its own preview.
-    in property <[SkinRow]> rows: [];
-    /// A failure sentence shown as a disabled row at the top, or empty.
-    in property <string> notice: "";
-    /// The window's width: the widest preview plus the padding.
-    in property <length> picker-width: 351px;
-    /// The whole window's height.
-    in property <length> picker-height: 400px;
-    /// The scrolling list's height.
-    in property <length> list-height: 300px;
-
-    /// A row was chosen: the file stem. The bar applies it and this window closes.
-    callback chosen(string);
-    /// The window was dismissed.
-    callback dismissed();
-
-    // The failure sentence, as a disabled row: it is why the bar is not showing
-    // what the user asked for, and it belongs where they are looking.
-    if root.notice != "" : Rectangle {
-        x: 3px;
-        y: 3px;
-        width: parent.width - 6px;
-        height: 22px;
-        background: transparent;
-
-        Text {
-            x: 4px;
-            y: 3px;
-            width: parent.width - 8px;
-            height: parent.height - 6px;
-            text: root.notice;
-            color: #8a1c1c;
-            font-family: "Tahoma";
-            font-size: 11px;
-            overflow: elide;
-            vertical-alignment: center;
-        }
-    }
-
-    ScrollView {
-        x: 0px;
-        y: (root.notice == "" ? 3px : 25px);
-        width: parent.width;
-        height: root.list-height;
-
-        VerticalLayout {
-            spacing: 0px;
-            for row in root.rows : Rectangle {
-                height: row.preview-height + 18px;
-                background: ta.has-hover ? #cce8ff : transparent;
-
-                // The row's own preview, at its native size. A wide bar widens
-                // the window; it never shrinks the picture.
-                Image {
-                    x: 3px;
-                    y: 0px;
-                    width: row.preview-width;
-                    height: row.preview-height;
-                    source: row.preview;
-                    image-fit: contain;
-                }
-
-                // One text line: check mark, display name, file stem, badge.
-                HorizontalLayout {
-                    x: 3px;
-                    y: row.preview-height;
-                    width: parent.width - 6px;
-                    height: 18px;
-                    spacing: 6px;
-
-                    Text {
-                        width: 12px;
-                        text: row.selected ? "✓" : "";
-                        color: #1d4f86;
-                        font-family: "Tahoma";
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: row.name;
-                        color: #1b1b1b;
-                        font-family: "Tahoma";
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    // The file stem, because two skins can share a display name.
-                    Text {
-                        horizontal-stretch: 1;
-                        text: row.id;
-                        color: #6a6a6a;
-                        font-family: "Tahoma";
-                        font-size: 10px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    // The format badge.
-                    Text {
-                        width: 52px;
-                        text: row.format;
-                        color: #1d4f86;
-                        font-family: "Tahoma";
-                        font-size: 10px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                    }
-                }
-
-                ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.chosen(row.id); }
-                }
-            }
-        }
-    }
-
-    FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                root.dismissed();
-                return EventResult.accept;
-            }
-            return EventResult.reject;
         }
     }
 }

@@ -49,8 +49,8 @@ passes to the host (space, an unmapped character). `final` is the document the
 
 ## Layout fixtures
 
-`corpus run` loads `<layout>.avrolayout` from `tests/fixtures/`, with one
-alias: `avro-jatiyo` is the shipped `national-jatiya.avrolayout`. A fixed
+`corpus run` loads `<layout>.layout.json` from `tests/fixtures/`, with one
+alias: `avro-jatiyo` is the shipped `national-jatiya.layout.json`. A fixed
 layout with no fixture is an error, not a skip.
 
 The `avrophonetic*` id is the exception and loads nothing: it routes to

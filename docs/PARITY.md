@@ -59,7 +59,7 @@ the Delphi engine's edit stream for it — see `docs/DECISIONS.md` R-D5.
 ### Completed in this round (post-base kar + literal-delimiter capture block)
 
 Captured from the Delphi engine with `oracle/AvroOracle.exe` on the shipped
-`tests/fixtures/national-jatiya.avrolayout`, unshifted only:
+`tests/fixtures/national-jatiya.layout.json`, unshifted only:
 
 - **Post-base kar (row 4):** `কু` (j,s), `ক্ + উ` (j,g,s → hasanta replaced by উ),
   `কৃ` (j,a), `ক্ + ঋ` (j,g,a → hasanta replaced by ঋ), both engines.
@@ -133,7 +133,7 @@ capture cannot depend on how the machine was left.
   `DeadKey` exists only in the phonetic engine — `TAvroPhonetic.ResetDeadKey`
   forwards to `TCharBased.ResetDeadKey` (`clsE2BCharBased`) — while the typed
   layouts never read it, which the port already records in `modern.rs`
-  ("`DeadKey` is not read any more"). No `.avrolayout` fixture carries a dead
+  ("`DeadKey` is not read any more"). No layout fixture carries a dead
   key, and no `SAV_E2B`-free path stores the backslash the checklist names. Dead
   keys therefore belong to the phonetic work package, not to behaviour 10 of a
   typed layout.
@@ -152,7 +152,7 @@ capture cannot depend on how the machine was left.
   adds ten more per style — conjunct, bare hasanta, kar on a conjunct, pre-base
   kar, ZWNJ, space, backspace, punctuation commit and double hasanta
   (c0036xx old, c0039xx/c0040xx modern). It is what lets the reader's
-  "supports `.avrolayout`" claim be tested instead of asserted (R-D18).
+  "supports the shipped layouts" claim be tested instead of asserted (R-D18).
 - **ANSI output mode (blocks 11 and 13, not a checklist row):** the harness
   takes `ansi` as a fifth argument, and Jatiya captured in that mode differs from
   Unicode in the ledgers, not only the bytes — `j,d` emits the kar at once
@@ -275,7 +275,7 @@ key (R-D25).
 
 “Ported” here means the Rust engine does what the Pascal routine does; it does
 not mean parity, because there is no capture to compare against. The oracle
-harness drives a `.avrolayout` through `TGenericLayoutModern` /
+harness drives a layout document through `TGenericLayoutModern` /
 `TGenericLayoutOld`; the phonetic engine is a different class reached through
 the main form and its preview window, and `AvroOracle.dpr` has no mode for it.
 So `tests/corpus-phonetic/` sits outside the parity job: every case in it is

@@ -4,41 +4,19 @@
 //! This module is plain Rust on purpose. The window itself lives behind the
 //! `topbar` feature and needs Slint, a graphics backend and a display; the state
 //! a window shows does not, so the mode toggle, the layout choice, the output
-//! encoding, the Caps Lock setting and the skin selection are all decided here
-//! and are covered by `cargo test --workspace` on a machine with no display at
-//! all.
+//! encoding and the Caps Lock setting are all decided here and are covered by
+//! `cargo test --workspace` on a machine with no display at all.
 
 use avro_core::dispatch::KeyboardMode;
 use avro_core::layout::{Layout, LayoutError, LayoutId};
 use avro_core::{OutputMode, Session, TypingSettings};
-
-/// The eleven shipped skins, in the original's menu order.
-///
-/// The names are the `.avroskin` names, which is what the Tools menu shows and
-/// what the Slint side matches its `themes.slint` entries by.
-pub const SKIN_NAMES: [&str; 11] = [
-    "Aero7 dark",
-    "Avro Classic",
-    "Avro Flat (Cyan)",
-    "Avro Flat (Mint)",
-    "Avro Flat (Red)",
-    "Avro Flat (Yellow)",
-    "Avro Luna",
-    "Avro Royal",
-    "Avro Vista",
-    "Avro Vista 2",
-    "iAvro",
-];
-
-/// The skin the bar opens on, which is the original's default.
-pub const DEFAULT_SKIN: usize = 9;
 
 /// One entry of the Keyboard Layout menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutEntry {
     /// What the menu shows, which is the layout's own display name.
     pub label: &'static str,
-    /// The stable slug a shell resolves to one of its `.avrolayout` files.
+    /// The stable slug a shell resolves to one of its JSON layout documents.
     ///
     /// `avro-ui` ships no layout documents, so the shell owns that mapping; the
     /// slug is the file stem of the shipped fixture.
@@ -84,8 +62,6 @@ pub struct TopBarState {
     pub output_unicode: bool,
     /// Whether Caps Lock is ignored while typing Bengali.
     pub ignore_capslock: bool,
-    /// Which skin is shown, as an index into [`SKIN_NAMES`].
-    pub skin: usize,
 }
 
 impl Default for TopBarState {
@@ -95,7 +71,6 @@ impl Default for TopBarState {
             active_layout: LAYOUTS[0].label.to_owned(),
             output_unicode: true,
             ignore_capslock: false,
-            skin: DEFAULT_SKIN,
         }
     }
 }
@@ -105,18 +80,6 @@ impl TopBarState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// The skin's name, which is what `themes.slint` matches on.
-    #[must_use]
-    pub fn skin_name(&self) -> &'static str {
-        SKIN_NAMES[self.skin.min(SKIN_NAMES.len() - 1)]
-    }
-
-    /// Shows another skin. An index past the end is clamped, so a settings file
-    /// written by a later version cannot leave the bar without a skin.
-    pub fn set_skin(&mut self, skin: usize) {
-        self.skin = skin.min(SKIN_NAMES.len() - 1);
     }
 
     /// Flips the keyboard mode and answers the new one.
@@ -185,7 +148,6 @@ impl TopBarState {
             active_layout,
             output_unicode: session.mode() == OutputMode::Unicode,
             ignore_capslock: session.settings().ignore_caps_lock,
-            skin: DEFAULT_SKIN,
         }
     }
 
@@ -267,21 +229,6 @@ mod tests {
         assert_eq!(state.active_layout, "Avro Phonetic (English to Bangla)");
         assert!(state.output_unicode, "Unicode is the default");
         assert!(!state.ignore_capslock);
-        assert_eq!(state.skin_name(), "Avro Vista 2", "the default skin");
-        assert_eq!(SKIN_NAMES.len(), 11, "all eleven skins ship");
-    }
-
-    #[test]
-    fn every_skin_has_a_name_and_can_be_chosen() {
-        for (index, name) in SKIN_NAMES.iter().enumerate() {
-            let mut state = TopBarState::new();
-            state.set_skin(index);
-            assert_eq!(state.skin_name(), *name, "{index}");
-        }
-        // A skin from a newer version clamps instead of panicking.
-        let mut state = TopBarState::new();
-        state.set_skin(usize::MAX);
-        assert_eq!(state.skin_name(), SKIN_NAMES[SKIN_NAMES.len() - 1]);
     }
 
     #[test]
@@ -331,7 +278,6 @@ mod tests {
             active_layout: "Avro Phonetic (English to Bangla)".to_owned(),
             output_unicode: false,
             ignore_capslock: true,
-            skin: 3,
         };
         state.apply_all(&mut session).expect("the layout opens");
 
@@ -345,16 +291,11 @@ mod tests {
 
         let read_back = TopBarState::from_session(&session);
         // The engine owns the mode, the layout, the encoding and the Caps Lock
-        // setting; the skin is the bar's own and stays wherever the user left
-        // it, so the two agree on everything the engine holds.
+        // setting, so the two agree on everything the engine holds.
         assert_eq!(read_back.is_bangla, state.is_bangla);
         assert_eq!(read_back.active_layout, state.active_layout);
         assert_eq!(read_back.output_unicode, state.output_unicode);
         assert_eq!(read_back.ignore_capslock, state.ignore_capslock);
-        assert_eq!(
-            read_back.skin, DEFAULT_SKIN,
-            "a session says nothing about the skin, so the bar keeps its own"
-        );
     }
 
     #[test]

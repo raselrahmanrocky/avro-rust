@@ -1,9 +1,8 @@
 //! The JSON layout schema (docs/DECISIONS.md R-D29).
 //!
-//! The XML reader in [`crate::avrolayout`] is what Avro ships today. This
-//! module is the format meant to replace it: the same data, without CDATA,
-//! without HTML entities and with an explicit layout id instead of reading the
-//! id off the display name.
+//! This is the only layout format the workspace reads: the retired Delphi XML
+//! document is gone, and with it the CDATA, HTML-entity and implicit-id rules
+//! that format required.
 //!
 //! ```json
 //! {
@@ -40,8 +39,7 @@ use crate::{Layout, LayoutError, LayoutId, TypingStyle};
 /// The schema version this reader understands.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The layout version this reader understands, mirroring
-/// [`crate::avrolayout::SUPPORTED_VERSION`].
+/// The layout version this reader understands.
 pub const LAYOUT_VERSION: u32 = 5;
 
 /// The document as serde sees it, before the semantic checks.
@@ -125,7 +123,6 @@ pub fn load(document: &[u8]) -> Result<Layout, LayoutError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::avrolayout;
     use crate::keymap::{KeyState, Settings, vk};
     use serde_json::{Value, json};
 
@@ -193,40 +190,21 @@ mod tests {
     }
 
     #[test]
-    fn every_shipped_fixture_converts_to_json_and_back() {
+    fn every_shipped_fixture_loads() {
         let fixtures =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
         let mut checked = 0usize;
         for entry in std::fs::read_dir(&fixtures).expect("the fixture directory") {
             let path = entry.expect("a directory entry").path();
-            if path.extension().and_then(|value| value.to_str()) != Some("avrolayout") {
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
                 continue;
             }
             checked += 1;
-            let xml = std::fs::read_to_string(&path).expect("a fixture");
-            let from_xml = avrolayout::parse(&xml)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-                .layout;
-
-            // The XML file has no id field; its id is its display name. The
-            // JSON document says so explicitly, which is the change R-D29
-            // introduces.
-            let mut keys = serde_json::Map::new();
-            for (&(vk_code, suffix), output) in &from_xml.keys {
-                let name = crate::keymap::legacy_name(vk_code, suffix).expect("a named key");
-                keys.insert(name, Value::String(output.clone()));
-            }
-            let document = json!({
-                "schema": SCHEMA_VERSION,
-                "version": LAYOUT_VERSION,
-                "id": from_xml.id.as_str(),
-                "name": from_xml.name,
-                "styles": from_xml.styles.iter().map(|style| style.as_str()).collect::<Vec<_>>(),
-                "keys": keys,
-            });
-            let from_json =
-                load_value(&document).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            assert_eq!(from_json, from_xml, "{}", path.display());
+            let bytes = std::fs::read(&path).expect("a fixture");
+            let layout = load(&bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert!(!layout.name.is_empty(), "{}: no name", path.display());
+            assert_eq!(layout.styles, vec![TypingStyle::Modern, TypingStyle::Old]);
+            assert_eq!(layout.keys.len(), 203, "{}: layout keys", path.display());
         }
         assert_eq!(checked, 7, "all seven shipped layouts are covered");
     }

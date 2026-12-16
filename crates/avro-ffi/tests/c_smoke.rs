@@ -19,7 +19,7 @@ fn the_header_describes_the_library() {
         return;
     }
     let layout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/national-jatiya.avrolayout");
+        .join("../../tests/fixtures/national-jatiya.layout.json");
     // SAFETY: the path is UTF-8 and NUL-free; the shim only reads it, and the
     // C side only opens the file.
     let status = unsafe { avro_ffi::c_smoke::run(layout.to_str().expect("a UTF-8 path")) };

@@ -9,22 +9,22 @@ use std::path::Path;
 
 use avro_ffi::*;
 
-fn layout_xml() -> CString {
+fn layout_json() -> CString {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/national-jatiya.avrolayout");
-    let xml = std::fs::read_to_string(path).expect("the fixture is readable");
-    CString::new(xml).expect("XML without NUL")
+        .join("../../tests/fixtures/national-jatiya.layout.json");
+    let json = std::fs::read(path).expect("the fixture is readable");
+    CString::new(json).expect("JSON without NUL")
 }
 
 /// A live engine on `national-jatiya`.
 fn engine(style: avro_style) -> *mut avro_engine {
-    let xml = layout_xml();
+    let json = layout_json();
     let mut out: *mut avro_engine = std::ptr::null_mut();
-    // SAFETY: the XML outlives the call and `out` is writable.
+    // SAFETY: the JSON outlives the call and `out` is writable.
     let status = unsafe {
         avro_engine_new(
-            xml.as_ptr().cast(),
-            xml.as_bytes().len(),
+            json.as_ptr().cast(),
+            json.as_bytes().len(),
             style,
             std::ptr::null(),
             0,
@@ -66,12 +66,12 @@ fn the_version_and_the_status_names() {
 
 #[test]
 fn a_null_out_pointer_is_refused() {
-    let xml = layout_xml();
+    let json = layout_json();
     // SAFETY: the out pointer is NULL, which the function checks first.
     let status = unsafe {
         avro_engine_new(
-            xml.as_ptr().cast(),
-            xml.as_bytes().len(),
+            json.as_ptr().cast(),
+            json.as_bytes().len(),
             avro_style::MODERN,
             std::ptr::null(),
             0,
@@ -123,14 +123,14 @@ fn text_that_is_not_utf8_is_refused() {
 
 #[test]
 fn a_theme_id_from_the_shell_replaces_the_documents_own() {
-    let xml = layout_xml();
+    let json = layout_json();
     let id = CString::new("avro-jatiyo").expect("no NUL");
     let mut out: *mut avro_engine = std::ptr::null_mut();
     // SAFETY: every pointer is valid for the call.
     let status = unsafe {
         avro_engine_new(
-            xml.as_ptr().cast(),
-            xml.as_bytes().len(),
+            json.as_ptr().cast(),
+            json.as_bytes().len(),
             avro_style::MODERN,
             id.as_ptr().cast(),
             id.as_bytes().len(),
@@ -293,14 +293,14 @@ fn a_freed_handle_is_never_used_again_but_null_is_fine() {
 }
 #[test]
 fn a_phonetic_engine_hands_its_candidates_through_buffers() {
-    let xml = layout_xml();
+    let json = layout_json();
     let mut engine: *mut avro_engine = std::ptr::null_mut();
     let id = CString::new("avrophonetic*").expect("no NUL");
     // SAFETY: the XML and the id outlive the call; `engine` is writable.
     let status = unsafe {
         avro_engine_new(
-            xml.as_ptr().cast(),
-            xml.as_bytes().len(),
+            json.as_ptr().cast(),
+            json.as_bytes().len(),
             avro_style::MODERN,
             id.as_ptr().cast(),
             id.as_bytes().len(),

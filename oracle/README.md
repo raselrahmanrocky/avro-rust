@@ -17,8 +17,12 @@ assigned, the class calls it instead of `SendInput`, so no hook, message pump or
 form is involved and nothing is typed into the foreground window.
 
 ```
-AvroOracle.exe <layout.avrolayout> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi] [mapping.json]
+AvroOracle.exe <delphi-layout-file> <modern|old> <keys.tsv> <edits.tsv> [unicode|ansi] [mapping.json]
 ```
+
+The workspace's own test fixtures are JSON, in the same shape the engine reads. This
+harness still takes the Delphi build's own XML layout document: copy one out of a
+Delphi install, or keep a capture directory outside this repository.
 
 The optional sixth argument selects an `Ansi V1` … `Ansi V7` mapping file, the
 same one `convert` takes, so a version can be captured *by typing* and not only
@@ -89,7 +93,7 @@ read them stand down elsewhere.
 AVRO_ASSETS="${AVRO_ASSETS:-/c/Users/rasel/Desktop/Avro-Dev/assets}"
 for v in 1 2 3 4 5 6 7; do
   for style in modern old; do
-    ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")" \
+    ./oracle/bin/AvroOracle.exe "<path to your Delphi layout file>" \
       $style oracle/capture/keys.$style.versions.tsv \
       oracle/capture/edits.$style.versions.v$v.tsv ansi \
       "$(cygpath -w "$AVRO_ASSETS/V$v "*.json)"
@@ -104,12 +108,12 @@ done
 ```
 for layout in avro-easy bijoy-layout bornona kyo-arabic munir-optima probhat; do
   for style in modern old; do
-    ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/$layout.avrolayout")" \
+    ./oracle/bin/AvroOracle.exe "<path to your Delphi layout file>" \
       $style oracle/capture/keys.$style.16.$layout.tsv \
       oracle/capture/edits.$style.16.$layout.tsv ansi
   done
 done
-LAYOUT="$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")"
+LAYOUT="<path to your Delphi layout file>"
 ./oracle/bin/AvroOracle.exe "$LAYOUT" modern oracle/capture/keys.modern.17.tsv \
     oracle/capture/edits.modern.17.tsv ansi
 ./oracle/bin/AvroOracle.exe "$LAYOUT" old oracle/capture/keys.old.17.tsv \
@@ -159,7 +163,7 @@ glyph get that press as a no-glyph control. Block 25 is the modern style
 for layout in national-jatiya avro-easy bijoy-layout bornona kyo-arabic munir-optima probhat; do
  for style in modern old; do
   block=25; [ $style = old ] && block=26
-  ./oracle/bin/AvroOracle.exe "$(cygpath -w "$PWD/tests/fixtures/$layout.avrolayout")" \
+  ./oracle/bin/AvroOracle.exe "<path to your Delphi layout file>" \
    $style oracle/capture/keys.$style.$block.$layout.tsv \
    oracle/capture/edits.$style.$block.$layout.tsv ansi
   avro-cli oracle import oracle/capture/keys.$style.$block.$layout.tsv \
@@ -219,7 +223,7 @@ because the VCL XML document needs COM and the key dictionary.
 
 ```
 ./oracle/build.sh
-LAYOUT="$(cygpath -w "$PWD/tests/fixtures/national-jatiya.avrolayout")"
+LAYOUT="<path to your Delphi layout file>"
 ./oracle/bin/AvroOracle.exe "$LAYOUT" old    oracle/capture/keys.old.tsv    oracle/capture/edits.old.tsv
 ./oracle/bin/AvroOracle.exe "$LAYOUT" modern oracle/capture/keys.modern.tsv oracle/capture/edits.modern.tsv
 avro-cli oracle import oracle/capture/keys.old.tsv oracle/capture/edits.old.tsv \

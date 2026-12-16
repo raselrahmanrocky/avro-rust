@@ -16,7 +16,7 @@ published.
 
 | Path | What |
 | --- | --- |
-| `crates/avro-layout` | Layout model, key-name resolution (`keymap`), `.avrolayout` reader |
+| `crates/avro-layout` | Layout model, key-name resolution (`keymap`), JSON layout reader |
 | `crates/avro-ansi` | Unicode → ANSI/Bijoy: the Delphi converter port and its tables |
 | `crates/avro-phonetic` | Phonetic transliteration — `rupantor`'s Avro Phonetic grammar |
 | `crates/avro-dict` | Dictionary and suggestion — `upodesh`'s FST word list |

@@ -1,26 +1,21 @@
-//! The Top Bar's settings: where it sits, which skin it shows and how that skin
-//! was chosen (R-D46, R-D47).
+//! The Top Bar's remembered position (R-D46).
 //!
 //! Everything lives in the shell's settings file,
 //! `%APPDATA%\Avro\settings.json`, under the `topbar` key:
 //!
 //! ```json
-//! {"theme": "dark", "topbar": {"x": 1180, "y": 0, "skin": "Default",
-//!                              "skin_preference": "auto"}}
+//! {"theme": "dark", "topbar": {"x": 1180, "y": 0}}
 //! ```
 //!
-//! **Only that key is written, and inside it only the four fields this module
+//! **Only that key is written, and inside it only the fields this module
 //! owns.** A save reads the file, merges, and renames a temporary file over the
-//! target, so:
-//!
-//! * a drag cannot delete the skin choice;
-//! * choosing a skin cannot delete the position;
-//! * neither can delete the card's `theme` (R-D41) or anything a later version
-//!   added beside it.
+//! target, so a drag cannot delete the card's `theme` (R-D41) or anything a
+//! later version added beside it. The retired `skin` and `skin_preference`
+//! keys are removed on the next save: skins are gone and no code reads them.
 //!
 //! A missing file, a broken one, and a value of the wrong shape all mean "no
-//! saved settings", so a damaged settings file never stops the bar from opening
-//! — it costs the remembered position and skin, never the bar.
+//! saved position", so a damaged settings file never stops the bar from opening
+//! — it costs the remembered position, never the bar.
 //!
 //! The path is a parameter, not a constant, so a test never reads or writes the
 //! real profile; [`settings_path`] is what the window uses.
@@ -28,8 +23,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-
-use crate::skin::SkinPreference;
 
 /// A screen position, in physical pixels, as Windows reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,15 +78,6 @@ pub struct TopBarSettings {
     /// Where the bar was last dragged to; `None` means "wherever the system
     /// puts it", which is a fresh profile rather than a failure.
     pub position: Option<BarPosition>,
-    /// The **file stem** of the chosen skin.
-    ///
-    /// A stem, never a display name: `Avro Vista` and `Avro Vista 2` both call
-    /// themselves `Avro Vista`, so a display name would name two files
-    /// (`docs/SKIN_FORMAT.md` §7.1). `None` means the built-in bar, with no
-    /// notice — an unset choice is not an error.
-    pub skin: Option<String>,
-    /// Which format to prefer when both exist for that id.
-    pub preference: SkinPreference,
 }
 
 /// The key everything is stored under.
@@ -129,8 +113,10 @@ pub fn load(path: &Path) -> TopBarSettings {
 /// Writes `settings` into `path`, merging with what is already there.
 ///
 /// Every key outside `topbar` is kept, and so is every key inside it that this
-/// version does not own. The write goes to a temporary file and is renamed over
-/// the target, so a crash cannot leave half a settings file behind.
+/// version does not own. The retired skin keys are the one exception: they are
+/// removed, because nothing reads them any more. The write goes to a temporary
+/// file and is renamed over the target, so a crash cannot leave half a settings
+/// file behind.
 ///
 /// # Errors
 ///
@@ -146,8 +132,7 @@ pub fn save(path: &Path, settings: &TopBarSettings) -> io::Result<()> {
     }
     if let Some(root) = value.as_object_mut() {
         // Read the existing `topbar` object and edit it in place: replacing it
-        // would delete a field this build does not know about, and — the reason
-        // this function exists — would delete the skin when the user drags.
+        // would delete a field this build does not know about.
         let entry = root
             .entry(KEY.to_owned())
             .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
@@ -165,18 +150,10 @@ pub fn save(path: &Path, settings: &TopBarSettings) -> io::Result<()> {
                     topbar.remove("y");
                 }
             }
-            match settings.skin.as_deref() {
-                Some(skin) => {
-                    topbar.insert(String::from("skin"), serde_json::json!(skin));
-                }
-                None => {
-                    topbar.remove("skin");
-                }
-            }
-            topbar.insert(
-                String::from("skin_preference"),
-                serde_json::json!(settings.preference.as_str()),
-            );
+            // Purge the retired skin choice: a profile written before skins
+            // were removed must not leave a key the bar no longer understands.
+            topbar.remove("skin");
+            topbar.remove("skin_preference");
         }
     }
 
@@ -208,23 +185,7 @@ fn settings_in(value: &serde_json::Value) -> TopBarSettings {
         },
         _ => None,
     };
-    let skin = entry
-        .get("skin")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|stem| !stem.is_empty())
-        .map(str::to_owned);
-    // An unknown value is `auto`, not an error: the file is edited by hand as
-    // often as by this program, and a preference must never stop the bar.
-    let preference = entry
-        .get("skin_preference")
-        .and_then(serde_json::Value::as_str)
-        .map_or_else(Default::default, SkinPreference::parse);
-    TopBarSettings {
-        position,
-        skin,
-        preference,
-    }
+    TopBarSettings { position }
 }
 
 #[cfg(test)]
@@ -238,12 +199,8 @@ mod tests {
         dir
     }
 
-    fn settings(position: Option<BarPosition>, skin: Option<&str>) -> TopBarSettings {
-        TopBarSettings {
-            position,
-            skin: skin.map(str::to_owned),
-            preference: SkinPreference::Auto,
-        }
+    fn settings(position: Option<BarPosition>) -> TopBarSettings {
+        TopBarSettings { position }
     }
 
     #[test]
@@ -301,99 +258,41 @@ mod tests {
             "no file, no settings"
         );
 
-        save(&path, &settings(Some(BarPosition { x: 1180, y: 0 }), None)).expect("written");
+        save(&path, &settings(Some(BarPosition { x: 1180, y: 0 }))).expect("written");
         assert_eq!(load(&path).position, Some(BarPosition { x: 1180, y: 0 }));
 
-        save(&path, &settings(Some(BarPosition { x: 40, y: 300 }), None)).expect("rewritten");
+        save(&path, &settings(Some(BarPosition { x: 40, y: 300 }))).expect("rewritten");
         assert_eq!(load(&path).position, Some(BarPosition { x: 40, y: 300 }));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_skin_survives_and_a_drag_does_not_delete_it() {
-        // The defect this merge exists to prevent: saving the position used to
-        // replace the whole `topbar` object, so one drag lost the skin choice.
-        let dir = folder("drag-keeps-skin");
-        let path = dir.join("settings.json");
-        save(
-            &path,
-            &settings(Some(BarPosition { x: 1, y: 2 }), Some("Default (Classic)")),
-        )
-        .expect("written");
-
-        // The user drags the bar: only the position is new.
-        let mut moved = load(&path);
-        moved.position = Some(BarPosition { x: 9, y: 9 });
-        save(&path, &moved).expect("rewritten");
-
-        let back = load(&path);
-        assert_eq!(back.position, Some(BarPosition { x: 9, y: 9 }));
-        assert_eq!(
-            back.skin.as_deref(),
-            Some("Default (Classic)"),
-            "dragging must not delete the skin",
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn choosing_a_skin_does_not_delete_the_position_or_the_theme() {
-        let dir = folder("skin-keeps-theme");
+    fn a_drag_does_not_delete_other_keys() {
+        let dir = folder("merge");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         fs::write(
             &path,
-            r#"{"theme": "dark", "topbar": {"x": 1180, "y": 0, "future": 1}}"#,
+            r#"{"theme": "dark", "topbar": {"x": 1180, "y": 0, "future": 1,
+                "skin": "Default", "skin_preference": "auto"}}"#,
         )
         .unwrap();
 
-        save(
-            &path,
-            &settings(Some(BarPosition { x: 1180, y: 0 }), Some("Default")),
-        )
-        .expect("written");
+        save(&path, &settings(Some(BarPosition { x: 1180, y: 0 }))).expect("written");
 
         let text = fs::read_to_string(&path).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["theme"], "dark", "a key outside `topbar` is kept");
         assert_eq!(value["topbar"]["future"], 1, "a key inside it is kept too");
         assert_eq!(value["topbar"]["x"], 1180);
-        assert_eq!(value["topbar"]["skin"], "Default");
-        assert_eq!(value["topbar"]["skin_preference"], "auto");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_unknown_preference_reads_as_auto() {
-        let dir = folder("preference");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        for (text, expected) in [
-            (
-                r#"{"topbar": {"skin_preference": "vector"}}"#,
-                SkinPreference::Vector,
-            ),
-            (
-                r#"{"topbar": {"skin_preference": "classic"}}"#,
-                SkinPreference::Classic,
-            ),
-            (
-                r#"{"topbar": {"skin_preference": "Classic"}}"#,
-                SkinPreference::Classic,
-            ),
-            (
-                r#"{"topbar": {"skin_preference": "future"}}"#,
-                SkinPreference::Auto,
-            ),
-            (
-                r#"{"topbar": {"skin_preference": 7}}"#,
-                SkinPreference::Auto,
-            ),
-            (r#"{"topbar": {}}"#, SkinPreference::Auto),
-        ] {
-            fs::write(&path, text).unwrap();
-            assert_eq!(load(&path).preference, expected, "{text}");
-        }
+        assert!(
+            value["topbar"].get("skin").is_none(),
+            "the retired skin key is purged",
+        );
+        assert!(
+            value["topbar"].get("skin_preference").is_none(),
+            "the retired preference is purged",
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -407,26 +306,13 @@ mod tests {
             "[]",
             r#"{"topbar": "left"}"#,
             r#"{"topbar": {"x": "a", "y": 1}}"#,
-            r#"{"topbar": {"skin": 7}}"#,
         ] {
             fs::write(&path, text).unwrap();
             assert_eq!(load(&path), TopBarSettings::default(), "{text}");
         }
 
-        save(&path, &settings(Some(BarPosition { x: 5, y: 6 }), None)).unwrap();
+        save(&path, &settings(Some(BarPosition { x: 5, y: 6 }))).unwrap();
         assert_eq!(load(&path).position, Some(BarPosition { x: 5, y: 6 }));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_absent_skin_means_the_built_in_bar() {
-        let dir = folder("absent-skin");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        fs::write(&path, r#"{"topbar": {"x": 1, "y": 2}}"#).unwrap();
-        let settings = load(&path);
-        assert_eq!(settings.skin, None, "nothing chosen is not an error");
-        assert_eq!(settings.position, Some(BarPosition { x: 1, y: 2 }));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -434,30 +320,22 @@ mod tests {
     fn a_missing_folder_is_created() {
         let dir = folder("create");
         let path = dir.join("nested").join("settings.json");
-        save(&path, &settings(Some(BarPosition { x: 1, y: 2 }), None)).expect("the folder is made");
+        save(&path, &settings(Some(BarPosition { x: 1, y: 2 }))).expect("the folder is made");
         assert_eq!(load(&path).position, Some(BarPosition { x: 1, y: 2 }));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn clearing_the_choice_removes_only_its_own_keys() {
+    fn clearing_the_position_removes_only_its_own_keys() {
         let dir = folder("clear");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        save(
-            &path,
-            &settings(Some(BarPosition { x: 3, y: 4 }), Some("Default")),
-        )
-        .unwrap();
-        save(&path, &settings(None, None)).expect("cleared");
+        save(&path, &settings(Some(BarPosition { x: 3, y: 4 }))).unwrap();
+        save(&path, &settings(None)).expect("cleared");
         let text = fs::read_to_string(&path).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(value["topbar"].get("x").is_none());
-        assert!(value["topbar"].get("skin").is_none());
-        assert_eq!(
-            value["topbar"]["skin_preference"], "auto",
-            "the preference always has a value",
-        );
+        assert!(value["topbar"].get("y").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

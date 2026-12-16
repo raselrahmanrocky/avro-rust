@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use avro_core::layout::keymap::{self, Suffix};
-use avro_core::layout::{Layout, avrolayout};
+use avro_core::layout::{Layout, load_json};
 use avro_core::{
     AnsiMapping, Edit, Engine, KeyEvent, LayoutId, ModernEngine, Modifiers, OldEngine, OutputMode,
     Phase, PhoneticEngine, TypingStyle, dispatch,
@@ -29,14 +29,14 @@ const ESCAPE_VK: u32 = 0x1B;
 /// the control that shows the release is any unmapped key's, not Escape's.
 const F1_VK: u32 = 0x70;
 
-/// Where the shipped `.avrolayout` fixtures live, relative to the repo root.
+/// Where the shipped JSON layout fixtures live, relative to the repo root.
 const FIXTURES: &str = "tests/fixtures";
 
 /// Corpus layout ids whose fixture file is not named after the id.
 ///
 /// `avro-jatiyo` is the id the oracle importer and the corpus use; the file is
 /// the shipped layout, named after the layout itself.
-const LAYOUT_FILES: &[(&str, &str)] = &[("avro-jatiyo", "national-jatiya.avrolayout")];
+const LAYOUT_FILES: &[(&str, &str)] = &[("avro-jatiyo", "national-jatiya.layout.json")];
 
 /// One corpus case: a key script and the edit stream it must produce.
 #[derive(Debug, Deserialize)]
@@ -389,9 +389,9 @@ fn default_fixtures() -> PathBuf {
     }
 }
 
-/// Finds and parses the `.avrolayout` fixture for a corpus layout id.
+/// Finds and parses the JSON layout fixture for a corpus layout id.
 fn load_fixture(fixtures: &Path, layout: &str) -> Result<Layout, String> {
-    let mut candidates = vec![format!("{layout}.avrolayout")];
+    let mut candidates = vec![format!("{layout}.layout.json")];
     for (id, file) in LAYOUT_FILES {
         if *id == layout {
             candidates.push((*file).to_owned());
@@ -403,22 +403,13 @@ fn load_fixture(fixtures: &Path, layout: &str) -> Result<Layout, String> {
         if !path.is_file() {
             continue;
         }
-        let xml = fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let parsed =
-            avrolayout::parse(&xml).map_err(|error| format!("{}: {error}", path.display()))?;
-        if !parsed.ignored_keys.is_empty() {
-            return Err(format!(
-                "{}: the build does not model these keys: {}",
-                path.display(),
-                parsed.ignored_keys.join(", "),
-            ));
-        }
-        return Ok(parsed.layout);
+        let bytes =
+            fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        return load_json(&bytes).map_err(|error| format!("{}: {error}", path.display()));
     }
 
     Err(format!(
-        "no `.avrolayout` fixture for layout `{layout}` under {}",
+        "no JSON layout fixture for layout `{layout}` under {}",
         fixtures.display(),
     ))
 }

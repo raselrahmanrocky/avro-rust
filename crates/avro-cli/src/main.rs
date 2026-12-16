@@ -3,7 +3,6 @@
 
 mod corpus;
 mod oracle;
-mod skin;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -19,11 +18,6 @@ USAGE:
     avro-cli corpus run <path>... [--report-only] [--engine rust] [--compare rust]
                        [--ansi-mapping <file>]
     avro-cli oracle import <keys.tsv> <edits.tsv> --layout <id> --style <modern|old> [--mode <unicode|ansi>] --out <file>
-    avro-cli skin pack   <design-dir> -o <file.avroskin> [--force]
-    avro-cli skin check  <file.avroskin>...
-    avro-cli skin diff   <a.avroskin> <b.avroskin> [--scale 1|2] [--out <dir>]
-    avro-cli skin trace  <legacy.avroskin> -o <file.avroskin> [--force]
-    avro-cli skin golden <file.avroskin> --write <file> | --check <file> [--scale 1|2]
 
 ARGS:
     <path>            a corpus file, or a directory of *.jsonl files
@@ -39,10 +33,6 @@ OPTIONS:
   `oracle import` transcribes a capture from oracle/AvroOracle.exe into corpus
   lines labelled \"source\": \"delphi\"; see oracle/README.md.
 
-  `skin` works on the `.avroskin` formats in docs/SKIN_FORMAT.md: `pack` builds
-  a vector skin from a design directory, `check` validates and rasterises one,
-  `diff` compares two skins picture by picture, and `trace` rewrites a legacy v5
-  skin as an exactly-equivalent vector one.
 ";
 
 fn main() -> ExitCode {
@@ -68,7 +58,6 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         Some("corpus") => corpus_command(&args[1..]),
         Some("oracle") => oracle_command(&args[1..]),
-        Some("skin") => skin::command(&args[1..], USAGE),
         Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
         None => Err(format!("missing command\n\n{USAGE}")),
     }

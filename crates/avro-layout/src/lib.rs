@@ -1,26 +1,22 @@
-//! Layout model, key-name resolution and the `.avrolayout` reader.
+//! Layout model, key-name resolution and the JSON layout reader.
 //!
-//! Ported from `clsLayout.pas`, `KeyboardLayoutLoader.pas` and the layout files
-//! themselves (work package 1.2). Two pieces live here:
+//! Ported from `clsLayout.pas` and `KeyboardLayoutLoader.pas` (work package
+//! 1.2). Two pieces live here:
 //!
 //! * [`keymap`] — the rules of `GetCharForKey`: which layout entry a virtual
 //!   key and a modifier state reach.
-//! * [`avrolayout`] — the reader for the XML layout files Avro ships.
+//! * [`load_json`] — the reader for the JSON layout schema (R-D29).
 //!
 //! The loader in `KeyboardLayoutLoader.pas` keeps its data in a
 //! `TDictionary<string, string>` keyed by names like `Key_A_Normal`, and builds
 //! that name with string concatenation for every keystroke. Here the map is
-//! keyed by `(virtual key, `[`Suffix`]`)` instead, so a keystroke resolves to a
+//! keyed by `(virtual key, [`Suffix`])` instead, so a keystroke resolves to a
 //! layout entry without allocating (plan §11.3). The legacy names still exist —
-//! in the file format, in the corpus and in [`keymap::legacy_name`] — they just
-//! are not what the key path handles.
-//!
-//! [`load_json`] reads the JSON schema that replaces the XML (R-D29); the XML
-//! reader stays first-class until the app ships JSON files.
+//! in the JSON layout slots, in the corpus and in [`keymap::legacy_name`] — they
+//! just are not what the key path handles.
 
 #![forbid(unsafe_code)]
 
-pub mod avrolayout;
 mod json;
 pub mod keymap;
 
@@ -113,7 +109,7 @@ impl TypingStyle {
 /// `keys` is keyed by the virtual key and the modifier suffix, not by the
 /// legacy key name, so [`character_for`](Self::character_for) never builds a
 /// string. Use [`insert_legacy_key`](Self::insert_legacy_key) to add an entry
-/// from a `.avrolayout` name such as `Key_A_Normal`.
+/// from a layout slot name such as `Key_A_Normal`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Layout {
     /// The layout identifier.
@@ -173,8 +169,7 @@ pub enum LayoutError {
     UnknownLayout(String),
     /// The document does not match the expected schema.
     InvalidSchema(String),
-    /// The `.avrolayout` file declares an `AvroKeyboardVersion` this build does
-    /// not read.
+    /// The layout document declares a version this build does not read.
     UnsupportedVersion(String),
 }
 
@@ -194,9 +189,6 @@ impl fmt::Display for LayoutError {
 impl std::error::Error for LayoutError {}
 
 /// Loads a layout from the JSON schema in [`json`] (R-D29).
-///
-/// The `.avrolayout` reader in [`avrolayout`] is the format Avro ships today;
-/// this is what replaces it. Both loaders produce the same [`Layout`].
 pub fn load_json(document: &[u8]) -> Result<Layout, LayoutError> {
     json::load(document)
 }

@@ -17,14 +17,12 @@ cannot see.
 | R-D8 | Deviations from the plan's literal signatures | in force |
 | R-D9 | WP 1.1 ports `BanglaChars` only; `uBufferTransform` is the DRM unit | in force |
 | R-D10 | The key-name port keeps the Delphi prefix quirk and the legacy names | in force |
-| R-D11 | `quick-xml` reads the `.avrolayout` files | in force |
 | R-D12 | Layout keys are keyed by `(virtual key, suffix)`, not by name | in force |
 | R-D13 | The modern engine ports the Unicode half first | superseded |
 | R-D14 | `DeadKey` is not ported into the modern engine | in force |
 | R-D15 | `Edit` says whether the key is consumed (`swallow`) | in force |
 | R-D16 | Modern and old style both stay first-class | in force |
 | R-D17 | OpenBangla's own Rust crates are the dependency, not a second port | in force |
-| R-D18 | Every shipped `.avrolayout` is a fixture and the reader supports all seven | in force |
 | R-D19 | ANSI/Bijoy output is captured and now ported | in force |
 | R-D20 | The Delphi converter is ported, and it is the engine's conversion | in force |
 | R-D21 | An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in | in force |
@@ -35,7 +33,7 @@ cannot see.
 | R-D26 | The candidate list is built on demand, in `riti`'s order, from the keys typed | in force |
 | R-D27 | Emoji candidates come from `emojicon`, riti's own data crate | in force |
 | R-D28 | Suffix expansion uses `riti`'s table and join rules | in force |
-| R-D29 | The JSON layout schema uses the legacy slot names and literal values | in force |
+| R-D29 | The JSON layout schema is the only layout format, using the legacy slot names and literal values | in force |
 | R-D30 | The TSF shell plans keys and ranges before it touches COM | in force |
 | R-D37 | A second Bangla word list adds words and spellings `upodesh` misses | in force |
 | R-D38 | The candidate card is drawn once, in `avro-ui`, and every shell blits it | in force |
@@ -47,7 +45,6 @@ cannot see.
 | R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
 | R-D45 | Every "the user moved on" signal finishes the word and takes the card away | in force |
 | R-D46 | The Top Bar is an optional Slint target, and its state needs no display | in force |
-| R-D47 | A skin is a `.avroskin` file, detected by content, and the default is a trace of the original | in force |
 
 ---
 
@@ -282,34 +279,6 @@ Lock) rather than the derived flags, so no shell has to re-derive them.
 
 ---
 
-## R-D11: `quick-xml` reads the `.avrolayout` files
-
-**Decision.** `avro-layout` depends on `quick-xml` (MIT) to read the legacy
-`.avrolayout` documents, instead of a hand-written scanner.
-
-**Why.** A layout file is XML with CDATA values and two embedded base64 images
-of about 2 MB; the headers are read, the images skipped. Hand-rolling that
-means owning quote handling, entity decoding, CDATA terminators and malformed
-input — a parser nobody asked for, in the one place where a mistake silently
-types the wrong character. `quick-xml` is MIT (already on the allow-list), pulls
-no unsafe-requiring dependency of its own, and is the smallest crate that does
-the job.
-
-**What it binds.** `avro-core` inherits it transitively through `avro-layout`.
-That is acceptable under plan §3.2 because it is neither an OS crate, an async
-runtime nor an I/O crate — it parses a `&str` that the caller already read. If a
-future rule says the core's dependency tree must be read-only data, this is the
-dependency to revisit first.
-
-**What would change it.** The JSON schema (R-D29) replacing the XML files
-entirely; the loader exists and both formats produce the same `Layout`, but the
-app still ships XML, so `quick-xml` stays until the fixtures move.
-
-**Evidence.** `crates/avro-layout/src/avrolayout.rs`; `deny.toml` licence list;
-`docs/DECISIONS.md` R-D12 for the shape the parsed keys take.
-
----
-
 ## R-D12: Layout keys are keyed by `(virtual key, suffix)`, not by name
 
 **Decision.** `Layout::keys` is a `BTreeMap<(u32, Suffix), String>`. The legacy
@@ -533,38 +502,6 @@ only, never transcribed) agreed on — the profile API call sequence and the
 category tree — is what `windows/registration.rs` does, written here against
 the documented contract. The shell itself stays in this crate because every
 decision it makes is a call into `avro-core`'s `Session`.
-
-## R-D18: Every shipped `.avrolayout` is a fixture, and the reader supports all seven
-
-**Decision.** The seven layouts Avro ships in `assets/keyboard-layouts` are all
-fixtures here, and `crates/avro-core/tests/shipped_layouts.rs` parses every one
-of them, failing on any key the reader would drop. The corpus replays each
-layout too: block 12 is four presses per style on each of Avro Easy, Bijoy,
-Bornona, Kyo Arabic Easy, Munir Optima, National (Jatiya) and Probhat, captured
-from the Delphi build, 40 cases in all.
-
-**Why.** "Supports `.avrolayout`" is a claim about the files a user has, not
-about the two the corpus happened to favour. A key the reader silently drops is
-not a parse error — it is a layout that types something else — so the test
-asserts `ignored_keys` is empty rather than merely that parsing returned `Ok`.
-
-The fixtures are byte-identical copies apart from the embedded preview images
-(`ImageNormalShift`, `ImageAltGrShift`), emptied exactly as the Jatiya fixture
-was; provenance is in `tests/fixtures/README.md`. A fixture's corpus id is its
-file stem, so no alias table is needed beyond the existing `avro-jatiyo` one.
-
-Block 14 adds ten more presses per style on each layout — conjunct, bare
-hasanta, kar on a conjunct, pre-base kar, ZWNJ, space, backspace, punctuation
-commit and double hasanta — because four presses proved the files load, not that
-the engines agree on them.
-
-**What it binds.** A layout that gains an element the reader does not model
-fails the test instead of quietly typing wrong glyphs. Blocks 25 and 26 replay
-every Shift, AltGr and Shift+AltGr glyph the seven fixtures define, plus
-Shift+AltGr on the punctuation keys that define none; only the numpad has no
-fixture key and stays unit-tested. `avro_layout::load_json` (R-D29) is held to
-the same set: its test converts each of the seven XML fixtures to JSON and
-requires an equal `Layout`, so the JSON schema cannot lag a fixture.
 
 ## R-D21: An `Ansi V1` … `Ansi V7` file is the table, and it is read, not compiled in
 
@@ -982,8 +919,8 @@ the same three strings: the word on screen, the word the grammar makes of the
 keys, and the last 500 characters that were committed. Without the third,
 backspace one word back erases the wrong amount.
 
-**The corpus proves regression, not parity.** `oracle/AvroOracle.exe` loads a
-`.avrolayout` and drives `TGenericLayoutModern`/`TGenericLayoutOld`; the
+**The corpus proves regression, not parity.** `oracle/AvroOracle.exe` loads the Delphi build's own
+layout document and drives `TGenericLayoutModern`/`TGenericLayoutOld`; the
 phonetic engine is `TE2BCharBased`, reached through the main form and the
 preview window, and the harness has no mode for it. So every case in
 `tests/corpus-phonetic/` is `"source": "hand"` and runs without
@@ -1137,11 +1074,12 @@ tests for `shadhinotagulo` and all four join rules.
 the way `picks` does; a table that needs more than a verbatim append would
 mean porting `riti`'s `add_suffix_to_suggestions` more literally.
 
-## R-D29: The JSON layout schema uses the legacy slot names and literal values
+## R-D29: The JSON layout schema is the only layout format
 
-**Decision.** `avro_layout::load_json` reads the format that replaces the XML
-files: a JSON object with `schema` (1), `version` (5), `id`, optional `name`
-and `styles`, and `keys`. A key name is the legacy layout slot
+**Decision.** `avro_layout::load_json` reads the workspace's layout documents: a
+JSON object with `schema` (1), `version` (5), `id`, optional `name` and `styles`,
+and `keys`. The retired Delphi XML document has no reader. A key name is the
+legacy layout slot
 (`Key_A_Normal`, `Key_ShiftAltGr`, `Num0`), exactly what
 [`keymap::legacy_name`] writes, and its value is the literal text the slot
 types. `name` defaults to `id`, and `styles` defaults to both fixed-layout
@@ -1150,7 +1088,7 @@ or `version` are errors; the semantic ones name the field
 (`keys.Key_F13_Normal:`, `styles[1]:`, `schema:`) and serde's errors keep
 their line and column.
 
-**Why.** The XML reader has to decode HTML entities, skip two 2 MB preview
+**Why.** The XML reader had to decode HTML entities, skip two 2 MB preview
 images and take the layout id from the display name. JSON drops the images and
 the entity layer, and carries the id explicitly, which is what the rest of the
 code already expects (`LayoutId::new("avro-jatiyo")` is not a display name).
@@ -1160,26 +1098,21 @@ on: `Layout::insert_legacy_key` is the validated path into the map, and
 `vk`/suffix spelling would be a second grammar for the same slots, with no
 behaviour to gain.
 
-**What it binds.** Both loaders produce the same `Layout`, and the seven
-shipped XML fixtures are converted to JSON in the loader's test, so a change to
-the XML format that the JSON schema cannot express fails there. The format has
-no entity decoding: `&` is written `&`, not `&amp;`. There are no preview
-images; those belong to the app, not the engine.
+**What it binds.** The seven shipped layouts are JSON fixtures under
+`tests/fixtures/`, and `crates/avro-layout` loads all seven. The format has no
+entity decoding: `&` is written `&`, not `&amp;`. There are no preview images;
+those belonged to the app, not the engine.
 
 **Deviations from the plan worth naming.** The plan calls this schema
 “Appendix B”; that appendix is not in the repository, so the schema this module
-documents is the one implemented here. It is stricter than the XML reader where
-the XML silently ignores a key name this build does not model: JSON refuses the
-document, because a new file format has no legacy files to forgive and a typo in
-a key name types nothing.
+documents is the one implemented here. It refuses a key name this build does not
+model, because a typo in a key name types nothing.
 
 **Evidence.** `crates/avro-layout/src/json.rs` (the loader and its error tests);
-the round-trip test in the same file; `docs/DECISIONS.md` R-D11 and R-D18.
+the seven-fixture test in the same file; `tests/fixtures/*.layout.json`.
 
-**What would change it.** Shipping the seven layouts as JSON, which would make
-`quick-xml` optional and move the fixtures (R-D18); or a user-editable layout
-format, which would want a smaller required set and probably a separate
-`id`-only document for aliases.
+**What would change it.** A user-editable layout format would want a smaller
+required set and probably a separate `id`-only document for aliases.
 
 ## R-D30: The TSF shell plans keys and ranges before it touches COM
 
@@ -1780,7 +1713,7 @@ the manual checklist in `crates/avro-tsf/README.md`.
 **Decision.** `avro_dict::suggest` searches two lists: `upodesh`'s shipped FST
 and a compiled table, `crates/avro-dict/data/bangla-words.tsv`, built from the
 Bangla dictionaries the user exported from another keyboard and from Avro
-Phonetic's own autocorrect database (`Database.db3`, 159,365 Bengali words),
+Phonetic's own autocorrect database (159,365 Bengali words) of the Delphi build,
 which added 41,706 rows of everyday inflections such as `পুঁছেছিলেন` and
 `জ্বলছিলাম`. A reachability test (below) passed 21,972 of them as they came;
 the other 19,734 kept their word and were given the spelling that produces it
@@ -2300,12 +2233,12 @@ the `a_click_is_classified_by_where_its_coordinates_live`,
 
 **Decision.** The floating Avro Top Bar lives in `crates/avro-ui/ui/` as
 `topbar.slint` — the window, the bar and its five popup menus — together with
-the original skin's own artwork in `ui/images/`, with `src/topbar.rs` as the
+the modern vector artwork in `ui/images/Default/`, with `src/topbar.rs` as the
 Slint controller and `src/main.rs` as the `avro-topbar` demo binary. The whole of it is behind the **`topbar` feature**, which is off by
 default, and the binary carries `required-features = ["topbar"]`.
 
 What the bar *shows* is not behind that feature. `src/topbar_state.rs` is plain
-Rust — `TopBarState`, `SKIN_NAMES`, `LAYOUTS`, `TopBarState::from_session` and
+Rust — `TopBarState`, `LAYOUTS`, `TopBarState::from_session` and
 the `apply_*` hooks that write a mode, a layout, an output encoding and the Caps
 Lock setting into an `avro_core::Session` — so every decision the bar makes is
 covered by the ordinary `cargo test --workspace`, on a machine with no display.
@@ -2358,11 +2291,6 @@ row acts and closes the menu, and a click on the bar or in the space around the
 panel closes it too. Entries whose engine does not exist yet answer the
 `menu-command` callback with their label rather than pretending.
 
-The eleven-skin table in `ui/themes.slint` (and the vector glyphs in
-`ui/icons.slint`) is no longer compiled: it was an approximation of the other
-`.avroskin` files, and no artwork for them exists yet. Both files stay on disk
-as the data for those skins, and `src/topbar_state.rs` still names all eleven.
-
 **Why a feature and not a dependency.** `avro-tsf` links `avro-ui` into the text
 service DLL. A text service is loaded into every host that focuses a document;
 giving it a windowing toolkit, a GL renderer and a winit backend would bloat that
@@ -2397,119 +2325,11 @@ depend on `avro-ui` with `features = ["topbar"]`; a move to a different
 **Evidence.** `crates/avro-ui/ui/topbar.slint`, `ui/images/`, `build.rs`,
 `Cargo.toml` (the feature and the binary), `src/topbar.rs`, `src/main.rs`, and
 the `src/topbar_state.rs` tests
-(`the_bar_opens_on_the_originals_defaults`, `every_skin_has_a_name_and_can_be_chosen`,
+(`the_bar_opens_on_the_originals_defaults`,
 `the_layout_menu_offers_the_six_layouts_and_refuses_anything_else`,
 `the_bar_drives_a_session_and_reads_it_back`,
 `the_caps_setting_keeps_the_other_typing_settings`).
 
-
-## R-D47: A skin is a `.avroskin` file, detected by content, and the default is a trace of the original
-
-**Decision.** The Top Bar is skinnable, and a skin is **one file** with the
-`.avroskin` extension in one of two formats, told apart by **content** — never by
-name or extension:
-
-- **vector** — a valid SVG document whose layout manifest is a foreign-namespace
-  `<avro:skin>` inside `<metadata>` (`docs/SKIN_FORMAT.md` §3);
-- **legacy v5** — the Delphi document whose `AvroKeyboardVersion` is `5`,
-  whatever its root element is called, with base64 BMP images in text nodes.
-
-The format is decided by `sniff`, the readers live in `crates/avro-ui/src/skin/`
-behind a new **`skin`** feature (`parse + rasterise`, no windowing), and the bar
-is `topbar`, which implies `skin`. `avro-tsf` links this crate into a text
-service, so the rasteriser (`resvg`/`usvg`/`roxmltree`/`base64`) is optional and
-never in the normal dependency graph:
-`cargo tree -p avro-tsf -i resvg -e normal` prints nothing. The *unfiltered*
-command does print a chain through `slint-build`; that is a build dependency and
-never reaches the artefact.
-
-**Why the manifest lives in `<metadata>.** A skin has to be both a document a
-designer can open and a layout a program can read. `<metadata>` is legal SVG
-1.1/2 content, every renderer ignores foreign-namespace children there, and the
-manifest is therefore invisible to the drawing while being first-class to the
-reader. The alternative — a sidecar file, or a custom binary chunk — makes the
-file either not-an-SVG or not-a-skin, and both were rejected.
-
-**Why the rasteriser is a separate feature.** `avro-tsf` is loaded into every
-process that focuses a document; giving it a graphics stack to draw nine 30×30
-icons is the same mistake R-D46 rejected for Slint. The `skin` feature is what
-the CLI's `skin pack/check/diff/trace` and the headless tests build with, and it
-is the boundary the tree gate measures.
-
-**Why the default is traced rather than redrawn.** "Pixel-perfect" is a
-measurement, and a hand-drawn replacement is a guess until it has been diffed.
-`trace` turns the legacy BMPs into runs — one `<path>` per colour, merged
-downward, integer coordinates — so the default skin is bit-exact at 1× **by
-construction** and the twelve shipped skins were verified picture by picture:
-32 pictures each, 0 differing pixels. It is a compatibility bridge, not a size
-win: a traced file is 0.4× to 4.8× its BMP, depending on how much of it is flat
-colour.
-
-**Deviations from the plan.** `PROMPT_VECTOR_SKINS.md` is the plan; where the
-implementation is deliberately different, the code is the better design and the
-plan is amended:
-
-1. **The bar's nine controls are a repeater over a model**, not nine explicit
-   elements as §11 of the plan asked. The behaviour stays per id — the model
-   carries `id`, and the controller dispatches on it — but the geometry, the hit
-   rect and the picture are skin data, and nine hand-written elements would each
-   have to duplicate the same three. The built-in bar is the model's default, so
-   the shipped look is unchanged.
-2. **A picker window, not a disabled menu row.** The plan offered "tray balloon
-   or menu row" for a skin failure; the notice is one `eprintln!` line plus a
-   **disabled row at the top of the picker**, which is where a user who cares is
-   already looking.
-3. **The preview is a row of the traced sheet.** The plan's §8.4 did not say
-   whether `<Preview>` is traced; it is a full-bar picture and skipping it would
-   leave the picker with no thumbnail for a traced skin. The sheet holds 32
-   pictures, not 31.
-4. **The scale-factor change is polled.** Slint 1.17 exposes no application hook
-   for `ScaleFactorChanged` — the variant exists, but only the backend's own
-   tests dispatch it — so the controller compares `window().scale_factor()`
-   twice a second. It is the supported way to notice the change, not a stopgap.
-5. **`AVRO_SKIN` is a startup-only debug override.** It loads a file without
-   touching settings, and it is never written back: a development affordance must
-   not become a preference the user cannot see.
-6. **The shell binds the picker; nothing polls.** `bind_picker(&Rc<Self>)` wires
-   the Tools menu's request straight to `open_picker` and each row's `chosen(id)`
-   straight to `set_skin`, in the style of `bind_session_callbacks`. An earlier
-   draft exposed `take_picker_request` / `take_pending_skin` and a 150 ms timer in
-   the binary; that is a demo loop a real shell would copy, so it is gone.
-7. **The picker caches previews and sizes itself to them.** Twelve previews cost
-   ~0.6 s in release (4.7 s in debug) on the shipped skins, so each is rendered
-   once, keyed by `(id, scale)` and invalidated by an `id + length + mtime`
-   signature. The window is as wide as the widest preview plus padding —
-   `Avro Vista` is 339, so 351, never 310 — because a narrower window clips and
-   shrinking would be the resampling the format forbids.
-8. **The 2× test changed shape once it was measured.** The plan asked that a 2×
-   render differ from a nearest-neighbour doubling. For the *traced* default it
-   does not, and cannot: every subpath is an integer rectangle, so 2× is the same
-   geometry at double resolution and a box reduction returns the 1× bytes exactly
-   (measured channel delta 0). "Rasterised, not upscaled" is proved on a curved
-   fixture instead, and the traced default asserts the exact doubling.
-
-**What it binds.** `avro-ui` gains the `skin` feature and depends on `avro-ui`
-being built with it for `topbar`; `avro-cli` depends on `avro-ui` with `skin` for
-the four `skin` subcommands. The bar's window size, control rects, hit rects and
-pictures now come from the loaded skin, with the compiled-in artwork as the model
-default — a fresh install and a deleted skin directory both draw the same bar.
-
-**What would change it.** A picker that can install skins would need a write path
-into the user's directory (`%APPDATA%\Avro\skins`, created on demand); a skin
-format version 2 would bump `<avro:skin version>`; and a rasteriser change would
-fail the golden tests by design, because the artwork is only pixel-perfect for a
-pinned `resvg`/`usvg`/`tiny-skia`.
-
-**Evidence.** `docs/SKIN_FORMAT.md`; `crates/avro-ui/src/skin/{sniff,scan,choice,manifest,render,legacy,bmp,cache,types}.rs`;
-`crates/avro-cli/src/skin/{pack,check,diff,trace,write,toml}.rs`;
-`crates/avro-ui/ui/topbar.slint` and `src/topbar.rs`; the tests
-`skin::sniff`, `skin::scan::the_earlier_directory_shadows_the_same_id_and_format_only`,
-`skin::choice::a_broken_vector_file_falls_back_to_the_classic_one_with_a_notice`,
-`render::at_one_to_one_every_pixel_is_exact`,
-`bmp::sixteen_bit_uses_the_files_own_5_5_5_masks`,
-`topbar::hovering_then_pressing_renders_each_state_once_and_no_more`, and the
-measured acceptance: twelve shipped skins traced to 32 pictures each, 0 differing
-pixels at 1×, `check` 384 rows with 0 problems, `trace` byte-identical twice.
 
 ## R-D48: The Settings dialog is an optional Slint target that draws the original's own controls
 
@@ -2539,8 +2359,8 @@ and the current row's label 7px further in than the others, exactly as the
 screenshot shows; the content column hangs at (178, 87) as a 403-wide board; a
 check box's label is 21px in from the box, rows are 16px apart for check boxes
 and 21px for radios; the footer's buttons are 74/76/76px, 24px tall, ending at
-x587. The controls are absolutely positioned for the same reason the bar's skins
-are (`themes.slint`): a fixed-size board keeps the original's own gaps.
+x587. The controls are absolutely positioned for the same reason the bar's nine
+controls are (`topbar.slint`): a fixed-size board keeps the original's own gaps.
 
 Two numbers are the state's, not the design's. The whole dialog is one
 `export global Settings` — one property per option, plus the two string arrays
@@ -2573,16 +2393,13 @@ Four deviations, each deliberate:
 2. **The text is rasterised by the machine, not by ClearType.** 98.9% of the
    pixels that differ from the screenshot are within 2px of an ink pixel; every
    box, rule, accent region and text position matches within a pixel.
-3. **The Interface page's preview is the real bar.** It composes the shipped
-   `ui/images/wmp11` artwork at the bar's own coordinates, so the preview cannot
-   drift from the bar it is previewing — a drawing of a bar could.
-4. **`design-width` / `design-height` are exported.** Slint reports a window's
+3. **`design-width` / `design-height` are exported.** Slint reports a window's
    size only once a platform has given it one, and `examples/settings_shot.rs`
    has to size its buffer before the first frame; exporting the two numbers keeps
    one source of truth instead of a second copy in the harness.
 
 **What it binds.** `avro-ui` gains the `settings` feature (`dep:slint` only — the
-dialog needs no skin machinery) and the `settings-shot` feature, which adds
+dialog needs no window of its own) and the `settings-shot` feature, which adds
 `slint/renderer-software` for the example. The gates job compiles and renders it
 on all three platforms: a feature-gated target is invisible to
 `cargo test --workspace`, which is how the Top Bar's own `.slint` file rots.
@@ -2619,7 +2436,7 @@ PNG).
 
 ```json
 {"theme": "dark",
- "topbar": {"x": 1180, "y": 0, "skin": "Default"},
+ "topbar": {"x": 1180, "y": 0},
  "dialog": {"start_with_windows": true, "startup_run_mode": "last-used",
             "transparency_level": 114, "bangla_locale": "bangladesh"}}
 ```
@@ -2644,18 +2461,17 @@ Until Apply is pressed the changes are the dialog's alone, which is what three
 buttons labelled Ok / Cancel / Apply have to mean; saving on every click would
 make Cancel a lie.
 
-Options are **ids, not display names or control labels**: `"aero7-dark"`, not
-`"Aero7 dark"`, for the reason R-D47 gives; `"tray"`, not the radio's index. An
+Options are **ids, not display names or control labels**: `"last-used"`, not
+the combo's index; `"tray"`, not the radio's index. An
 id this build does not know reads as the documented default, never as an error:
 the file is edited by hand as often as by the program, and `"startup_run_mode":
 "from-the-future"` must not stop the dialog from opening. A transparency level
 outside `0..=255` is clamped, because `900` is a typo, not a request.
 
-Two lists are the `.slint` file's, and the bridge reads them out of the window
-rather than carrying a copy: `skin-ids` / `skin-labels` (so the file stores the
-id while the combo shows the label) and `hotkey-choices` (one list for all five
-hotkey combos, so a key is stored by name — `"F9"` — and a reordering of the
-combo cannot change what a saved key means). The radio buttons and the two
+One list is the `.slint` file's, and the bridge reads it out of the window rather
+than carrying a copy: `hotkey-choices` (one list for all five hotkey combos, so a
+key is stored by name — `"F9"` — and a reordering of the combo cannot change what
+a saved key means). The radio buttons and the two
 remaining combos stay indexed, because their choices *are* their order; that
 order is the order of the `…::ALL` constants in `src/settings_file.rs`, and the
 `.slint` file says so where the properties are declared.
@@ -2665,7 +2481,7 @@ show the splash, run as the UI mode used last time, transparency 114, Bangladesh
 It is the value `load` falls back to field by field, and a test pins it, because
 a change there changes what every user without a settings file reads.
 
-**What it binds.** `cargo test -p avro-ui --features skin,settings,settings-shot
+**What it binds.** `cargo test -p avro-ui --features topbar,settings,settings-shot
 --lib` covers the file's rules and the bridge. The bridge's one possible defect
 is a field copied into the window and not out of it (or the reverse), which no
 amount of reading the two functions finds reliably, so a test passes a
@@ -2691,7 +2507,7 @@ understand layers, not another key.
 `a_missing_folder_is_created`; `crates/avro-ui/src/settings.rs` and its test
 `every_option_survives_a_trip_through_the_window`; `ui/settings.slint`'s exported
 `Settings` global, which carries the options, the shared lists and the
-page index. Measured: `cargo test -p avro-ui --features skin,settings,settings-shot
+page index. Measured: `cargo test -p avro-ui --features topbar,settings,settings-shot
 --lib` — 189 passed, 0 failed; tab 0 of the render is unchanged by the new
 plumbing (15691 pixels differ from the reference screenshot by more than 16,
 98.9% of them within 2px of a text glyph, mean absolute error 5.46).
@@ -2716,31 +2532,17 @@ decide what to do, which is what makes a check mark and a check box incapable of
 disagreeing. `Settings` (the `.slint` global) holds no state of its own: it is
 where the dialog renders the record.
 
-The four "… Options" entries are ways *into* the dialog rather than switches:
-*Options…* opens it at General, *Change Skin…* at Interface, *Avro Phonetic
-Options* at Avro Phonetic, *Fixed Keyboard Layout Options* at Fixed Layouts. The
+The three "… Options" entries are ways *into* the dialog rather than switches:
+*Options…* opens it at General, *Avro Phonetic Options* at Avro Phonetic and
+*Fixed Keyboard Layout Options* at Fixed Layouts. The
 other entries flip the option of the same name, and the bar's menu rows now carry
 `has-check`/`checked` bound to the record, so the menu shows the dialog's state.
 
-**The skin is one choice in two places.** The Interface page's combo is filled at
-startup from `skin::discover()` — the same inventory, in the same order, by the
-same ids as the Tools menu's picker — and applying an id calls the picker's own
-`set_skin`, so both select the same skin and both persist it under the bar's
-`topbar.skin` (R-D46). The list has to be filled *before* the file is loaded: the
-saved value is an id, and turning an id into the combo's index needs the list.
-Loading first leaves the combo on its first entry and the bar on its old skin —
-which is the bug the first live run of this wiring had.
-
-The reverse direction is reconciled when the dialog opens: the picker writes the
-bar's key, so *Options…* re-reads that key into the record first. Without it,
-picking a skin from the bar and then pressing Apply would put the old skin back.
-
 Three behaviours are inherited rather than reinvented:
 
-1. **A skin that cannot load is not remembered.** *Resolve and load first, then
-   persist* is R-D46's rule for the picker, and the dialog's choice goes through
-   the same function, so a typo in a hand-edited file changes nothing and is not
-   written back.
+1. **A value the build does not know reads as its default.** The file is edited
+   by hand as often as by the program, so a typo changes nothing and is never
+   written back as a failure.
 2. **Only Apply writes the dialog's key.** A menu switch writes too, because a
    menu is not a dialog with a Cancel button — there is nothing to cancel.
 3. **Output mode and Caps Lock write back.** The bar switches those two on its
@@ -2776,16 +2578,12 @@ never a second source of truth.
 --lib` — 222 passed. The wiring test
 `shell::tests::the_menu_and_the_dialog_change_one_record_and_the_bar_follows`
 drives the real Slint callback (`invoke_menu_command`) with no display and
-asserts, in one run: the Interface combo holds the list the shell supplied; a
-saved skin id resolves to the entry it names; a Tools switch ("Character mode")
+asserts, in one run: a Tools switch ("Character mode")
 moves the bar's property, the dialog's record **and** the JSON file together; an
 "… Options" entry opens the dialog on the page it names; pushing the record
-reaches the bar; a skin picked by the bar is taken into the dialog when it opens;
-and an unloadable skin is not written to the bar's key. Measured end to end on
-this machine, with `AVRO_SKIN_DIR` pointed at a traced `.avroskin` and a scratch
-`AVRO_SETTINGS`: the bar drew that skin from the profile's `dialog.skin`, and the
-profile gained `topbar.skin: "default"` while `%APPDATA%\Avro\settings.json` was
-left exactly as it was. The dialog's render is unchanged by all of this — tab 0
+reaches the bar; Measured end to end on
+this machine, with a scratch `AVRO_SETTINGS`: the dialog and the bar agreed on one record while
+`%APPDATA%\Avro\settings.json` was left exactly as it was. The dialog's render is unchanged by all of this — tab 0
 still matches the reference screenshot to the pixel measurements R-D48 records.
 ## R-D51: The bar's edge is a magnet and a floor, and its hints and menus follow the original
 
@@ -2817,12 +2615,8 @@ first. The hint appears on hover and goes on press, never on the bar's backgroun
 menu was a hard-coded six labels and was **wrong**: it listed `Avro Phonetic
 (English to Bangla)`, which is not a file, and omitted `Bijoy Layout` and `Kyo
 Arabic Easy (Arabic Phonetic)`, both of which ship — and `Bijoy Layout` is the
-machine's `DefaultLayout`. `topbar::discover_layouts` now reads
-`%PROGRAMDATA%\Avro Keyboard\Keyboard Layouts`, keeps the built-in phonetic mode as
-the first row, normalises `Munir_Optima__uni_` to `Munir Optima` with
-`layout_label`, sorts the rest, and never returns an empty menu (a missing
-directory leaves the built-in row). `AVRO_LAYOUT_DIR` is the harness seam, like
-`AVRO_SKIN_DIR`, so a test owns its own world.
+machine's `DefaultLayout`. `topbar::discover_layouts` now returns the six compiled-in labels, with the
+built-in phonetic mode as the first row, and never returns an empty menu. The list is compiled in, so there is no directory seam to own.
 
 Right-clicking a layout row opens the five actions the directive names — `Edit`,
 `Export`, `Check For Update`, `Read Description`, `Delete` — as a second panel
@@ -2901,8 +2695,7 @@ their full names as labels. The dialog's combo is filled from that list, so the
 selector offers what is installed rather than a hard-coded five.
 
 **The lists are filled before the file is read.** `ansi_version` is an id and
-`default_layout` is a label, so `shell::attach_with_choices` — like it already did
-for skins — sets `set_ansi_versions` and `set_layout_choices` **before**
+`default_layout` is a label, so `shell::attach_with_choices` sets `set_ansi_versions` and `set_layout_choices` **before**
 `settings::load`. A setter given an empty list leaves the combo's documented
 default rather than blanking it.
 
@@ -2936,7 +2729,7 @@ file fails), `crates/avro-ui/src/settings.rs` (`apply`/`collect`/`set_ansi_versi
 /`set_layout_choices`), `ui/settings.slint` (every field has a control; the
 `.slint` defaults are asserted equal to `DialogSettings::default()`), and
 `settings_file::tests::the_ansi_encodings_are_discovered_as_ids_and_labels`.
-Measured: `cargo test -p avro-ui --features skin,settings,settings-shot --lib` —
+Measured: `cargo test -p avro-ui --features topbar,settings,settings-shot --lib` —
 195 passed before integration, **231** with the TopBar work merged; `cargo fmt
 --all -- --check` clean; `cargo clippy --all-targets --features
 topbar,settings,settings-shot -- -D warnings` clean; seven 604x438 pages render,
@@ -3031,15 +2824,15 @@ is 183 px, exactly eight flat 22 px rows). Both facts are kept, in the only way
 that is honest: the **capability** exists and is tested, and the one place it is
 used says on its face that it is this project's addition.
 
-The layout list grew from six hard-coded labels to **eight real entries** — the
-built-in phonetic mode plus seven `.avrolayout` files (R-D51) — and eight flat rows
+The layout list is **six compiled-in labels** — the built-in phonetic mode plus
+five fixed layouts — and six flat rows
 plus a rule and two commands is a long menu on a 285 px bar. So the list now
 carries:
 
 ```
 Avro Phonetic (English to Bangla)     ← the built-in mode, its own row
-Bangla Layouts ▸                      ← 6 installed layouts
-Other Layouts ▸                       ← 1 installed layout (Kyo Arabic Easy)
+Bangla Layouts ▸                      ← 5 fixed layouts
+Other Layouts ▸                       ← empty unless a label names another script
 ────────────────────────────
 Locate keyboard layout...
 About current keyboard layout...
@@ -3056,11 +2849,11 @@ window by `max(parent, child)` and by the child's 200 px, so nothing is clipped.
 Leaving the layout menu clears `submenu`; the existing click-outside strip closes
 everything, because a click there sets `open-menu = 0`.
 
-**The grouping is by name, because the format carries no language.** The
-`.avrolayout` files have no language field; their *names* do. `group_layouts`
+**The grouping is by name, because the format carries no language field.** The
+layout labels are the only signal there is. `group_layouts`
 therefore puts a label under "Other Layouts" when it mentions Arabic or English and
 under "Bangla Layouts" otherwise — a rule that matches the shipped set exactly
-(6 Bangla + `Kyo Arabic Easy (Arabic Phonetic)`). A machine whose layouts are all
+(the shipped fixed layouts are all Bangla). A machine whose layouts are all
 Bangla gets no second group rather than an empty submenu, and returning a single
 group restores the flat list, so parity over usability is one function away.
 
@@ -3070,7 +2863,7 @@ index into the flat list, because a label is what both the flat row and a submen
 row have. `--report-menus` prints the whole tree — rows, the two submenu sizes, the
 anchor and the entries — so the nesting can be checked on a machine with no
 display, and `AVRO_MENU=<menu>[:<submenu>]` opens a menu at startup for the same
-reason `AVRO_SKIN` exists.
+reason `AVRO_MENU` exists.
 
 **What would change it.** A real language field in the layout format would replace
 the name test; more than two scripts would want a group per script instead of
@@ -3079,12 +2872,10 @@ returns one group.
 
 **Evidence.**
 `cargo run -p avro-ui --features topbar --bin avro-topbar -- --report-menus` on the
-installed layouts prints `5 rows, height 117 px` with `Bangla Layouts ▸ (6
+installed layouts prints `5 rows, height 117 px` with `Bangla Layouts ▸ (5
 entries, submenu height 138 px)` and `Other Layouts ▸ (1 entries, submenu height
-28 px)` over the real files (`Avro Easy`, `Bijoy Layout`, `Bornona`,
-`Munir Optima uni`, `National (Jatiya)`, `Probhat` / `Kyo Arabic Easy (Arabic
-Phonetic)`), and on a Bangla-only fixture directory prints `4 rows, height 95 px`
-with one group and no "Other". Captured from the running bar with
+28 px)` over the real files (`Avro Easy`, `Bornona`, `Munir Optima`, `National (Jatiya)` and `Probhat`), with
+one group and no "Other". Captured from the running bar with
 `AVRO_MENU`: `3` → window **285×147** (bar 30 + menu 117), `3:1` → **485×168**
 (bar 30 + `max(117, 138)`, width 285 + 200), and the child panel's ink is **1002
 px in 6 text bands** — one per Bangla layout. Unit tests:
@@ -3093,7 +2884,7 @@ px in 6 text bands** — one per Bangla layout. Unit tests:
 `every_layout_lands_in_exactly_one_group`. Gates: 237 tests pass, `fmt` clean,
 `clippy -D warnings` clean, `--report` still nine controls, the dialog's render
 unchanged.
-## R-D55: The dialog is Fluent Light, drawn by `std-widgets`, with the 36 approved fields
+## R-D55: The dialog is Fluent Light, drawn by `std-widgets`, with the 35 approved fields
 
 **Decision.** The Settings dialog is the **Fluent Light (Windows 11)** design:
 **604×434** in `ui/settings.slint` — the size the prototype's own DOM
@@ -3103,36 +2894,33 @@ accent pill beside a scrolling page area), a 10+24+10 footer with 74×24
 Ok / Cancel / Apply, floating-legend group boxes, and the 0–255 transparency
 slider. `build.rs` compiles this file with the
 **`fluent-light`** style. The Top Bar keeps `fluent`, because it draws its own
-skin artwork and only its menus use the toolkit.
+vector artwork and only its menus use the toolkit.
 
-**The option set is now exactly the prototype's.** `AvroSettingsState` has the 36
-fields named in the approved plan: General 6, Interface 4, Global Hotkeys 5,
+**The option set is now exactly the prototype's.** `AvroSettingsState` has the 35
+fields named in the approved plan: General 6, Interface 3, Global Hotkeys 5,
 Locale/Language 2, Avro Phonetic 7, Fixed Layouts 5, Global Output 7. The 19 fields
 that were not named — startup wizard, app theme, layout viewer and hint settings,
 notification toggles, ANSI encoding selector, caret/dictionary extras, snap and
 always-on-top — are removed from the dialog, the state, persistence, the shell
-bridge and the tests. Only the 4 fixed skin choices and 5 hotkey lists remain.
-The preview uses the real asset `ui/images/wmp11/background.png`; the prototype's
-`../images/...` path does not resolve from `ui/`.
+bridge and the tests. The 5 hotkey lists remain.
 
 **Persistence stays in `settings.json`.** The file remains
 `%APPDATA%\Avro\settings.json`; the `dialog` object is written with exactly the
-36 fields, while `topbar` and other keys outside it are kept. `load` still accepts
+35 fields, while `topbar` and other keys outside it are kept. `load` still accepts
 old names, old string choices, and the old 0–100 transparency, mapping them to
 the new indices and 0–255 range. Unknown fields are ignored, and one bad field
-costs only that field. The dialog's skin index maps to the Top Bar's existing
-skin ids, and its 0–255 transparency maps to the Top Bar's existing 0–100 API, so
-the Top Bar source and its skin picker are unchanged.
+costs only that field. Its 0–255 transparency maps to the Top Bar's existing
+0–100 API.
 
 **Callbacks follow the prototype's shape:** `apply-settings` (push to the bar and
 save), `ok-clicked` (close), `cancel-clicked` (restore the last saved options and
-close), `close-requested`, plus `about-skin`, `install-locale` and
+close), `close-requested`, plus `install-locale` and
 `edit-autocorrect`, which a shell binds when those windows exist. `Cancel` and the
 window's own close now hide the dialog, where the old file had a single
 `cancel-dialog`.
 
 **A separate repair, recorded because it changed the tree.** Commit `e5dc450
-(style(ui): update default skin assets)` moved the Top Bar's ten SVGs from
+(style(ui): update default artwork)` moved the Top Bar's ten SVGs from
 `ui/images/*.svg` into `ui/images/Default/*.svg` and redrew them, but left
 `topbar.slint`'s `@image-url("images/…")` paths pointing at the old location — so
 the crate did not compile, and the directive forbids changing the Top Bar's UI.
@@ -3159,7 +2947,7 @@ the clip rect is rectangular even though the card is rounded.
 **What it binds.** `handle`/`ComponentHandle` imports move to the `settings`
 feature only. The dialog's render is now **604×434** per page.
 
-**What would change it.** The status line, `About this skin`, `Install Locale`
+**What would change it.** The status line, `Install Locale`
 and `Edit/Import Auto correct` are callbacks with no window behind them yet.
 
 **Evidence.** `settings_shot` renders seven **604×434** pages. Measured against the

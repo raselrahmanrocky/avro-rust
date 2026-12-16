@@ -33,19 +33,20 @@ for their words in the Avro Phonetic suggestion list. The rows merge:
 The English and sentence-history exports are not used: this list answers
 Bengali suggestions only.
 
-A third source is the Avro Phonetic autocorrect database (`Database.db3`):
-159,365 Bengali words in tables named by their first roman syllable. It added
-41,706 rows, mostly inflected verb forms (`পুঁছেছিলেন`, `জ্বলছিলাম`). Five rules
-kept the list clean:
+A third, historical source was the Avro Phonetic autocorrect database of the
+Delphi build. Its 41,706 usable rows, mostly inflected verb forms
+(`পুঁছেছিলেন`, `জ্বলছিলাম`), were merged into this list before the legacy format
+was retired. The list is now shipped data: no code in this repository reads that
+database, and no SQLite dependency exists. The rules that kept the merge clean
+still describe the provenance of the rows:
 
-- only words with three or more characters — the database also holds single
+- only words with three or more characters — the database also held single
   letters and loose clusters (`ভঁ`, `ভআ`), which are not words;
-- only Bengali script (plus ZWNJ and ZWJ); no row of that database holds Latin
-  letters, but the rule keeps the check in the build;
-- no word the list already has, so the weights of the first two sources stay;
+- only Bengali script (plus ZWNJ and ZWJ);
+- no word the list already had, so the weights of the first two sources stayed;
 - no key shorter than three letters, because the `h`-less key of a loose
   cluster can be one letter and would jump to the head of that prefix group;
-- the row must be reachable by a real Avro spelling (see below).
+- the row had to be reachable by a real Avro spelling (see below).
 
 ## The reachability test
 
@@ -83,18 +84,8 @@ not Bengali, so none of their lines are words and none are taken.
 
 ## Rebuilding
 
-One script builds the rows that came from the database:
-
-```
-python crates/avro-dict/scripts/build-words.py <path to Database.db3>
-```
-
-It reads the database, keeps the words the list does not have, keys them with
-`avro_dict::to_phonetic`, runs the reachability test and the re-keying, and
-writes the list sorted. `--dry-run` prints the counts and writes nothing.
-The transliteration work is `crates/avro-core/examples/word_list_tool.rs`, which
-the script runs through `cargo run`; it is there because the test and the
-spelling search need `avro-phonetic`, and `avro-dict` does not depend on it.
-
-The rows from the keyboard exports are already in the file and the script never
-touches them: those exports are not in this repository.
+The list is shipped as data; there is no rebuild script. The one that added the
+legacy database rows was removed together with the Delphi format: a fresh build
+must not need the Delphi database, a SQLite connection, or a file outside this
+repository. `crates/avro-core/examples/word_list_tool.rs` remains for checking
+the shipped list, but it reads `crates/avro-dict/data/bangla-words.tsv`.

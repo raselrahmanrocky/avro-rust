@@ -1,9 +1,9 @@
-//! The 36 options the "Customize Avro Keyboard" dialog edits, in the shell's
+//! The 35 options the "Customize Avro Keyboard" dialog edits, in the shell's
 //! settings file.
 //!
 //! The options live in `%APPDATA%\Avro\settings.json`, under the `dialog` key,
 //! beside the Top Bar's own `topbar` key and the card's `theme`. A save replaces
-//! only `dialog` with the 36 current fields, so keys outside it are kept.
+//! only `dialog` with the 35 current fields, so keys outside it are kept.
 //!
 //! Old profile files stored closed choices as strings and transparency as a
 //! percentage. [`load`] maps those values to the current indices and 0-255
@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 const KEY: &str = "dialog";
 
 /// The number of options in [`AvroSettingsState`].
-pub const FIELD_COUNT: usize = 36;
+pub const FIELD_COUNT: usize = 35;
 
 /// Every option the dialog edits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,9 +47,6 @@ pub struct AvroSettingsState {
     pub semi_transparent: bool,
     /// The inactive Top Bar's opacity, 0 (clear) to 255 (opaque).
     pub transparency_level: f32,
-    /// The chosen entry of `None`, `Avro Classic`, `Aero7 dark`, `iAvro`.
-    #[serde(alias = "skin")]
-    pub selected_skin_idx: i32,
     /// The chosen entry of `Default`, `Windows10`, `Light`, `Dark`.
     #[serde(alias = "theme")]
     pub selected_theme_idx: i32,
@@ -139,7 +136,6 @@ impl Default for AvroSettingsState {
             close_button_mode: 2,
             semi_transparent: true,
             transparency_level: 80.0,
-            selected_skin_idx: 0,
             selected_theme_idx: 0,
             hotkey_mode_switch_idx: 0,
             hotkey_output_toggle_idx: 0,
@@ -224,7 +220,6 @@ pub fn save(path: &Path, settings: &AvroSettingsState) -> io::Result<()> {
     fs::rename(&temp, path)
 }
 
-const SKIN_CHOICES: &[&str] = &["none", "avro classic", "aero7 dark", "iavro"];
 const THEME_CHOICES: &[&str] = &["default", "windows10", "light", "dark"];
 const STARTUP_CHOICES: &[&str] = &["top bar", "tray", "last used"];
 const CLOSE_CHOICES: &[&str] = &["tray", "exit", "ask"];
@@ -242,7 +237,6 @@ const LAYOUT_SWITCHER_KEYS: &[&str] = &["ctrl + alt + l", "alt + shift", "ctrl +
 const LEGACY_KEYS: &[&str] = &[
     "show_splash",
     "include_prerelease",
-    "skin",
     "theme",
     "locale_follows_mode",
     "tab_browses_suggestions",
@@ -333,13 +327,6 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         &["semi_transparent"],
     );
     copy_transparency(dialog, &mut fields, legacy);
-    copy_index(
-        dialog,
-        &mut fields,
-        "selected_skin_idx",
-        &["selected_skin_idx", "skin"],
-        SKIN_CHOICES,
-    );
     copy_index(
         dialog,
         &mut fields,
@@ -517,7 +504,6 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         serde_json::from_value(Value::Object(fields)).unwrap_or_default();
     state.startup_run_mode = clamp_choice(state.startup_run_mode, 3);
     state.close_button_mode = clamp_choice(state.close_button_mode, 3);
-    state.selected_skin_idx = clamp_choice(state.selected_skin_idx, 4);
     state.selected_theme_idx = clamp_choice(state.selected_theme_idx, 4);
     state.hotkey_mode_switch_idx = clamp_choice(state.hotkey_mode_switch_idx, 3);
     state.hotkey_output_toggle_idx = clamp_choice(state.hotkey_output_toggle_idx, 3);
@@ -633,7 +619,6 @@ pub(crate) mod tests {
             close_button_mode: 1,
             semi_transparent: false,
             transparency_level: 180.0,
-            selected_skin_idx: 2,
             selected_theme_idx: 3,
             hotkey_mode_switch_idx: 1,
             hotkey_output_toggle_idx: 1,
@@ -695,7 +680,6 @@ pub(crate) mod tests {
             "ansi_version",
             "default_layout",
             "follow_caret",
-            "skin",
             "theme",
         ] {
             assert!(!dialog.contains_key(removed), "{removed} must not be saved");
@@ -714,7 +698,6 @@ pub(crate) mod tests {
         assert_eq!(defaults.close_button_mode, 2);
         assert!(defaults.semi_transparent);
         assert_eq!(defaults.transparency_level, 80.0);
-        assert_eq!(defaults.selected_skin_idx, 0);
         assert_eq!(defaults.selected_theme_idx, 0);
         assert_eq!(defaults.hotkey_mode_switch_idx, 0);
         assert_eq!(defaults.hotkey_output_toggle_idx, 0);
@@ -779,7 +762,7 @@ pub(crate) mod tests {
             r#"{"dialog": {
                 "show_splash": false, "include_prerelease": true,
                 "startup_run_mode": "top-bar", "close_button_mode": "exit",
-                "skin": "aero7-dark", "theme": "light",
+                "theme": "light",
                 "hotkey_mode_switch": "F12", "hotkey_output_toggle": "Ctrl + Alt + B",
                 "hotkey_spell_checker": "F6", "hotkey_text_converter": "F11",
                 "hotkey_layout_switcher": "Alt + Shift", "transparency_level": 80,
@@ -801,7 +784,6 @@ pub(crate) mod tests {
         assert!(loaded.include_beta_updates);
         assert_eq!(loaded.startup_run_mode, 0);
         assert_eq!(loaded.close_button_mode, 1);
-        assert_eq!(loaded.selected_skin_idx, 2);
         assert_eq!(loaded.selected_theme_idx, 2);
         assert_eq!(loaded.hotkey_mode_switch_idx, 1);
         assert_eq!(loaded.hotkey_output_toggle_idx, 2);
@@ -837,7 +819,6 @@ pub(crate) mod tests {
         let loaded = load(&path);
         assert_eq!(loaded.selected_theme_idx, 2);
         assert!(loaded.start_with_windows);
-        assert_eq!(loaded.selected_skin_idx, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -872,12 +853,11 @@ pub(crate) mod tests {
         assert_eq!(load(&path).transparency_level, 0.0);
         fs::write(
             &path,
-            r#"{"dialog": {"startup_run_mode": 99, "selected_skin_idx": -5, "selected_theme_idx": 7, "bangla_locale": 4}}"#,
+            r#"{"dialog": {"startup_run_mode": 99, "selected_theme_idx": 7, "bangla_locale": 4}}"#,
         )
         .unwrap();
         let loaded = load(&path);
         assert_eq!(loaded.startup_run_mode, 2);
-        assert_eq!(loaded.selected_skin_idx, 0);
         assert_eq!(loaded.selected_theme_idx, 3);
         assert_eq!(loaded.bangla_locale, 2);
         let _ = fs::remove_dir_all(&dir);

@@ -104,7 +104,7 @@ RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test --workspace
 | --- | --- |
 | `crates/avro-core` | Real `ModernEngine` + `OldEngine`, `KeyEvent`/`Edit` boundary, `TypingSettings`, `AnsiMapping`, `dispatch::route`. **No phonetic engine yet.** |
 | `crates/avro-ansi` | Delphi `UnicodeToBijoy2000` port + `Mapping` loader (built-in table and the private version files), rule stages. 239/239 × 7 versions (owner machine only). |
-| `crates/avro-layout` | `.avrolayout` XML reader (`quick-xml`), key-name resolution, `Layout`, `LayoutId`, `TypingStyle`. `load_json` (plan Appendix B schema) returns `LayoutError::NotPorted`. |
+| `crates/avro-layout` | JSON layout reader (`serde_json`), key-name resolution, `Layout`, `LayoutId`, `TypingStyle`. The legacy XML reader is gone. |
 | `crates/avro-phonetic` | Wrapper over `rupantor::avro::AvroPhonetic`: `translate(&str) -> String`. Non-ASCII passes through (rupantor 0.3 panics on multi-byte input). |
 | `crates/avro-dict` | `suggest`, `stem`, `to_phonetic` over `upodesh`/`mul`/`dhoni`. No user dictionary, no autocorrect, no ranking. |
 | `crates/avro-ffi` | **Only** `avro_abi_version()`. No `crate-type = ["cdylib"]`, no engine handle, no edit marshalling. |
@@ -114,7 +114,7 @@ RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test --workspace
 | `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Stubs: `PHASE = 4`. |
 | `tests/corpus/` (729 cases) | In the gate, `--compare delphi` green. |
 | `tests/corpus-phonetic/` | Hand cases, **outside** the gate (no phonetic engine to run them). |
-| `tests/fixtures/*.avrolayout` | 7 shipped layouts; `avro-jatiyo` is an alias of `national-jatiya`. A layout without a fixture is an error, not a skip. |
+| `tests/fixtures/*.layout.json` | 7 shipped layouts; `avro-jatiyo` is an alias of `national-jatiya`. A layout without a fixture is an error, not a skip. |
 | CI | `.github/workflows/private-mapping.yml` only (private-path check). No build/test workflow yet. |
 
 ### Known gaps found while writing this plan (fix them inside the WPs below)
@@ -266,7 +266,7 @@ dropped.
 not available, do WP-06…WP-08 first and leave this open (say so, do not
 substitute hand cases for captures).
 
-### WP-06 — `.avrolayout` JSON schema (`avro-layout::load_json`)
+### WP-06 — JSON layout fixtures (`avro-layout::load_json`)
 
 **Goal**: implement plan Appendix B, the format that replaces the shipped XML.
 
@@ -430,7 +430,7 @@ A WP is done when **all** of these hold:
 
 - Publishing to crates.io, signing, auto-update, telemetry, analytics.
 - Copying anything from the private `Avro-Dev` repository other than the
-  `.avrolayout`/mapping files the app ships, and even those only through
+  layout/mapping files the app ships, and even those only through
   `AVRO_ASSETS` at test time.
 - Re-porting OpenBangla's phonetic grammar, dictionary or stemmer (`R-D17`).
 - Adding a database, network calls, async runtimes, or a web UI.

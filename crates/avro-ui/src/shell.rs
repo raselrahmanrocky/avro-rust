@@ -46,7 +46,6 @@ pub fn attach(
         let mut options = settings::collect(&ui);
         match shell_options::menu_command(&label, &mut options) {
             Command::OpensSettings(page) => {
-                refresh_skin(&ui, menu_path.as_deref());
                 ui.set_active_tab(page);
                 let _ = ui.show();
             }
@@ -104,25 +103,6 @@ pub fn bind_session(
     );
 }
 
-/// Takes the skin the bar is showing into the dialog's skin index.
-fn refresh_skin(dialog: &SettingsWindow, path: Option<&Path>) {
-    let Some(path) = path else {
-        return;
-    };
-    let Some(skin) = crate::topbar_position::load(path).skin else {
-        return;
-    };
-    let Some(index) = shell_options::skin_index_for_id(&skin) else {
-        return;
-    };
-    let mut options = settings::collect(dialog);
-    if options.selected_skin_idx == index {
-        return;
-    }
-    options.selected_skin_idx = index;
-    settings::apply(dialog, &options);
-}
-
 /// Writes the state, saying so when it cannot.
 fn save(path: Option<&Path>, options: &AvroSettingsState) {
     let Some(path) = path else {
@@ -163,24 +143,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("settings.json");
 
-        settings_file::save(
-            &path,
-            &AvroSettingsState {
-                selected_skin_idx: 2,
-                ..AvroSettingsState::default()
-            },
-        )
-        .expect("the profile is written");
+        settings_file::save(&path, &AvroSettingsState::default()).expect("the profile is written");
 
         let bar = Rc::new(AvroTopBarController::new().expect("a bar with no display"));
         let dialog = attach(&bar, Some(path.clone())).expect("a dialog with no display");
-
-        assert_eq!(settings::collect(&dialog).selected_skin_idx, 2);
-        assert_eq!(
-            crate::topbar_position::load(&path).skin.as_deref(),
-            None,
-            "an unloadable skin must not be written to the bar's key",
-        );
 
         assert!(bar.window().get_suggestion_dictionary());
         bar.window()
@@ -203,16 +169,8 @@ mod tests {
         bar.apply_options(&options);
         assert!(!bar.window().get_ignore_capslock());
 
-        let mut bar_settings = crate::topbar_position::load(&path);
-        bar_settings.skin = Some(String::from("iavro"));
-        crate::topbar_position::save(&path, &bar_settings).expect("the bar's key is written");
         bar.window()
             .invoke_menu_command(String::from("Options...").into());
-        assert_eq!(
-            settings::collect(&dialog).selected_skin_idx,
-            3,
-            "opening the dialog did not take the bar's skin choice",
-        );
         assert_eq!(dialog.get_active_tab(), shell_options::GENERAL);
 
         let _ = std::fs::remove_dir_all(&dir);

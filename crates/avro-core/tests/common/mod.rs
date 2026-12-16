@@ -6,27 +6,21 @@
 
 #![allow(dead_code)]
 
-use avro_core::layout::Layout;
-use avro_core::layout::avrolayout;
 use avro_core::layout::keymap::vk_for_base;
+use avro_core::layout::{Layout, load_json};
 use avro_core::{Edit, Engine, KeyEvent, Modifiers, OldEngine, Phase};
 
 const LAYOUT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/fixtures/national-jatiya.avrolayout"
+    "/../../tests/fixtures/national-jatiya.layout.json"
 ));
 
 /// Loads the shipped `National (Jatiya)` layout through the reader under test.
 pub fn layout() -> Layout {
-    let parsed = avrolayout::parse(LAYOUT).expect("the shipped layout parses");
-    assert_eq!(parsed.layout.name, "National (Jatiya)");
-    assert_eq!(parsed.layout.keys.len(), 203, "188 keys + 15 numpad");
-    assert!(
-        parsed.ignored_keys.is_empty(),
-        "every shipped key name is modelled: {:?}",
-        parsed.ignored_keys,
-    );
-    parsed.layout
+    let layout = load_json(LAYOUT.as_bytes()).expect("the shipped layout parses");
+    assert_eq!(layout.name, "National (Jatiya)");
+    assert_eq!(layout.keys.len(), 203, "188 keys + 15 numpad");
+    layout
 }
 
 /// An engine on the shipped layout, modern style.

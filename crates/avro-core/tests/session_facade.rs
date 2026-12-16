@@ -1,7 +1,7 @@
 //! The facade a shell drives, against the kinds of layout Avro ships.
 //!
 //! `session.rs`'s own tests use a two-key layout built by hand. These read the
-//! real `.avrolayout` fixtures, so the facade is exercised on the data a shell
+//! real JSON layout fixtures, so the facade is exercised on the data a shell
 //! will hand it: every shipped layout opens a session in both styles, the
 //! phonetic route opens its own engine, a style a layout does not declare is
 //! refused, and a layout switch mid-word drops the word the way `ResetBuffer`
@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use avro_core::dispatch::KeyboardMode;
-use avro_core::layout::avrolayout;
+use avro_core::layout::load_json;
 use avro_core::{Edit, KeyEvent, LayoutId, OutputMode, Phase, Session, TypingStyle};
 
 /// The fixture directory, from either the repo root or the crate directory.
@@ -40,17 +40,14 @@ const JATIYA: &str = "National (Jatiya)";
 const PROBHAT: &str = "Probhat";
 
 /// The layout the phonetic route claims. No fixture carries it: `avrophonetic*`
-/// is the engine's own layout, not a shipped `.avrolayout` document, so the
+/// is the engine's own layout, not a shipped layout document, so the
 /// tests name a fixture and rename it.
 const PHONETIC: &str = avro_core::dispatch::PHONETIC_LAYOUT_ID;
 
 fn layout(fixture: &str) -> avro_core::layout::Layout {
-    let path = fixtures().join(format!("{fixture}.avrolayout"));
-    let xml =
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    avrolayout::parse(&xml)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-        .layout
+    let path = fixtures().join(format!("{fixture}.layout.json"));
+    let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    load_json(&bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn down(vk: u32) -> KeyEvent {
@@ -86,7 +83,7 @@ fn every_shipped_fixed_layout_opens_in_both_styles() {
 fn the_phonetic_layout_opens_its_own_session() {
     // `avrophonetic*` routes to the grammar, which reads keys and not a layout
     // table, so the fixture underneath it does not matter -- and the session
-    // must not need a phonetic `.avrolayout` that does not exist.
+    // must not need a phonetic layout document that does not exist.
     let mut layout = layout("national-jatiya");
     layout.id = LayoutId::from(PHONETIC);
     let mut session = Session::new(layout).expect("the phonetic route has an engine");

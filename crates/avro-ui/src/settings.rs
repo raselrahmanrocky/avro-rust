@@ -31,7 +31,6 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_close_button_mode(options.close_button_mode);
     settings.set_semi_transparent(options.semi_transparent);
     settings.set_transparency_level(options.transparency_level.round().clamp(0.0, 255.0) as i32);
-    settings.set_selected_skin_idx(options.selected_skin_idx);
     settings.set_selected_theme_idx(options.selected_theme_idx);
     settings.set_hotkey_mode_switch(options.hotkey_mode_switch_idx);
     settings.set_hotkey_output_toggle(options.hotkey_output_toggle_idx);
@@ -74,7 +73,6 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         close_button_mode: clamp_choice(settings.get_close_button_mode(), 3),
         semi_transparent: settings.get_semi_transparent(),
         transparency_level: settings.get_transparency_level().clamp(0, 255) as f32,
-        selected_skin_idx: clamp_choice(settings.get_selected_skin_idx(), 4),
         selected_theme_idx: clamp_choice(settings.get_selected_theme_idx(), 4),
         hotkey_mode_switch_idx: clamp_choice(settings.get_hotkey_mode_switch(), 3),
         hotkey_output_toggle_idx: clamp_choice(settings.get_hotkey_output_toggle(), 3),

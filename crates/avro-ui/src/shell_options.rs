@@ -4,9 +4,6 @@
 
 use crate::settings_file::AvroSettingsState;
 
-/// The skin index that means "the bar's own artwork".
-pub const BUILTIN_SKIN: &str = "none";
-
 /// What a Top Bar menu entry asked the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -20,8 +17,6 @@ pub enum Command {
 
 /// The General page.
 pub const GENERAL: i32 = 0;
-/// The Interface page.
-pub const INTERFACE: i32 = 1;
 /// The Avro Phonetic page.
 pub const PHONETIC: i32 = 4;
 /// The Fixed Layouts page.
@@ -31,7 +26,6 @@ pub const FIXED: i32 = 5;
 pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
     match label {
         "Options..." => return Command::OpensSettings(GENERAL),
-        "Change Skin..." => return Command::OpensSettings(INTERFACE),
         "Avro Phonetic Options" => return Command::OpensSettings(PHONETIC),
         "Fixed Keyboard Layout Options" => return Command::OpensSettings(FIXED),
 
@@ -70,51 +64,10 @@ pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
     Command::Changed
 }
 
-/// The skin id a dialog skin index names, or `None` for the built-in bar.
-#[must_use]
-pub fn skin_id_for_index(index: i32) -> Option<&'static str> {
-    match index {
-        1 => Some("avro-classic"),
-        2 => Some("aero7-dark"),
-        3 => Some("iavro"),
-        _ => None,
-    }
-}
-
-/// The dialog skin index for a stored Top Bar skin id, when it is one of the
-/// four choices the dialog offers.
-#[must_use]
-pub fn skin_index_for_id(id: &str) -> Option<i32> {
-    match canonical(id).as_str() {
-        "none" => Some(0),
-        "avro classic" => Some(1),
-        "aero7 dark" => Some(2),
-        "iavro" => Some(3),
-        _ => None,
-    }
-}
-
 /// Converts a 0-255 dialog transparency to the Top Bar's 0-100 percent.
 #[cfg_attr(not(feature = "topbar"), allow(dead_code))]
 fn transparency_percent(level: f32) -> i32 {
     (level.clamp(0.0, 255.0) / 255.0 * 100.0).round() as i32
-}
-
-fn canonical(text: &str) -> String {
-    let mut out = String::new();
-    let mut gap = false;
-    for character in text.trim().chars() {
-        if character == '-' || character == '_' || character.is_whitespace() {
-            gap = !out.is_empty();
-        } else {
-            if gap {
-                out.push(' ');
-                gap = false;
-            }
-            out.extend(character.to_lowercase());
-        }
-    }
-    out
 }
 
 /// Pushes `options` into the running bar.
@@ -141,10 +94,6 @@ pub fn apply_to_bar(options: &AvroSettingsState, bar: &crate::topbar::AvroTopBar
     ui.set_semi_transparent(options.semi_transparent);
     ui.set_transparency_percent(transparency_percent(options.transparency_level));
     bar.refresh_transparency();
-
-    if let Some(id) = skin_id_for_index(options.selected_skin_idx) {
-        bar.set_skin(id);
-    }
 }
 
 #[cfg(test)]
@@ -227,7 +176,6 @@ mod tests {
     fn the_options_entries_open_their_own_page() {
         for (label, page) in [
             ("Options...", GENERAL),
-            ("Change Skin...", INTERFACE),
             ("Avro Phonetic Options", PHONETIC),
             ("Fixed Keyboard Layout Options", FIXED),
         ] {
@@ -247,7 +195,6 @@ mod tests {
         for label in [
             "About current keyboard layout...",
             "Avro Text Converter",
-            "Skin Designer",
             "Check for Update",
             "Spell checker...",
             "",
@@ -262,7 +209,6 @@ mod tests {
     fn the_table_has_no_duplicate_labels() {
         let labels = [
             "Options...",
-            "Change Skin...",
             "Avro Phonetic Options",
             "Fixed Keyboard Layout Options",
             "Show Preview Window",
@@ -291,24 +237,6 @@ mod tests {
             let mut options = AvroSettingsState::default();
             assert_ne!(menu_command(label, &mut options), Command::Other, "{label}");
         }
-    }
-
-    #[test]
-    fn skin_indices_and_ids_map_both_ways() {
-        for (index, id) in [
-            (0, "none"),
-            (1, "avro-classic"),
-            (2, "aero7-dark"),
-            (3, "iavro"),
-        ] {
-            assert_eq!(skin_index_for_id(id), Some(index));
-        }
-        assert_eq!(skin_id_for_index(0), None);
-        assert_eq!(skin_id_for_index(1), Some("avro-classic"));
-        assert_eq!(skin_id_for_index(2), Some("aero7-dark"));
-        assert_eq!(skin_id_for_index(3), Some("iavro"));
-        assert_eq!(skin_index_for_id("Avro Classic"), Some(1));
-        assert_eq!(skin_index_for_id("another-skin"), None);
     }
 
     #[test]

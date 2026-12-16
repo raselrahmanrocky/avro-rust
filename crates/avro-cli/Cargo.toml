@@ -8,9 +8,6 @@ license.workspace = true
 
 [dependencies]
 avro-core.workspace = true
-# The skin commands (`skin pack/check/diff/trace`) parse and rasterise skins, so
-# they need the `skin` feature; nothing here needs a window.
-avro-ui = { workspace = true, features = ["skin"] }
 serde.workspace = true
 serde_json.workspace = true
 

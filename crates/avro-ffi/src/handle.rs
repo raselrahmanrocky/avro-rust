@@ -29,20 +29,19 @@ pub struct avro_engine {
 /// The safe half of `avro_engine`: one method per entry point that takes a
 /// handle.
 impl EngineHandle {
-    /// Builds a handle from a layout document and the style to type it in.
+    /// Builds a handle from a JSON layout document and the style to type it in.
     ///
     /// The id the shell passes (if any) replaces the document's own, so the
     /// shell sees the name it chose.
     ///
     /// # Errors
     ///
-    /// [`avro_status::LAYOUT`] for an invalid XML document, or one `Session`
+    /// [`avro_status::LAYOUT`] for an invalid JSON document, or one `Session`
     /// cannot open in the style asked for.
-    pub fn new(layout_xml: &str, style: avro_style, app_id: &str) -> Result<Self, avro_status> {
-        let parsed = avro_core::layout::avrolayout::parse(layout_xml)
-            .map_err(|_| avro_status::LAYOUT)?
-            .layout;
-        let layout = crate::convert::session_layout(parsed, app_id)?;
+    pub fn new(layout_json: &str, style: avro_style, app_id: &str) -> Result<Self, avro_status> {
+        let layout = avro_core::layout::load_json(layout_json.as_bytes())
+            .map_err(|_| avro_status::LAYOUT)?;
+        let layout = crate::convert::session_layout(layout, app_id)?;
         let session =
             Session::in_style(layout, style.to_core()).map_err(crate::convert::layout_status)?;
         Ok(Self {

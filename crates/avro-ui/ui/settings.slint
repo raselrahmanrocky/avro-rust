@@ -41,7 +41,6 @@ export global AppTheme {
     out property <color> item-selected: root.is-dark ? #1c3d5a : #e8f1fb;
 
     out property <color> track-bg: root.is-dark ? #454545 : #d4d4d4;
-    out property <color> preview-bg: root.is-dark ? #181818 : #f9f9f9;
     out property <color> rule-color: root.is-dark ? #333333 : #e5e5e5;
 
     // Fluent Dark accents: Cyan-Blue (#4cc2ff) and Light Blue (#0067c0)
@@ -581,10 +580,9 @@ export global Settings {
     in-out property <bool> include-beta-updates: false;
     in-out property <int> close-button-mode: 2;
 
-    // Interface (4)
+    // Interface (3)
     in-out property <bool> semi-transparent: true;
     in-out property <int> transparency-level: 80;
-    in-out property <int> selected-skin-idx: 0;
     in-out property <int> selected-theme-idx <=> AppTheme.theme-mode;
 
     // Global Hotkeys (5)
@@ -741,7 +739,6 @@ export component SettingsWindow inherits Window {
     callback cancel-clicked();
     callback open-help();
     callback close-requested();
-    callback about-skin();
     callback install-locale();
     callback edit-autocorrect();
 
@@ -981,49 +978,9 @@ export component SettingsWindow inherits Window {
                             }
 
                             FluentGroupBox {
-                                title: "Interface Skin";
+                                title: "Appearance";
 
                                 HorizontalLayout {
-                                    spacing: 12px;
-
-                                    Label {
-                                        text: "Select skin:";
-                                        min-width: 64px;
-                                        max-width: 64px;
-                                    }
-
-                                    FluentComboBox {
-                                        model: ["None", "Avro Classic", "Aero7 dark", "iAvro"];
-                                        current-index <=> Settings.selected-skin-idx;
-                                        focused-border: true;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Label {
-                                    text: "Preview:";
-                                }
-
-                                Rectangle {
-                                    min-height: 52px;
-                                    max-height: 52px;
-                                    background: AppTheme.preview-bg;
-                                    border-width: 1px;
-                                    border-color: AppTheme.card-border;
-                                    border-radius: 6px;
-
-                                    Image {
-                                        x: 8px;
-                                        y: (parent.height - self.height) / 2;
-                                        width: 285px;
-                                        height: 30px;
-                                        image-rendering: pixelated;
-                                        source: @image-url("images/wmp11/background.png");
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    padding-top: 4px;
                                     spacing: 12px;
 
                                     Label {
@@ -1042,14 +999,6 @@ export component SettingsWindow inherits Window {
 
                                     Rectangle {
                                         horizontal-stretch: 1;
-                                    }
-
-                                    FluentButton {
-                                        text: "About this skin...";
-                                        max-height: 24px;
-                                        clicked => {
-                                            root.about-skin();
-                                        }
                                     }
                                 }
                             }

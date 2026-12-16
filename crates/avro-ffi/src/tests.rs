@@ -10,7 +10,7 @@ use avro_core::{OutputMode, TypingSettings};
 use crate::handle::EngineHandle;
 use crate::*;
 
-const JATIYA: &str = include_str!("../../../tests/fixtures/national-jatiya.avrolayout");
+const JATIYA: &str = include_str!("../../../tests/fixtures/national-jatiya.layout.json");
 
 /// The same document renamed to the phonetic id, which is the only way the
 /// shipped fixtures reach the phonetic engine.

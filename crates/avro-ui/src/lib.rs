@@ -17,9 +17,9 @@
 //!
 //! [`topbar_state`] is the floating Top Bar's state and its hooks into an
 //! `avro-core` session; it is plain Rust, so it needs no display and is covered
-//! on every target. The window that draws it — eleven pixel-exact `.avroskin`
-//! skins in Slint — is behind the `topbar` feature, because the text service
-//! links this crate and must not carry a windowing toolkit (R-D46).
+//! on every target. The window that draws it — modern vector artwork in Slint —
+//! is behind the `topbar` feature, because the text service links this crate and
+//! must not carry a windowing toolkit (R-D46).
 
 /// The plan phase that implements this crate.
 pub const PHASE: u8 = 3;
@@ -27,14 +27,6 @@ pub const PHASE: u8 = 3;
 pub mod candidate_model;
 pub mod renderer;
 pub mod topbar_state;
-
-/// Skin identity, discovery and the fallback chain (`docs/SKIN_FORMAT.md`).
-///
-/// It is behind the `skin` feature: the vector path parses SVG and rasterises
-/// it, and [`topbar_state`] — which only names the skins — must stay available
-/// without that. The window itself needs `topbar`, which implies this.
-#[cfg(feature = "skin")]
-pub mod skin;
 
 /// The floating Top Bar window and its controller (R-D46).
 ///
