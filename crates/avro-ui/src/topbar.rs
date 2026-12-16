@@ -19,6 +19,8 @@
 
 #![allow(missing_docs)]
 
+use crate::topbar_cursor;
+use crate::topbar_hint::{HINT_HIDE_PAUSE_MS, HINT_PAUSE_MS, HintWindow};
 use crate::topbar_position::{self, BarPosition, TopBarSettings};
 use crate::topbar_state::{LAYOUTS, TopBarState};
 use slint::{ComponentHandle, PhysicalPosition, SharedString};
@@ -124,32 +126,113 @@ fn apply_alpha_until_ready(weak: slint::Weak<AvroTopBar>, tries: u8) {
     });
 }
 
+/// The labels of the mode-switch hotkey setting, in the Settings dialog's order.
+///
+/// `uTopBar.InitHints` builds the mode button's hint from `ModeSwitchKey`; the
+/// dialog stores that key as an index into this list.
+pub const MODE_SWITCH_KEYS: [&str; 3] = ["F9", "F12", "Ctrl + Space"];
+
 /// The tooltip a control shows while the pointer is over it.
 ///
-/// The sentences are the original's own, read out of its binary
-/// (`docs/REVERSE_ENGINEERING.md` §3): `Drag to move TopBar.`, `Click for menu.`,
-/// `Click here to start Bangla typing`, `View current keyboard layout with
-/// Layout Viewer.`, `Click and type Bangla with Avro Mouse (onscreen Bangla
-/// keyboard).` and `Help menu`. The rest follow its wording because the original
-/// builds those hints from its own strings, which the extraction could not
-/// attribute to a button.
+/// Every sentence and line break is the original's own, from
+/// `uTopBar.InitHints` in `uTopBar.pas`:
 ///
-/// `bangla` is the current mode, which is what makes the mode button's hint say
-/// what clicking it will do rather than what it is.
+/// * the emblem has two lines, `Drag to move TopBar.` and `Click for menu.`;
+/// * the mode button names the configured `ModeSwitchKey` on its second line;
+/// * the rest are the captions the original gives its eight controls, including
+///   the web button's `Check for update or visit OmicronLab` and the exit
+///   button's `Minimize or exit Avro Keyboard`.
+///
+/// Lines are separated by a bare carriage return, which is what Delphi's `#13`
+/// is and what `DrawText` breaks on.
 #[must_use]
-pub fn hint_for(id: &str, bangla: bool) -> &'static str {
+pub fn hint_for(id: &str, mode_switch_key: &str) -> String {
     match id {
-        "avro-icon" => "Drag to move TopBar. Click for menu.",
-        "keyboard-mode" if bangla => "Click to switch to English",
-        "keyboard-mode" => "Click here to start Bangla typing",
-        "keyboard-layout" => "Select keyboard layout.",
-        "layout-viewer" => "View current keyboard layout with Layout Viewer.",
-        "avro-mouse" => "Click and type Bangla with Avro Mouse (onscreen Bangla keyboard).",
-        "tools" => "Tools and settings menu.",
-        "web" => "Avro Keyboard on the web.",
-        "help" => "Help menu",
-        _ => "Exit Avro Keyboard.",
+        "avro-icon" => String::from("Drag to move TopBar.\rClick for menu."),
+        "keyboard-mode" => {
+            format!("Click to start typing Bangla\ror Press {mode_switch_key}.")
+        }
+        "keyboard-layout" => String::from("Select your Bangla keyboard layout."),
+        "layout-viewer" => String::from("View current keyboard layout with Layout Viewer."),
+        "avro-mouse" => {
+            String::from("Click and type Bangla with Avro Mouse (onscreen Bangla keyboard).")
+        }
+        "tools" => String::from("Tools and settings."),
+        "web" => String::from("Check for update or visit OmicronLab"),
+        "help" => String::from("Help menu"),
+        _ => String::from("Minimize or exit Avro Keyboard"),
     }
+}
+
+/// The hover hint: one control's popup, armed for 500 ms and shown 2,500 ms.
+///
+/// `TTopBar` has one `THintWindow` and one timer pair: `MouseEnter` arms the
+/// show timer (`Application.HintPause`, 500 ms), `MouseLeave` or `MouseDown`
+/// cancels it, and once shown the hint stays for `Application.HintHidePause`
+/// (2,500 ms) unless one of those events takes it down first. `single_shot`
+/// timers cannot be stopped, so a generation number makes a cancelled timer's
+/// callback a no-op.
+struct HintState {
+    window: RefCell<HintWindow>,
+    generation: Cell<u64>,
+    visible: Cell<bool>,
+}
+
+impl HintState {
+    fn new() -> Self {
+        Self {
+            window: RefCell::new(HintWindow::new()),
+            generation: Cell::new(0),
+            visible: Cell::new(false),
+        }
+    }
+
+    /// Arms the hint for `text` after the VCL hint pause.
+    fn arm(self: &Rc<Self>, text: String, drag_cursor: bool) {
+        self.cancel();
+        let token = self.generation.get();
+        let weak = Rc::downgrade(self);
+        slint::Timer::single_shot(Duration::from_millis(HINT_PAUSE_MS), move || {
+            let Some(hint) = weak.upgrade() else {
+                return;
+            };
+            if hint.generation.get() != token {
+                return;
+            }
+            hint.window.borrow().show(&text, drag_cursor);
+            hint.visible.set(true);
+            let weak = Rc::downgrade(&hint);
+            slint::Timer::single_shot(Duration::from_millis(HINT_HIDE_PAUSE_MS), move || {
+                if let Some(hint) = weak.upgrade() {
+                    if hint.generation.get() == token {
+                        hint.cancel();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Cancels an armed hint and hides a visible one.
+    fn cancel(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if self.visible.replace(false) {
+            self.window.borrow().hide();
+        }
+    }
+}
+
+/// Installs the emblem's multi-drag cursor, retrying while the native window
+/// is still being created (it does not exist until the backend maps it).
+fn install_cursor_until_ready(tries: u8) {
+    if topbar_cursor::install() {
+        return;
+    }
+    if tries == 0 {
+        return;
+    }
+    slint::Timer::single_shot(Duration::from_millis(200), move || {
+        install_cursor_until_ready(tries - 1);
+    });
 }
 
 /// Where the bar's position is written, and what it last wrote.
@@ -231,6 +314,10 @@ pub struct AvroTopBarController {
     /// when the window is created and the shell binds its handler afterwards,
     /// like every other shell-facing hook on this controller.
     layout_commands: Rc<LayoutCommands>,
+    /// The popup hint and its show/hide timers.
+    hint: Rc<HintState>,
+    /// The mode-switch key the mode button's hint names.
+    mode_key: Rc<RefCell<String>>,
 }
 
 impl AvroTopBarController {
@@ -272,6 +359,8 @@ impl AvroTopBarController {
             ui,
             state,
             layout_commands: Rc::new(RefCell::new(None)),
+            hint: Rc::new(HintState::new()),
+            mode_key: Rc::new(RefCell::new(MODE_SWITCH_KEYS[0].to_owned())),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
@@ -281,6 +370,9 @@ impl AvroTopBarController {
         // ...and again as soon as the window exists, because it does not until
         // the platform maps it, so the call above can only fail.
         apply_alpha_until_ready(controller.ui.as_weak(), ALPHA_TRIES);
+        // The emblem's crMultiDrag cursor is installed on the native window
+        // once the backend has created it.
+        install_cursor_until_ready(ALPHA_TRIES);
         controller.push_state();
         Ok(controller)
     }
@@ -407,24 +499,18 @@ impl AvroTopBarController {
     /// The behaviour is per id — this is the one place that knows what a button
     /// *does* — while the artwork and geometry are the `.slint` file's.
     fn wire_controls(&self) {
-        // Hover and press: show the tooltip, nothing is re-rasterised.
-        let weak = self.ui.as_weak();
-        let bar_state = Rc::clone(&self.state);
+        // Hover and press drive the popup hint the way `TTopBar` drives its
+        // `THintWindow`: entering a control arms it, leaving or pressing
+        // cancels it, and releasing does not re-arm it until the pointer has
+        // left and entered again.
+        let hint = Rc::clone(&self.hint);
+        let mode_key = Rc::clone(&self.mode_key);
         self.ui.on_control_state(move |id, state| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            let id = id.to_string();
-            let showing = state != 0;
-            // The hint belongs to the control under the pointer, and only while
-            // the pointer is over it: a press keeps it because `Down` never
-            // arrives without `Over` first (R-D51).
-            if ui.get_show_hint() != showing {
-                ui.set_show_hint(showing);
-            }
-            if showing {
-                let bangla = bar_state.borrow().is_bangla;
-                ui.set_hint(SharedString::from(hint_for(&id, bangla)));
+            if state == 1 {
+                let text = hint_for(id.as_str(), &mode_key.borrow());
+                hint.arm(text, id.as_str() == "avro-icon");
+            } else {
+                hint.cancel();
             }
         });
         // A left click does what the icon names.
@@ -530,7 +616,11 @@ impl AvroTopBarController {
         }
         let weak = self.ui.as_weak();
         let activity = Rc::clone(&activity);
+        let hint = Rc::clone(&self.hint);
         self.ui.on_menu_changed(move |open| {
+            if open {
+                hint.cancel();
+            }
             let mut now = activity.get();
             now.menu = open;
             activity.set(now);
@@ -556,6 +646,10 @@ impl AvroTopBarController {
     /// The dialog owns the record and the bar is a view of it, so this is where
     /// the bar's option properties are written.
     pub fn apply_options(&self, options: &crate::settings_file::DialogSettings) {
+        let index = usize::try_from(options.hotkey_mode_switch_idx)
+            .unwrap_or(0)
+            .min(MODE_SWITCH_KEYS.len() - 1);
+        *self.mode_key.borrow_mut() = MODE_SWITCH_KEYS[index].to_owned();
         crate::shell_options::apply_to_bar(options, self);
     }
 

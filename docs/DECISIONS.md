@@ -2255,15 +2255,29 @@ while the pointer is over it or it is pressed; the mode button shows the word
 `English` or `বাংলা`. The window keeps that one size, so it cannot be resized
 and leaves no grab border on the desktop.
 
-Behaviour follows `uTopBar.pas`: the emblem drags the window and opens the main
-menu when clicked without moving, and the empty part of the bar drags it as
-well; the mode label toggles English/বাংলা (and
-reads `ANSI` in Bangla+ANSI); the chevron opens the layout menu; the keyboard
-opens the Layout Viewer on a left click and the layout menu on a right click;
-the mouse opens Avro Mouse; the gear opens the tools menu; the globe and the
-question mark call the web and help actions; the last icon opens the exit menu.
-Hover and press swap the button's artwork for its over or down SVG, so the
-button lights up blue (or red, for Exit) while it is used.
+Behaviour follows `uTopBar.pas`: **only the emblem drags the window** and opens
+the main menu when clicked without moving; the empty part of the bar is not a
+drag handle and shows no move cursor. The emblem carries the original's
+`crMultiDrag` cursor (the arrow with the stacked pages, its 32x32 bitmap kept
+in `ui/cursors/multi-drag.cursor` and installed by `src/topbar_cursor.rs` on the
+bar window's `WM_SETCURSOR`), while every other control keeps the desktop's
+default arrow. The mode label toggles English/বাংলা (and reads `ANSI` in
+Bangla+ANSI); the chevron opens the layout menu; the keyboard opens the Layout
+Viewer on a left click and the layout menu on a right click; the mouse opens
+Avro Mouse; the gear opens the tools menu; the globe and the question mark call
+the web and help actions; the last icon opens the exit menu. Hover and press
+swap the button's artwork for its over or down SVG, so the button lights up blue
+(or red, for Exit) while it is used.
+
+The hover hint is a popup window of its own, like Delphi's `THintWindow`, not a
+panel inside the bar: `src/topbar_hint.rs` paints a white panel with a 1 px 3D
+border and the system drop shadow, sized `text + 6` px each way with the status
+font, placed at the pointer's X and `CursorHeightMargin` below it (19 px for the
+arrow, 29 px for the emblem's drag cursor). Entering a control arms it for 500 ms
+(`Application.HintPause`, the two-line emblem and mode captions included);
+leaving, pressing, or opening a menu cancels it, and it hides itself after
+2,500 ms (`Application.HintHidePause`). The captions are `uTopBar.InitHints`'
+own strings, with the mode hint naming the configured `ModeSwitchKey`.
 
 The bar remembers where it was. A finished drag writes the window's position
 into the shell's `settings.json` (`%APPDATA%\Avro\settings.json`) under

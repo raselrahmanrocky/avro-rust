@@ -43,6 +43,19 @@ pub mod topbar;
 #[cfg(feature = "topbar")]
 pub mod topbar_position;
 
+/// The Top Bar's emblem cursor: the original's `crMultiDrag` pointer.
+///
+/// It is behind `topbar` because it is installed on the bar window itself.
+#[cfg(feature = "topbar")]
+pub mod topbar_cursor;
+
+/// The Top Bar's hover hint, in a popup window of its own, the way the
+/// original's `THintWindow` is (`docs/DECISIONS.md` R-D46).
+///
+/// It is behind `topbar` because it is the bar window's own behaviour.
+#[cfg(feature = "topbar")]
+pub mod topbar_hint;
+
 /// The Top Bar's fade while it is inactive (`docs/DECISIONS.md` R-D53).
 ///
 /// It is behind `topbar` because it is the window's own behaviour, and it holds

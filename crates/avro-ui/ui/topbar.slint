@@ -143,11 +143,22 @@ export struct BarControl {
     hit-y: length,
     hit-width: length,
     hit-height: length,
-    /// The picture for the state the control is in: normal, over or down.
+    /// The picture at rest (the icon, the chevron's arrow, or a placeholder for
+    /// the text mode button).
     picture: image,
+    /// The plate drawn while the pointer is over the control.
+    over-picture: image,
+    /// The plate drawn while the control is pressed.
+    down-picture: image,
     /// `false` for a control drawn as text (the mode button, whose rest state is
     /// the word on the bar rather than a tile).
     has-picture: bool,
+    /// `true` when the control lights up with `over-picture` / `down-picture`
+    /// while the pointer is over it or it is pressed.
+    has-plates: bool,
+    /// `true` when the rest picture sits on top of the plate (the icons) rather
+    /// than being replaced by it (the chevron, which owns its own arrow).
+    keeps-picture: bool,
 }
 
 /// The bar itself.
@@ -189,7 +200,6 @@ export component AvroTopBar inherits Window {
         : root.open-menu == 7 ? 50px
         : root.open-menu == 8 ? 108px
         : root.open-menu == 9 ? 5 * 22px + 6px
-        : root.show-hint ? 23px
         : 0px;
 
     // The tools menu is 350 px wide and starts at x=45, so the window has to
@@ -240,7 +250,11 @@ export component AvroTopBar inherits Window {
             hit-width: 36px,
             hit-height: 30px,
             picture: @image-url("images/Default/avro-logo.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/btn-over.svg"),
+            down-picture: @image-url("images/Default/btn-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
         {
             id: "keyboard-mode",
@@ -253,7 +267,11 @@ export component AvroTopBar inherits Window {
             hit-width: 55px,
             hit-height: 22px,
             picture: @image-url("images/Default/mode-over.svg"),
-            has-picture: false
+            over-picture: @image-url("images/Default/mode-over.svg"),
+            down-picture: @image-url("images/Default/mode-down.svg"),
+            has-picture: false,
+            has-plates: true,
+            keeps-picture: false
         },
         {
             id: "keyboard-layout",
@@ -266,7 +284,11 @@ export component AvroTopBar inherits Window {
             hit-width: 55px,
             hit-height: 8px,
             picture: @image-url("images/Default/arrow-down.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/chevron-over.svg"),
+            down-picture: @image-url("images/Default/chevron-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: false
         },
         {
             id: "layout-viewer",
@@ -279,7 +301,11 @@ export component AvroTopBar inherits Window {
             hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/layout-viewer.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/btn-over.svg"),
+            down-picture: @image-url("images/Default/btn-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
         {
             id: "avro-mouse",
@@ -292,7 +318,11 @@ export component AvroTopBar inherits Window {
             hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/avro-mouse.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/btn-over.svg"),
+            down-picture: @image-url("images/Default/btn-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
         {
             id: "tools",
@@ -305,7 +335,11 @@ export component AvroTopBar inherits Window {
             hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/setting-gear.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/btn-over.svg"),
+            down-picture: @image-url("images/Default/btn-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
         {
             id: "web",
@@ -318,7 +352,11 @@ export component AvroTopBar inherits Window {
             hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/web-browser.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/btn-over.svg"),
+            down-picture: @image-url("images/Default/btn-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
         {
             id: "help",
@@ -331,7 +369,11 @@ export component AvroTopBar inherits Window {
             hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/help.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/btn-over.svg"),
+            down-picture: @image-url("images/Default/btn-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
         {
             id: "exit",
@@ -344,7 +386,11 @@ export component AvroTopBar inherits Window {
             hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/exit-info.svg"),
-            has-picture: true
+            over-picture: @image-url("images/Default/exit-over.svg"),
+            down-picture: @image-url("images/Default/exit-down.svg"),
+            has-picture: true,
+            has-plates: true,
+            keeps-picture: true
         },
     ];
     /// The backdrop picture.
@@ -359,8 +405,8 @@ export component AvroTopBar inherits Window {
 
     /// A control's state changed: `0` normal, `1` over, `2` down.
     ///
-    /// The controller shows the matching tooltip; the artwork itself does not
-    /// change.
+    /// The window swaps in the matching artwork itself; the controller arms or
+    /// cancels the control's popup hint (R-D46).
     callback control-state(string, int);
     /// A control was clicked with the left button, by id.
     callback control-clicked(string);
@@ -422,15 +468,6 @@ export component AvroTopBar inherits Window {
     /// window can show the bar is about to stick and a release can rely on the
     /// same answer.
     in-out property <bool> docking: false;
-
-    /// The tooltip to show under the bar, and whether one is showing.
-    ///
-    /// The text is the original's own hint for the control the pointer is over
-    /// (`docs/REVERSE_ENGINEERING.md` §3): Delphi shows it in a `THintWindow`, a
-    /// 21 px panel that is a window of its own. A popup menu takes precedence,
-    /// because the original never shows a hint and a menu together.
-    in-out property <string> hint: "";
-    in-out property <bool> show-hint: false;
 
     /// Whether the bar fades while it is inactive, and the opacity it fades to
     /// (`docs/DECISIONS.md` R-D53). The percentage is the original's own 0–100
@@ -510,30 +547,6 @@ export component AvroTopBar inherits Window {
         background: #0067c0;
     }
 
-    // The hint panel, where Delphi puts its `THintWindow`: a 21 px strip under
-    // the bar, in the tooltip colours the original inherits from Windows.
-    if root.show-hint && root.open-menu == 0: Rectangle {
-        x: 0px;
-        y: root.bar-height;
-        width: hint-text.preferred-width + 12px;
-        height: 21px;
-        background: #ffffe1;
-        border-width: 1px;
-        border-color: #767676;
-
-        hint-text := Text {
-            x: 6px;
-            y: 0px;
-            width: self.preferred-width;
-            height: parent.height - 2px;
-            text: root.hint;
-            color: #1b1b1b;
-            font-family: "Tahoma";
-            font-size: 12px;
-            vertical-alignment: center;
-        }
-    }
-
     // A click anywhere outside the open menu closes it.
     Rectangle {
         x: 0px;
@@ -546,15 +559,15 @@ export component AvroTopBar inherits Window {
         }
     }
 
-    // The empty part of the bar drags it too, so the bar moves from anywhere
-    // that is not a button. The icons and the emblem come later in the tree and
-    // therefore take the pointer first.
-    bar-drag := TouchArea {
+    // The bar row is a hover surface for the fade and a place to click to close
+    // an open menu. The original drags the window only from the emblem
+    // (`ImgAppIcon`), so the rest of the bar neither drags nor shows a move
+    // cursor. The controls come later in the tree and take the pointer first.
+    bar-hover := TouchArea {
         x: 0px;
         y: 0px;
         width: root.bar-width;
         height: root.bar-height;
-        mouse-cursor: move;
 
         // The bar is "active" while the pointer is over its row, and the fade
         // is only for the idle state (R-D53).
@@ -562,47 +575,125 @@ export component AvroTopBar inherits Window {
             root.hover-changed(self.has-hover);
         }
 
-        // A move event carries no button, so it is tested by kind alone.
         pointer-event(ev) => {
-            if (ev.kind == PointerEventKind.move) {
-                if (self.pressed) {
-                    root.drag-move(self.mouse-x, self.mouse-y);
-                }
-            } else if (ev.button == PointerEventButton.left) {
-                if (ev.kind == PointerEventKind.down) {
-                    root.open-menu = 0;
-                    root.drag-start(self.mouse-x, self.mouse-y);
-                } else if (ev.kind == PointerEventKind.up) {
-                    root.drag-end();
-                }
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.open-menu = 0;
             }
         }
     }
 
-    // The emblem. It drags the bar, and a click that did not move opens the
-    // main menu, exactly as the original does. That behaviour is per id and is
-    // kept in the touch area below, next to the other controls.
+    // The emblem. It is the only control that drags the bar, and a click that
+    // did not move opens the main menu, exactly as the original does. Its
+    // `crMultiDrag` cursor is set on the native window (`topbar_cursor.rs`);
+    // every other control keeps the desktop's default arrow.
     //
-    // The controls are drawn from the model, one element each: a repeater over
-    // `root.controls`, never a hard-coded position. The drawing loop and the
-    // touch loop are separate because a control's hit rectangle may differ from
-    // its artwork — the built-in emblem claims the original's 36 px gutter while
-    // its picture is 30 px at x=3 — and the two must not become the same numbers
-    // by accident.
+    // The controls are drawn and touched from the model, one element each: a
+    // repeater over `root.controls`, never a hard-coded position. The artwork
+    // and the touch area live in the same iteration because the over and down
+    // plate follows that control's own hover and press state. The hit rectangle
+    // is kept separate from the artwork: the emblem claims the original's 36 px
+    // gutter while its picture is 30 px at x=3.
     for control in root.controls: Rectangle {
         x: control.x;
         y: control.y;
         width: control.width;
         height: control.height;
+        background: transparent;
 
-        if control.has-picture: Image {
+        // The over and down plates sit under the icon while the pointer is over
+        // the control or the control is pressed.
+        if control.has-plates && ta.has-hover: Image {
+            width: 100%;
+            height: 100%;
+            source: ta.pressed ? control.down-picture : control.over-picture;
+        }
+
+        if control.has-picture && (!control.has-plates || !ta.has-hover || control.keeps-picture): Image {
             width: 100%;
             height: 100%;
             source: control.picture;
         }
+
+        ta := TouchArea {
+            x: control.hit-x - control.x;
+            y: control.hit-y - control.y;
+            width: control.hit-width;
+            height: control.hit-height;
+
+            property <length> down-x;
+            property <length> down-y;
+            property <bool> dragged: false;
+
+            // Entering arms the controller's popup hint; leaving cancels it. A
+            // press cancels it too, and a release does not re-arm it until the
+            // pointer has left and entered again, as `TTopBar` does. The plate
+            // above follows `has-hover` and `pressed` directly.
+            changed has-hover => {
+                if (!self.pressed) {
+                    root.control-state(control.id, self.has-hover ? 1 : 0);
+                }
+            }
+
+            pointer-event(ev) => {
+                if (control.id == "avro-icon") {
+                    // The emblem: drag the bar, and open the main menu on a click
+                    // that did not move. A right click opens it too, matching
+                    // the original's `ImgAppIconMouseUp`.
+                    if (ev.kind == PointerEventKind.move) {
+                        if (self.pressed) {
+                            if (abs(self.mouse-x - self.down-x) > 2px
+                                || abs(self.mouse-y - self.down-y) > 2px) {
+                                self.dragged = true;
+                            }
+                            root.drag-move(self.mouse-x, self.mouse-y);
+                        }
+                    } else if (ev.button == PointerEventButton.left) {
+                        if (ev.kind == PointerEventKind.down) {
+                            self.down-x = self.mouse-x;
+                            self.down-y = self.mouse-y;
+                            self.dragged = false;
+                            root.control-state(control.id, 2);
+                            root.open-menu = 0;
+                            root.drag-start(self.mouse-x, self.mouse-y);
+                        } else if (ev.kind == PointerEventKind.up) {
+                            root.drag-end();
+                            root.control-state(control.id, 0);
+                            if (!self.dragged) {
+                                root.open-menu = root.open-menu == 2 ? 0 : 2;
+                            }
+                        }
+                    } else if (ev.button == PointerEventButton.right) {
+                        if (ev.kind == PointerEventKind.down) {
+                            root.control-state(control.id, 2);
+                        } else if (ev.kind == PointerEventKind.up) {
+                            root.open-menu = 2;
+                        }
+                    }
+                    return;
+                }
+                if (ev.kind == PointerEventKind.down) {
+                    if (ev.button != PointerEventButton.middle) {
+                        root.control-state(control.id, 2);
+                    }
+                } else if (ev.button == PointerEventButton.left) {
+                    if (ev.kind == PointerEventKind.up) {
+                        root.control-state(control.id, 0);
+                    }
+                } else if (ev.button == PointerEventButton.right) {
+                    if (ev.kind == PointerEventKind.up) {
+                        root.control-right-clicked(control.id);
+                    }
+                }
+            }
+
+            clicked => {
+                root.control-clicked(control.id);
+            }
+        }
     }
 
-    // The mode label is live text in the mode button's own rectangle.
+    // The mode label is live text in the mode button's own rectangle, drawn over
+    // the mode button's over/down plate.
     if root.mode-shows-text: Text {
         x: root.mode-x;
         y: root.mode-y;
@@ -615,71 +706,6 @@ export component AvroTopBar inherits Window {
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
-    }
-
-    for control in root.controls: TouchArea {
-        x: control.hit-x;
-        y: control.hit-y;
-        width: control.hit-width;
-        height: control.hit-height;
-        mouse-cursor: control.id == "avro-icon" ? move : pointer;
-
-        property <length> down-x;
-        property <length> down-y;
-        property <bool> dragged: false;
-
-        // Hover and press are reported to the controller, which rasterises the
-        // state's picture; the bar itself never resamples one.
-        changed has-hover => {
-            if (!self.pressed) {
-                root.control-state(control.id, self.has-hover ? 1 : 0);
-            }
-        }
-
-        pointer-event(ev) => {
-            if (control.id == "avro-icon") {
-                // The emblem: drag the bar, and open the main menu on a click
-                // that did not move.
-                if (ev.kind == PointerEventKind.move) {
-                    if (self.pressed) {
-                        if (abs(self.mouse-x - self.down-x) > 2px
-                            || abs(self.mouse-y - self.down-y) > 2px) {
-                            self.dragged = true;
-                        }
-                        root.drag-move(self.mouse-x, self.mouse-y);
-                    }
-                } else if (ev.button == PointerEventButton.left) {
-                    if (ev.kind == PointerEventKind.down) {
-                        self.down-x = self.mouse-x;
-                        self.down-y = self.mouse-y;
-                        self.dragged = false;
-                        root.open-menu = 0;
-                        root.drag-start(self.mouse-x, self.mouse-y);
-                    } else if (ev.kind == PointerEventKind.up) {
-                        root.drag-end();
-                        if (!self.dragged) {
-                            root.open-menu = root.open-menu == 2 ? 0 : 2;
-                        }
-                    }
-                }
-                return;
-            }
-            if (ev.button == PointerEventButton.left) {
-                if (ev.kind == PointerEventKind.down) {
-                    root.control-state(control.id, 2);
-                } else if (ev.kind == PointerEventKind.up) {
-                    root.control-state(control.id, self.has-hover ? 1 : 0);
-                }
-            } else if (ev.button == PointerEventButton.right) {
-                if (ev.kind == PointerEventKind.up) {
-                    root.control-right-clicked(control.id);
-                }
-            }
-        }
-
-        clicked => {
-            root.control-clicked(control.id);
-        }
     }
 
     // The emblem's menu, as `Popup_Main` in the original: three commands, in
