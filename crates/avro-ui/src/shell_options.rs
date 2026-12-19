@@ -2,7 +2,35 @@
 //! options. [`menu_command`] maps a menu label to a change in
 //! [`AvroSettingsState`]; [`apply_to_bar`] pushes that state into the bar.
 
+use crate::external::{
+    TOOL_LAYOUT_EDITOR, TOOL_SKIN_DESIGNER, TOOL_SPELL_CHECKER, TOOL_TEXT_CONVERTER,
+};
 use crate::settings_file::AvroSettingsState;
+
+/// The project download page the update check falls back to opening.
+pub const URL_UPDATE: &str = "https://github.com/raselrahmanrocky/Avro-Keyboard";
+/// The resource repository the original's Resource Browser downloads from.
+pub const URL_RESOURCES: &str = "https://github.com/raselrahmanrocky/Avro-Keyboard-Resource";
+/// OmicronLab's Free Bangla Fonts page.
+pub const URL_FONTS: &str = "https://www.omicronlab.com/go.php?id=4";
+/// OmicronLab's Avro Keyboard page.
+pub const URL_OMICRONLAB: &str = "https://www.omicronlab.com/go.php?id=2";
+/// Avro's Telegram community.
+pub const URL_TELEGRAM: &str = "https://t.me/AvroUsersCommunity";
+/// Avro's Facebook community.
+pub const URL_FACEBOOK: &str = "https://www.facebook.com/AvroCommunity";
+
+/// The ANSI encoding rows of the Tools > Select ANSI Encoding submenu, in the
+/// original's order.
+pub const ANSI_ENCODINGS: [&str; 7] = [
+    "V1 (Avro & Bijoy 2003)",
+    "V2 (Bijoy Modern)",
+    "V3 (STM & Soumili)",
+    "V4 (Perfect Typist)",
+    "V5 (SRV & Samit & TopType)",
+    "V6 (BanglaPedia-Lekhoni)",
+    "V7 (AdarshaLipi-Proshika)",
+];
 
 /// What a Top Bar menu entry asked the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +39,22 @@ pub enum Command {
     Changed,
     /// Open the Settings dialog on this page.
     OpensSettings(i32),
+    /// Open a web address.
+    OpenUrl(&'static str),
+    /// Launch a companion tool by its menu name.
+    Launch(&'static str),
+    /// Select an ANSI encoding row by its index in [`ANSI_ENCODINGS`].
+    SetAnsiEncoding(usize),
+    /// Show the Information row for an ANSI encoding.
+    AnsiInformation(usize),
+    /// Export an ANSI encoding mapping.
+    AnsiExport(usize),
+    /// Delete an ANSI encoding mapping.
+    AnsiDelete(usize),
+    /// Import ANSI mapping files.
+    AnsiImport,
+    /// Open the ANSI mapping folder.
+    AnsiLocate,
     /// Nothing to do with the options.
     Other,
 }
@@ -24,9 +68,31 @@ pub const FIXED: i32 = 5;
 
 /// Applies the menu entry `label` to `options`.
 pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
+    if let Some(index) = ansi_index(label) {
+        return Command::SetAnsiEncoding(index);
+    }
+    if let Some(rest) = label.strip_prefix("Information: ")
+        && let Some(index) = ansi_index(rest)
+    {
+        return Command::AnsiInformation(index);
+    }
+    if let Some(rest) = label.strip_prefix("Export Mapping: ")
+        && let Some(index) = ansi_index(rest)
+    {
+        return Command::AnsiExport(index);
+    }
+    if let Some(rest) = label.strip_prefix("Delete Mapping: ")
+        && let Some(index) = ansi_index(rest)
+    {
+        return Command::AnsiDelete(index);
+    }
     match label {
         "Options..." => return Command::OpensSettings(GENERAL),
-        "Avro Phonetic Options" => return Command::OpensSettings(PHONETIC),
+        "Avro Phonetic Options"
+        | "Edit/Import Auto Correct entries..."
+        | "Edit Auto Correct entries" => {
+            return Command::OpensSettings(PHONETIC);
+        }
         "Fixed Keyboard Layout Options" => return Command::OpensSettings(FIXED),
 
         "Show Preview Window" => options.show_preview_window = !options.show_preview_window,
@@ -49,6 +115,9 @@ pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
         "Automatic Vowel Forming" => {
             options.enable_auto_vowel_forming = !options.enable_auto_vowel_forming;
         }
+        "Automatically fix Chandrabindu position" => {
+            options.auto_fix_chandra_position = !options.auto_fix_chandra_position;
+        }
         "Bangla in NumberPad" => {
             options.enable_bangla_in_numpad = !options.enable_bangla_in_numpad;
         }
@@ -59,15 +128,128 @@ pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
             options.ignore_caps_lock = !options.ignore_caps_lock;
         }
 
+        "Check for Update" => return Command::OpenUrl(URL_UPDATE),
+        "Resources Management" => return Command::OpenUrl(URL_RESOURCES),
+        "Free Bangla Fonts..." => return Command::OpenUrl(URL_FONTS),
+        "www.OmicronLab.com" => return Command::OpenUrl(URL_OMICRONLAB),
+        "Avro Community on Telegram" | "Telegram" => return Command::OpenUrl(URL_TELEGRAM),
+        "Avro Community on Facebook" | "Facebook" => return Command::OpenUrl(URL_FACEBOOK),
+
+        "Avro Text Converter" => return Command::Launch(TOOL_TEXT_CONVERTER),
+        "Keyboard Layout Editor" => return Command::Launch(TOOL_LAYOUT_EDITOR),
+        "Skin Designer" => return Command::Launch(TOOL_SKIN_DESIGNER),
+        "Spell checker..." => return Command::Launch(TOOL_SPELL_CHECKER),
+
+        "Import Mapping..." => return Command::AnsiImport,
+        "Locate Mapping..." => return Command::AnsiLocate,
+
         _ => return Command::Other,
     }
     Command::Changed
 }
 
-/// Converts a 0-255 dialog transparency to the Top Bar's 0-100 percent.
-#[cfg_attr(not(feature = "topbar"), allow(dead_code))]
-fn transparency_percent(level: f32) -> i32 {
-    (level.clamp(0.0, 255.0) / 255.0 * 100.0).round() as i32
+/// The index of an encoding row label in [`ANSI_ENCODINGS`].
+fn ansi_index(label: &str) -> Option<usize> {
+    ANSI_ENCODINGS.iter().position(|entry| *entry == label)
+}
+
+/// The display label of an ANSI encoding index.
+#[cfg(feature = "topbar")]
+fn ansi_label(index: usize) -> &'static str {
+    ANSI_ENCODINGS
+        .get(index)
+        .copied()
+        .unwrap_or("ANSI Encoding")
+}
+
+/// Runs the menu commands that do not edit the dialog's options: web links,
+/// companion tools, ANSI encoding choices and mapping actions. Returns true
+/// when the command was handled.
+#[cfg(feature = "topbar")]
+#[must_use]
+pub fn run_common_command(
+    command: Command,
+    bar: &crate::topbar::AvroTopBarController,
+    path: Option<&std::path::Path>,
+) -> bool {
+    match command {
+        Command::OpenUrl(url) => {
+            let _ = crate::external::open_target(url);
+            true
+        }
+        Command::Launch(tool) => {
+            crate::external::launch_tool(tool);
+            true
+        }
+        Command::SetAnsiEncoding(index) => {
+            bar.window()
+                .set_ansi_encoding(i32::try_from(index).unwrap_or(0));
+            if let Some(path) = path
+                && let Err(error) = crate::settings_file::save_ansi_encoding(path, index)
+            {
+                eprintln!("ANSI encoding was not saved to {}: {error}", path.display());
+            }
+            true
+        }
+        Command::AnsiInformation(index) => {
+            crate::external::notice(
+                "ANSI Encoding",
+                &format!(
+                    "{}\n\nANSI mapping details are not included in this build.",
+                    ansi_label(index)
+                ),
+            );
+            true
+        }
+        Command::AnsiExport(index) => {
+            crate::external::notice(
+                "Export Mapping",
+                &format!(
+                    "Exporting the {} mapping is not included in this build.",
+                    ansi_label(index)
+                ),
+            );
+            true
+        }
+        Command::AnsiDelete(index) => {
+            crate::external::notice(
+                "Delete Mapping",
+                &format!(
+                    "Deleting the {} mapping is not included in this build.",
+                    ansi_label(index)
+                ),
+            );
+            true
+        }
+        Command::AnsiImport => {
+            crate::external::notice(
+                "Import Mapping",
+                "Importing ANSI mapping files is not included in this build.",
+            );
+            true
+        }
+        Command::AnsiLocate => {
+            let folder = std::env::var_os("PROGRAMDATA")
+                .map(std::path::PathBuf::from)
+                .map(|root| root.join("Avro Keyboard").join("AnsiMapping"));
+            match folder {
+                Some(folder) if folder.is_dir() && crate::external::open_path(&folder) => {}
+                _ => crate::external::notice(
+                    "Locate Mapping",
+                    "The ANSI mapping folder was not found.",
+                ),
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The dialog's 0-255 transparency level, rounded and clamped; the bar takes it
+/// as the layered window's alpha byte directly, as the original does.
+#[cfg_attr(not(any(feature = "topbar", test)), allow(dead_code))]
+fn transparency_level(level: f32) -> i32 {
+    level.round().clamp(0.0, 255.0) as i32
 }
 
 /// Pushes `options` into the running bar.
@@ -89,11 +271,69 @@ pub fn apply_to_bar(options: &AvroSettingsState, bar: &crate::topbar::AvroTopBar
     ui.set_fixed_old(options.fixed_typing_style == 1);
     ui.set_old_style_reph(options.enable_old_style_reph);
     ui.set_auto_vowel(options.enable_auto_vowel_forming);
+    ui.set_auto_fix_chandra(options.auto_fix_chandra_position);
     ui.set_bangla_number_pad(options.enable_bangla_in_numpad);
 
+    ui.set_show_hotkeys_on_menu(options.show_hotkeys_on_menu);
+    ui.set_hotkey_mode_switch(slint::SharedString::from(crate::hotkey::menu_shortcut(
+        &options.hotkey_mode_switch,
+    )));
+    ui.set_hotkey_spell_checker(slint::SharedString::from(crate::hotkey::menu_shortcut(
+        &options.hotkey_spell_checker,
+    )));
+    ui.set_hotkey_text_converter(slint::SharedString::from(crate::hotkey::menu_shortcut(
+        &options.hotkey_text_converter,
+    )));
+
     ui.set_semi_transparent(options.semi_transparent);
-    ui.set_transparency_percent(transparency_percent(options.transparency_level));
+    ui.set_transparency_level(transparency_level(options.transparency_level));
     bar.refresh_transparency();
+    crate::topbar_hotkeys::update_bindings(options);
+}
+
+/// Runs one global hotkey action against the bar. Returns true when the action
+/// changed `options`, so the caller must save them and refresh the dialog.
+#[cfg(feature = "topbar")]
+pub fn run_hotkey_action(
+    action: crate::topbar_hotkeys::HotkeyAction,
+    bar: &crate::topbar::AvroTopBarController,
+    options: &mut AvroSettingsState,
+) -> bool {
+    use crate::topbar_hotkeys::HotkeyAction;
+    match action {
+        HotkeyAction::ModeSwitch => {
+            bar.toggle_mode();
+            false
+        }
+        HotkeyAction::LayoutSwitch => {
+            bar.cycle_layout();
+            false
+        }
+        HotkeyAction::SpellChecker => {
+            crate::external::launch_tool(TOOL_SPELL_CHECKER);
+            false
+        }
+        HotkeyAction::TextConverter => {
+            crate::external::launch_tool(TOOL_TEXT_CONVERTER);
+            false
+        }
+        HotkeyAction::OutputToggle | HotkeyAction::UnicodeMode | HotkeyAction::AnsiMode => {
+            match action {
+                HotkeyAction::OutputToggle => options.output_as_ansi = !options.output_as_ansi,
+                HotkeyAction::UnicodeMode => {
+                    options.output_as_ansi = false;
+                    bar.set_bangla_mode(true);
+                }
+                HotkeyAction::AnsiMode => {
+                    options.output_as_ansi = true;
+                    bar.set_bangla_mode(true);
+                }
+                _ => {}
+            }
+            bar.apply_options(options);
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +371,9 @@ mod tests {
             }),
             ("Automatic Vowel Forming", |a, b| {
                 a.enable_auto_vowel_forming != b.enable_auto_vowel_forming
+            }),
+            ("Automatically fix Chandrabindu position", |a, b| {
+                a.auto_fix_chandra_position != b.auto_fix_chandra_position
             }),
             ("Bangla in NumberPad", |a, b| {
                 a.enable_bangla_in_numpad != b.enable_bangla_in_numpad
@@ -177,6 +420,7 @@ mod tests {
         for (label, page) in [
             ("Options...", GENERAL),
             ("Avro Phonetic Options", PHONETIC),
+            ("Edit/Import Auto Correct entries...", PHONETIC),
             ("Fixed Keyboard Layout Options", FIXED),
         ] {
             let mut options = AvroSettingsState::default();
@@ -190,16 +434,84 @@ mod tests {
     }
 
     #[test]
+    fn web_entries_open_their_avro_addresses() {
+        for (label, url) in [
+            ("Check for Update", URL_UPDATE),
+            ("Resources Management", URL_RESOURCES),
+            ("Free Bangla Fonts...", URL_FONTS),
+            ("www.OmicronLab.com", URL_OMICRONLAB),
+            ("Avro Community on Telegram", URL_TELEGRAM),
+            ("Avro Community on Facebook", URL_FACEBOOK),
+        ] {
+            let mut options = AvroSettingsState::default();
+            assert_eq!(
+                menu_command(label, &mut options),
+                Command::OpenUrl(url),
+                "{label}"
+            );
+            assert_eq!(options, AvroSettingsState::default(), "{label}");
+        }
+        assert!(URL_FONTS.contains("omicronlab.com/go.php?id=4"));
+        assert!(URL_OMICRONLAB.contains("omicronlab.com/go.php?id=2"));
+    }
+
+    #[test]
+    fn tool_entries_ask_the_shell_to_launch() {
+        for (label, tool) in [
+            ("Avro Text Converter", TOOL_TEXT_CONVERTER),
+            ("Keyboard Layout Editor", TOOL_LAYOUT_EDITOR),
+            ("Skin Designer", TOOL_SKIN_DESIGNER),
+            ("Spell checker...", TOOL_SPELL_CHECKER),
+        ] {
+            let mut options = AvroSettingsState::default();
+            assert_eq!(
+                menu_command(label, &mut options),
+                Command::Launch(tool),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_encoding_rows_and_mapping_actions_have_their_own_commands() {
+        let mut options = AvroSettingsState::default();
+        for (index, label) in ANSI_ENCODINGS.iter().enumerate() {
+            assert_eq!(
+                menu_command(label, &mut options),
+                Command::SetAnsiEncoding(index),
+                "{label}"
+            );
+            assert_eq!(
+                menu_command(&format!("Information: {label}"), &mut options),
+                Command::AnsiInformation(index),
+                "{label}"
+            );
+            assert_eq!(
+                menu_command(&format!("Export Mapping: {label}"), &mut options),
+                Command::AnsiExport(index),
+                "{label}"
+            );
+            assert_eq!(
+                menu_command(&format!("Delete Mapping: {label}"), &mut options),
+                Command::AnsiDelete(index),
+                "{label}"
+            );
+        }
+        assert_eq!(
+            menu_command("Import Mapping...", &mut options),
+            Command::AnsiImport
+        );
+        assert_eq!(
+            menu_command("Locate Mapping...", &mut options),
+            Command::AnsiLocate
+        );
+        assert_eq!(options, AvroSettingsState::default());
+    }
+
+    #[test]
     fn a_label_the_options_do_not_own_is_left_to_the_shell() {
         let mut options = AvroSettingsState::default();
-        for label in [
-            "About current keyboard layout...",
-            "Avro Text Converter",
-            "Check for Update",
-            "Spell checker...",
-            "",
-            "options...",
-        ] {
+        for label in ["About current keyboard layout...", "", "options..."] {
             assert_eq!(menu_command(label, &mut options), Command::Other, "{label}");
             assert_eq!(options, AvroSettingsState::default(), "{label}");
         }
@@ -210,6 +522,7 @@ mod tests {
         let labels = [
             "Options...",
             "Avro Phonetic Options",
+            "Edit/Import Auto Correct entries...",
             "Fixed Keyboard Layout Options",
             "Show Preview Window",
             "Dictionary mode",
@@ -224,25 +537,41 @@ mod tests {
             "Old Style Typing",
             "Old Style Reph",
             "Automatic Vowel Forming",
+            "Automatically fix Chandrabindu position",
             "Bangla in NumberPad",
             "Output as Unicode",
             "Output as ANSI",
             "Ignore CapsLock for Bangla typing",
+            "Check for Update",
+            "Resources Management",
+            "Free Bangla Fonts...",
+            "www.OmicronLab.com",
+            "Avro Community on Telegram",
+            "Avro Community on Facebook",
+            "Avro Text Converter",
+            "Keyboard Layout Editor",
+            "Skin Designer",
+            "Spell checker...",
+            "Import Mapping...",
+            "Locate Mapping...",
         ];
         let mut seen = labels.to_vec();
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), labels.len());
-        for label in labels {
+        for label in labels.into_iter().chain(ANSI_ENCODINGS) {
             let mut options = AvroSettingsState::default();
             assert_ne!(menu_command(label, &mut options), Command::Other, "{label}");
         }
     }
 
     #[test]
-    fn transparency_is_scaled_to_the_bars_percent() {
-        assert_eq!(transparency_percent(0.0), 0);
-        assert_eq!(transparency_percent(255.0), 100);
-        assert_eq!(transparency_percent(80.0), 31);
+    fn transparency_is_the_dialogs_level_clamped_to_an_alpha_byte() {
+        assert_eq!(transparency_level(0.0), 0);
+        assert_eq!(transparency_level(80.0), 80);
+        assert_eq!(transparency_level(180.4), 180);
+        assert_eq!(transparency_level(255.0), 255);
+        assert_eq!(transparency_level(300.0), 255);
+        assert_eq!(transparency_level(-5.0), 0);
     }
 }

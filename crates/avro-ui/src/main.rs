@@ -1,13 +1,14 @@
 //! The floating Top Bar, as a runnable window (`docs/DECISIONS.md` R-D46).
 //!
 //! ```text
-//! cargo run -p avro-ui --features topbar --bin avro-topbar
+//! cargo run -p avro-ui --features topbar,settings --bin avro-topbar
 //! ```
 //!
 //! It needs the `topbar` feature because a shell that only blits the candidate
-//! card must not link a windowing toolkit. The binary is a demo and a manual
-//! check of the bar: it prints what each control reports and leaves the engine
-//! to a real shell.
+//! card must not link a windowing toolkit. With the `settings` feature the
+//! Options dialog, shared settings file and global hotkeys are attached; without
+//! it the bar still runs with an in-memory copy of the same options and saves
+//! them to the shell's settings file.
 //!
 //! `--report-menus` prints the layout menu's geometry without opening a window,
 //! which is how the numbers the `.slint` file computes can be checked on a
@@ -63,22 +64,128 @@ fn main() -> Result<(), slint::PlatformError> {
 
     #[cfg(feature = "settings")]
     avro_ui::shell::bind_session(&controller, &dialog, avro_ui::topbar::settings_file());
+
     #[cfg(not(feature = "settings"))]
-    bind_session(&controller);
+    bind_standalone(&controller);
 
     controller.bind_launchers(
-        || println!("Layout Viewer"),
-        || println!("Avro Mouse"),
-        || println!("Web"),
-        || println!("Help"),
-        || println!("Locate Keyboard Layout"),
+        || avro_ui::external::launch_tool(avro_ui::external::TOOL_LAYOUT_VIEWER),
+        || avro_ui::external::launch_tool(avro_ui::external::TOOL_AVRO_MOUSE),
+        || {
+            let _ = avro_ui::external::open_target(avro_ui::shell_options::URL_OMICRONLAB);
+        },
+        || {
+            let _ = avro_ui::external::open_target(avro_ui::shell_options::URL_TELEGRAM);
+        },
+        || avro_ui::external::launch_tool("Locate Keyboard Layout"),
     );
-
-    #[cfg(not(feature = "settings"))]
-    controller.bind_menu_commands(|command| println!("Menu => {command}"));
-    controller.bind_tray(|| println!("Jump to system tray"));
+    controller.bind_tray(|| {
+        avro_ui::external::notice(
+            "Avro Keyboard",
+            "The system tray icon is not included in this build.",
+        );
+    });
 
     controller.run()
+}
+
+/// Runs the bar without the Options dialog feature: the same menu commands
+/// update an in-memory record and the settings file, and the hotkeys work.
+#[cfg(not(feature = "settings"))]
+fn bind_standalone(controller: &Rc<AvroTopBarController>) {
+    use std::cell::RefCell;
+
+    use avro_ui::settings_file::{self, AvroSettingsState};
+    use avro_ui::shell_options::{self, Command};
+
+    let options = Rc::new(RefCell::new(AvroSettingsState::default()));
+    let path = avro_ui::topbar::settings_file();
+    if let Some(path) = &path {
+        *options.borrow_mut() = settings_file::load(path);
+        let encoding = settings_file::load_ansi_encoding(path);
+        controller
+            .window()
+            .set_ansi_encoding(i32::try_from(encoding).unwrap_or(0));
+    }
+    controller.apply_options(&options.borrow());
+
+    controller.bind_session_callbacks(
+        |is_bangla| {
+            println!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
+        },
+        |layout| println!("Layout => {layout}"),
+        {
+            let options = Rc::clone(&options);
+            let path = path.clone();
+            move |unicode| {
+                println!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
+                let mut options = options.borrow_mut();
+                options.output_as_ansi = !unicode;
+                if let Some(path) = &path {
+                    let _ = settings_file::save(path, &options);
+                }
+            }
+        },
+        {
+            let options = Rc::clone(&options);
+            let path = path.clone();
+            move |ignore_caps| {
+                println!("Ignore CapsLock => {ignore_caps}");
+                let mut options = options.borrow_mut();
+                options.ignore_caps_lock = ignore_caps;
+                if let Some(path) = &path {
+                    let _ = settings_file::save(path, &options);
+                }
+            }
+        },
+    );
+
+    {
+        let bar = Rc::clone(controller);
+        let options = Rc::clone(&options);
+        let path = path.clone();
+        controller.bind_menu_commands(move |label| {
+            let command = {
+                let mut options = options.borrow_mut();
+                shell_options::menu_command(&label, &mut options)
+            };
+            match command {
+                Command::Changed => {
+                    let options = options.borrow();
+                    bar.apply_options(&options);
+                    if let Some(path) = &path {
+                        let _ = settings_file::save(path, &options);
+                    }
+                }
+                Command::OpensSettings(_) => {
+                    avro_ui::external::notice(
+                        "Avro Keyboard",
+                        "The Options dialog is not included in this build. Build with --features topbar,settings.",
+                    );
+                }
+                command => {
+                    if !shell_options::run_common_command(command, &bar, path.as_deref()) {
+                        println!("Menu => {label}");
+                    }
+                }
+            }
+        });
+    }
+
+    let weak_bar = Rc::downgrade(controller);
+    let hotkey_options = Rc::clone(&options);
+    let hotkey_path = path;
+    let _ = avro_ui::topbar_hotkeys::install(move |action| {
+        let Some(bar) = weak_bar.upgrade() else {
+            return;
+        };
+        let mut options = hotkey_options.borrow_mut();
+        if avro_ui::shell_options::run_hotkey_action(action, &bar, &mut options)
+            && let Some(path) = &hotkey_path
+        {
+            let _ = settings_file::save(path, &options);
+        }
+    });
 }
 
 /// `--report-menus`: the layout menu's geometry, without a window.
@@ -144,22 +251,4 @@ fn open_settings_page(args: &[String]) -> Option<i32> {
         .and_then(|value| value.parse::<i32>().ok())
         .unwrap_or_default();
     Some(page.clamp(0, 6))
-}
-
-/// Prints what the bar reports, when no Options dialog is built in.
-///
-/// With the dialog on (`shell::bind_session`) the two events that are also
-/// options are written to the settings file instead of only printed.
-#[cfg(not(feature = "settings"))]
-fn bind_session(controller: &Rc<AvroTopBarController>) {
-    controller.bind_session_callbacks(
-        |is_bangla| {
-            println!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
-        },
-        |layout| println!("Layout => {layout}"),
-        |unicode| {
-            println!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
-        },
-        |ignore_caps| println!("Ignore CapsLock => {ignore_caps}"),
-    );
 }

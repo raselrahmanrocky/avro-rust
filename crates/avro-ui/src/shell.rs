@@ -2,7 +2,8 @@
 //!
 //! The dialog owns the options, the bar is a view of them, and the Tools menu is
 //! a second way to change them. Nothing polls: Apply writes the file and pushes
-//! the state into the bar, and a Tools menu switch changes the same state.
+//! the state into the bar, and a Tools menu switch changes the same state. The
+//! global hotkeys change the same record through one small action handler.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -10,12 +11,13 @@ use std::rc::Rc;
 use slint::ComponentHandle as _;
 
 use crate::settings::{self, SettingsWindow};
-use crate::settings_file::AvroSettingsState;
+use crate::settings_file::{self, AvroSettingsState};
 use crate::shell_options::{self, Command};
 use crate::topbar::AvroTopBarController;
+use crate::topbar_hotkeys;
 
-/// Creates the dialog, loads the options into it and into the bar, and wires the
-/// menu to it.
+/// Creates the dialog, loads the options into it and into the bar, wires the
+/// menu, the dialog links and the global hotkeys to it.
 ///
 /// # Errors
 ///
@@ -30,15 +32,21 @@ pub fn attach(
         settings::load(&dialog, path);
     }
     controller.apply_options(&settings::collect(&dialog));
-
-    if let Some(path) = path.clone() {
-        let bar = Rc::clone(controller);
-        settings::bind_settings(&dialog, path, move |options| bar.apply_options(&options));
+    if let Some(path) = &path {
+        let encoding = settings_file::load_ansi_encoding(path);
+        controller
+            .window()
+            .set_ansi_encoding(i32::try_from(encoding).unwrap_or(0));
     }
+
+    let bar = Rc::clone(controller);
+    settings::bind_settings(&dialog, path.clone(), move |options| {
+        bar.apply_options(&options);
+    });
 
     let enabled = dialog.as_weak();
     let bar = Rc::clone(controller);
-    let menu_path = path;
+    let menu_path = path.clone();
     controller.bind_menu_commands(move |label| {
         let Some(ui) = enabled.upgrade() else {
             return;
@@ -54,11 +62,46 @@ pub fn attach(
                 bar.apply_options(&options);
                 save(menu_path.as_deref(), &options);
             }
-            Command::Other => println!("Menu => {label}"),
+            command => {
+                if !shell_options::run_common_command(command, &bar, menu_path.as_deref()) {
+                    println!("Menu => {label}");
+                }
+            }
         }
     });
 
+    bind_global_hotkeys(controller, &dialog, path);
+
     Ok(dialog)
+}
+
+/// Connects the Options dialog's capture state and the running bar to the
+/// global keyboard hook.
+///
+/// The hook pauses while a hotkey field is recording so the key combination
+/// reaches the dialog instead of firing the old action.
+fn bind_global_hotkeys(
+    controller: &Rc<AvroTopBarController>,
+    dialog: &SettingsWindow,
+    path: Option<PathBuf>,
+) {
+    dialog.on_hotkey_capture_active(move |active| {
+        topbar_hotkeys::set_suspended(active);
+    });
+
+    let weak_dialog = dialog.as_weak();
+    let weak_bar = Rc::downgrade(controller);
+    let hotkey_path = path;
+    let _ = topbar_hotkeys::install(move |action| {
+        let (Some(bar), Some(ui)) = (weak_bar.upgrade(), weak_dialog.upgrade()) else {
+            return;
+        };
+        let mut options = settings::collect(&ui);
+        if shell_options::run_hotkey_action(action, &bar, &mut options) {
+            settings::apply(&ui, &options);
+            save(hotkey_path.as_deref(), &options);
+        }
+    });
 }
 
 /// Prints what the bar reports, and writes the two events that are options.
@@ -117,6 +160,7 @@ fn save(path: Option<&Path>, options: &AvroSettingsState) {
 mod tests {
     use std::rc::Rc;
 
+    use slint::SharedString;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, PlatformError, WindowAdapter};
 
@@ -159,9 +203,21 @@ mod tests {
             "the menu did not write the settings file",
         );
 
+        // The missing Avro menu switches are wired to the same record.
+        bar.window()
+            .invoke_menu_command(String::from("Automatically fix Chandrabindu position").into());
+        assert!(!bar.window().get_auto_fix_chandra());
+        assert!(!settings::collect(&dialog).auto_fix_chandra_position);
+        assert!(!settings_file::load(&path).auto_fix_chandra_position);
+
         bar.window()
             .invoke_menu_command(String::from("Fixed Keyboard Layout Options").into());
         assert_eq!(dialog.get_active_tab(), shell_options::FIXED);
+
+        dialog.set_active_tab(0);
+        bar.window()
+            .invoke_menu_command(String::from("Edit/Import Auto Correct entries...").into());
+        assert_eq!(dialog.get_active_tab(), shell_options::PHONETIC);
 
         let mut options = settings::collect(&dialog);
         options.ignore_caps_lock = false;
@@ -169,9 +225,76 @@ mod tests {
         bar.apply_options(&options);
         assert!(!bar.window().get_ignore_capslock());
 
+        // Transparency reaches the bar as the dialog's 0-255 level directly.
+        options.semi_transparent = true;
+        options.transparency_level = 120.0;
+        settings::apply(&dialog, &options);
+        bar.apply_options(&options);
+        assert_eq!(bar.window().get_transparency_level(), 120);
+        assert!(bar.window().get_semi_transparent());
+
+        // Capturing a hotkey writes the dialog field; a conflict clears the
+        // other feature and says so in the status line.
+        dialog.invoke_hotkey_captured(
+            1,
+            SharedString::from("\u{F70F}"),
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(settings::collect(&dialog).hotkey_mode_switch, "F12");
+        assert_eq!(dialog.get_status_text(), "Hotkey set to F12.");
+        dialog.invoke_hotkey_captured(
+            2,
+            SharedString::from("\u{F70F}"),
+            false,
+            false,
+            false,
+            false,
+        );
+        let collected = settings::collect(&dialog);
+        assert_eq!(collected.hotkey_output_toggle, "F12");
+        assert_eq!(collected.hotkey_mode_switch, "");
+        assert!(dialog.get_status_text().contains("conflict"));
+
+        // Applying saves the captured hotkeys and reports it.
+        dialog.invoke_apply_settings();
+        assert_eq!(dialog.get_status_text(), "Settings saved.");
+        let saved = settings_file::load(&path);
+        assert_eq!(saved.hotkey_output_toggle, "F12");
+        assert_eq!(saved.hotkey_mode_switch, "");
+
+        // The menu shortcuts show the configured text when the option is on.
         bar.window()
             .invoke_menu_command(String::from("Options...").into());
         assert_eq!(dialog.get_active_tab(), shell_options::GENERAL);
+
+        // A global hotkey action changes the same record and the bar.
+        let mut options = settings::collect(&dialog);
+        options.output_as_ansi = false;
+        assert!(shell_options::run_hotkey_action(
+            crate::topbar_hotkeys::HotkeyAction::AnsiMode,
+            &bar,
+            &mut options,
+        ));
+        assert!(options.output_as_ansi);
+        assert!(!bar.window().get_output_unicode());
+
+        // Selecting an ANSI encoding updates the check mark and is saved.
+        bar.window()
+            .invoke_menu_command(String::from("V2 (Bijoy Modern)").into());
+        assert_eq!(bar.window().get_ansi_encoding(), 1);
+        assert_eq!(settings_file::load_ansi_encoding(&path), 1);
+
+        // Cancel throws away unapplied edits and releases capture.
+        let mut unsaved = settings::collect(&dialog);
+        unsaved.show_preview_window = false;
+        settings::apply(&dialog, &unsaved);
+        dialog.set_capturing_hotkey(3);
+        dialog.invoke_cancel_clicked();
+        assert!(settings::collect(&dialog).show_preview_window);
+        assert_eq!(dialog.get_capturing_hotkey(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

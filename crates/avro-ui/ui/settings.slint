@@ -485,9 +485,11 @@ component SliderRow inherits HorizontalLayout {
     in property <int> minimum: 0;
     in property <int> maximum: 255;
     in property <bool> percent: false;
+    in property <bool> enabled: true;
     callback changed(int);
 
     spacing: 12px;
+    opacity: root.enabled ? 1 : 0.45;
 
     Label {
         text: root.text;
@@ -535,7 +537,8 @@ component SliderRow inherits HorizontalLayout {
         }
 
         slider-touch := TouchArea {
-            mouse-cursor: pointer;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
 
             clicked => {
                 root.value = clamp(
@@ -561,6 +564,95 @@ component SliderRow inherits HorizontalLayout {
         max-width: 28px;
         horizontal-alignment: right;
         text: (root.percent ? root.value + "%" : root.value);
+    }
+}
+
+/// A THotKey-style hotkey box: click to start capturing, then press the
+/// combination. The parent owns which field is capturing; the field focuses
+/// its FocusScope whenever `capturing` turns on and reports every key press.
+component HotkeyField inherits Rectangle {
+    in-out property <string> value: "";
+    in property <bool> capturing: false;
+    callback capture-started();
+    callback capture-cancelled();
+    callback captured(string, bool, bool, bool, bool);
+
+    min-width: 200px;
+    max-width: 200px;
+    min-height: 26px;
+    max-height: 26px;
+    border-radius: 4px;
+    background: AppTheme.control-bg;
+    border-width: 1px;
+    border-color: root.capturing
+        ? AppTheme.accent-bg
+        : (box.has-hover ? AppTheme.text-secondary : AppTheme.control-border);
+
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 100%;
+        text: root.capturing ? "Press a key combination..." : (root.value == "" ? "None" : root.value);
+        color: root.capturing
+            ? AppTheme.accent-bg
+            : (root.value == "" ? AppTheme.text-secondary : AppTheme.text-primary);
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    scope := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (!root.capturing) {
+                return EventResult.reject;
+            }
+            if (event.repeat) {
+                return EventResult.accept;
+            }
+            root.captured(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+            return EventResult.accept;
+        }
+
+        key-released(event) => {
+            if (root.capturing) {
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        // A click on the Help button or leaving the window must not leave the
+        // field waiting for a key with the system hook still paused.
+        focus-lost(reason) => {
+            if (root.capturing) {
+                root.capture-cancelled();
+            }
+        }
+    }
+
+    changed capturing => {
+        if (root.capturing) {
+            scope.focus();
+        } else {
+            scope.clear-focus();
+        }
+    }
+
+    box := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.capturing) {
+                root.capture-cancelled();
+            } else {
+                root.capture-started();
+            }
+        }
     }
 }
 
@@ -598,17 +690,16 @@ export global Settings {
     in-out property <bool> include-beta-updates: false;
     in-out property <int> close-button-mode: 2;
 
-    // Interface (3)
+    // Interface (2)
     in-out property <bool> semi-transparent: true;
     in-out property <int> transparency-level: 80;
-    in-out property <int> selected-skin-idx: 0;
 
-    // Global Hotkeys (5)
-    in-out property <int> hotkey-mode-switch: 0;
-    in-out property <int> hotkey-output-toggle: 0;
-    in-out property <int> hotkey-spell-checker: 0;
-    in-out property <int> hotkey-text-converter: 0;
-    in-out property <int> hotkey-layout-switcher: 0;
+    // Global Hotkeys (5) — display text of the stored combinations
+    in-out property <string> hotkey-mode-switch: "F9";
+    in-out property <string> hotkey-output-toggle: "F8";
+    in-out property <string> hotkey-spell-checker: "F7";
+    in-out property <string> hotkey-text-converter: "Ctrl + Alt + T";
+    in-out property <string> hotkey-layout-switcher: "Ctrl + Alt + L";
 
     // Locale/Language (2)
     in-out property <bool> auto-change-input-locale: false;
@@ -749,6 +840,8 @@ export component SettingsWindow inherits Window {
     in property <bool> native-chrome: false;
     in-out property <int> active-tab <=> Settings.active-tab;
     in-out property <string> status-text: "";
+    /// Which hotkey field (1..5) is capturing a key, or 0 for none.
+    in-out property <int> capturing-hotkey: 0;
     out property <length> design-width: 610px;
     out property <length> design-height: root.native-chrome ? 404px : 434px;
 
@@ -757,9 +850,17 @@ export component SettingsWindow inherits Window {
     callback cancel-clicked();
     callback open-help();
     callback close-requested();
-    callback about-skin();
     callback install-locale();
     callback edit-autocorrect();
+    callback hotkey-capture-active(bool);
+    callback hotkey-captured(int, string, bool, bool, bool, bool);
+
+    function stop-capture() {
+        if (root.capturing-hotkey != 0) {
+            root.capturing-hotkey = 0;
+            root.hotkey-capture-active(false);
+        }
+    }
 
     Rectangle {
         background: AppTheme.window-bg;
@@ -822,6 +923,7 @@ export component SettingsWindow inherits Window {
                     min-height: 25px;
                     max-height: 25px;
                     clicked => {
+                        root.stop-capture();
                         root.open-help();
                     }
                 }
@@ -852,6 +954,7 @@ export component SettingsWindow inherits Window {
                             label: tab;
                             selected: Settings.active-tab == i;
                             clicked => {
+                                root.stop-capture();
                                 Settings.active-tab = i;
                             }
                         }
@@ -994,47 +1097,62 @@ export component SettingsWindow inherits Window {
                             SliderRow {
                                 text: "Transparency level (0-255):";
                                 value <=> Settings.transparency-level;
+                                enabled: Settings.semi-transparent;
                             }
 
                             FluentGroupBox {
-                                title: "Interface Skin";
+                                title: "Top Bar Preview";
 
-                                HorizontalLayout {
-                                    spacing: 12px;
-
-                                    Label {
-                                        text: "Select skin:";
-                                        min-width: 64px;
-                                        max-width: 64px;
-                                    }
-
-                                    FluentComboBox {
-                                        model: ["None", "Avro Classic", "Aero7 dark", "iAvro"];
-                                        current-index <=> Settings.selected-skin-idx;
-                                        focused-border: true;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                Label {
-                                    text: "Preview:";
+                                Muted {
+                                    text: "Preview of the bar at rest. The preview uses the transparency level above while the bar is idle.";
                                 }
 
                                 Rectangle {
-                                    min-height: 52px;
-                                    max-height: 52px;
+                                    min-height: 54px;
+                                    max-height: 54px;
                                     background: AppTheme.preview-bg;
                                     border-width: 1px;
                                     border-color: AppTheme.card-border;
                                     border-radius: 6px;
 
-                                    Image {
+                                    preview-bar := Rectangle {
                                         x: 8px;
-                                        y: (parent.height - self.height) / 2;
+                                        y: 11px;
                                         width: 285px;
                                         height: 30px;
-                                        image-rendering: pixelated;
-                                        source: @image-url("");
+                                        opacity: Settings.semi-transparent
+                                            ? clamp(Settings.transparency-level * 1.0 / 255.0, 0.15, 1.0)
+                                            : 1.0;
+
+                                        Image {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: 285px;
+                                            height: 30px;
+                                            source: @image-url("images/Default/background.svg");
+                                        }
+
+                                        Image {
+                                            x: 3px;
+                                            y: 0px;
+                                            width: 30px;
+                                            height: 30px;
+                                            source: @image-url("images/Default/avro-logo.svg");
+                                        }
+
+                                        Text {
+                                            x: 35px;
+                                            y: 0px;
+                                            width: 55px;
+                                            height: 22px;
+                                            text: "বাংলা";
+                                            color: #f4f8ff;
+                                            font-family: "Tahoma";
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
 
@@ -1054,18 +1172,6 @@ export component SettingsWindow inherits Window {
                                         current-index <=> AppTheme.theme-mode;
                                         min-width: 160px;
                                         max-width: 160px;
-                                    }
-
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                    }
-
-                                    FluentButton {
-                                        text: "About this skin...";
-                                        max-height: 24px;
-                                        clicked => {
-                                            root.about-skin();
-                                        }
                                     }
                                 }
                             }
@@ -1087,11 +1193,19 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: start;
 
-                                    FluentComboBox {
-                                        model: ["F9", "F12", "Ctrl + Space"];
-                                        current-index <=> Settings.hotkey-mode-switch;
-                                        bold-text: true;
-                                        width: 185px;
+                                    HotkeyField {
+                                        value <=> Settings.hotkey-mode-switch;
+                                        capturing: root.capturing-hotkey == 1;
+                                        capture-started => {
+                                            root.capturing-hotkey = 1;
+                                            root.hotkey-capture-active(true);
+                                        }
+                                        capture-cancelled => {
+                                            root.stop-capture();
+                                        }
+                                        captured(text, c, a, s, w) => {
+                                            root.hotkey-captured(1, text, c, a, s, w);
+                                        }
                                     }
                                 }
                             }
@@ -1108,11 +1222,19 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: start;
 
-                                    FluentComboBox {
-                                        model: ["F8", "F10", "Ctrl + Alt + B"];
-                                        current-index <=> Settings.hotkey-output-toggle;
-                                        bold-text: true;
-                                        width: 185px;
+                                    HotkeyField {
+                                        value <=> Settings.hotkey-output-toggle;
+                                        capturing: root.capturing-hotkey == 2;
+                                        capture-started => {
+                                            root.capturing-hotkey = 2;
+                                            root.hotkey-capture-active(true);
+                                        }
+                                        capture-cancelled => {
+                                            root.stop-capture();
+                                        }
+                                        captured(text, c, a, s, w) => {
+                                            root.hotkey-captured(2, text, c, a, s, w);
+                                        }
                                     }
                                 }
                             }
@@ -1129,11 +1251,19 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: start;
 
-                                    FluentComboBox {
-                                        model: ["F7", "F6", "Ctrl + Alt + S"];
-                                        current-index <=> Settings.hotkey-spell-checker;
-                                        bold-text: true;
-                                        width: 185px;
+                                    HotkeyField {
+                                        value <=> Settings.hotkey-spell-checker;
+                                        capturing: root.capturing-hotkey == 3;
+                                        capture-started => {
+                                            root.capturing-hotkey = 3;
+                                            root.hotkey-capture-active(true);
+                                        }
+                                        capture-cancelled => {
+                                            root.stop-capture();
+                                        }
+                                        captured(text, c, a, s, w) => {
+                                            root.hotkey-captured(3, text, c, a, s, w);
+                                        }
                                     }
                                 }
                             }
@@ -1150,11 +1280,19 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: start;
 
-                                    FluentComboBox {
-                                        model: ["Ctrl + Alt + T", "Ctrl + Shift + T", "F11"];
-                                        current-index <=> Settings.hotkey-text-converter;
-                                        bold-text: true;
-                                        width: 185px;
+                                    HotkeyField {
+                                        value <=> Settings.hotkey-text-converter;
+                                        capturing: root.capturing-hotkey == 4;
+                                        capture-started => {
+                                            root.capturing-hotkey = 4;
+                                            root.hotkey-capture-active(true);
+                                        }
+                                        capture-cancelled => {
+                                            root.stop-capture();
+                                        }
+                                        captured(text, c, a, s, w) => {
+                                            root.hotkey-captured(4, text, c, a, s, w);
+                                        }
                                     }
                                 }
                             }
@@ -1171,11 +1309,19 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: start;
 
-                                    FluentComboBox {
-                                        model: ["Ctrl + Alt + L", "Alt + Shift", "Ctrl + Shift"];
-                                        current-index <=> Settings.hotkey-layout-switcher;
-                                        bold-text: true;
-                                        width: 185px;
+                                    HotkeyField {
+                                        value <=> Settings.hotkey-layout-switcher;
+                                        capturing: root.capturing-hotkey == 5;
+                                        capture-started => {
+                                            root.capturing-hotkey = 5;
+                                            root.hotkey-capture-active(true);
+                                        }
+                                        capture-cancelled => {
+                                            root.stop-capture();
+                                        }
+                                        captured(text, c, a, s, w) => {
+                                            root.hotkey-captured(5, text, c, a, s, w);
+                                        }
                                     }
                                 }
                             }
@@ -1247,6 +1393,7 @@ export component SettingsWindow inherits Window {
                                     min-height: 26px;
                                     max-height: 26px;
                                     clicked => {
+                                        root.stop-capture();
                                         root.install-locale();
                                     }
                                 }
@@ -1383,6 +1530,7 @@ export component SettingsWindow inherits Window {
                                         min-height: 25px;
                                         max-height: 25px;
                                         clicked => {
+                                            root.stop-capture();
                                             root.edit-autocorrect();
                                         }
                                     }
@@ -1635,6 +1783,7 @@ export component SettingsWindow inherits Window {
                         max-width: 74px;
                         max-height: 24px;
                         clicked => {
+                            root.stop-capture();
                             root.apply-settings();
                             root.ok-clicked();
                         }
@@ -1646,6 +1795,7 @@ export component SettingsWindow inherits Window {
                         max-width: 74px;
                         max-height: 24px;
                         clicked => {
+                            root.stop-capture();
                             root.cancel-clicked();
                         }
                     }
@@ -1656,6 +1806,7 @@ export component SettingsWindow inherits Window {
                         max-width: 74px;
                         max-height: 24px;
                         clicked => {
+                            root.stop-capture();
                             root.apply-settings();
                         }
                     }

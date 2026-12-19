@@ -7,8 +7,9 @@
 //! has no per-window opacity property and does not hand out the native handle,
 //! so this module does both halves itself:
 //!
-//! * [`alpha_for`] turns the stored **percentage** into the 0–255 alpha
-//!   `LWA_ALPHA` takes. It is pure, so every value is testable on any platform.
+//! * [`alpha_for`] clamps the stored 0–255 transparency level to the alpha
+//!   `LWA_ALPHA` takes directly, as the original's `AlphaBlendValue` does. It is
+//!   pure, so every value is testable on any platform.
 //! * [`apply`] finds this process's bar window **by its title** and sets that
 //!   alpha. Finding it by title is deliberate: it avoids a private Slint API and
 //!   a `windows`-crate dependency, and the title is this crate's own string
@@ -24,18 +25,14 @@
 /// The title this crate gives its bar window, which is how [`apply`] finds it.
 pub const WINDOW_TITLE: &str = "Avro Top Bar";
 
-/// The alpha `LWA_ALPHA` wants for a stored percentage.
+/// The alpha `LWA_ALPHA` wants for a stored 0–255 level.
 ///
-/// The original stores 0–100 (`TopBarTransparencyLevel = 80` means 80 %), and
-/// `LWA_ALPHA` takes 0–255 with 255 fully opaque. The percentage is clamped, so a
-/// hand-edited settings file cannot make the bar invisible or ask for more than
-/// opaque: 0 % is the floor because a bar a user cannot see is a bar they cannot
-/// find again.
+/// The original stores `TopBarTransparencyLevel = 80` and assigns it straight to
+/// `AlphaBlendValue`, so the dialog's 0–255 slider is already the alpha byte:
+/// 0 is clear and 255 is fully opaque.
 #[must_use]
-pub fn alpha_for(percent: u8) -> u8 {
-    let percent = percent.min(100);
-    // Round to nearest so 80 % is 204 and 50 % is 128, not 127 or 203.
-    u8::try_from((u16::from(percent) * 255 + 50) / 100).unwrap_or(255)
+pub fn alpha_for(level: u8) -> u8 {
+    level
 }
 
 /// The opacity a bar should have right now.
@@ -45,11 +42,11 @@ pub fn alpha_for(percent: u8) -> u8 {
 /// fade switched off, which is why this is one function instead of a condition
 /// written at each call site.
 #[must_use]
-pub fn alpha_for_state(active: bool, fade: bool, percent: u8) -> u8 {
+pub fn alpha_for_state(active: bool, fade: bool, level: u8) -> u8 {
     if active || !fade {
         255
     } else {
-        alpha_for(percent)
+        alpha_for(level)
     }
 }
 
@@ -204,14 +201,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_percentage_becomes_the_alpha_lwa_alpha_takes() {
-        // The two ends are exact, and the original's own 80 % is 204.
+    fn the_level_is_the_alpha_lwa_alpha_takes() {
         assert_eq!(alpha_for(0), 0);
-        assert_eq!(alpha_for(100), 255);
-        assert_eq!(alpha_for(80), 204);
-        assert_eq!(alpha_for(50), 128);
-        // Above 100 is clamped, never 300.
-        assert_eq!(alpha_for(200), 255);
+        assert_eq!(alpha_for(80), 80);
+        assert_eq!(alpha_for(204), 204);
+        assert_eq!(alpha_for(255), 255);
     }
 
     #[test]
@@ -225,18 +219,18 @@ mod tests {
         );
         assert_eq!(
             alpha_for_state(false, true, 80),
-            alpha_for(80),
+            80,
             "inactive and fading: the stored level"
         );
     }
 
     #[test]
-    fn the_percentage_is_monotonic() {
+    fn the_level_is_monotonic() {
         // A slider must never look like it went backwards.
         let mut previous = 0;
-        for percent in 0..=100_u8 {
-            let alpha = alpha_for(percent);
-            assert!(alpha >= previous, "{percent} % went down");
+        for level in 0..=255_u8 {
+            let alpha = alpha_for(level);
+            assert!(alpha >= previous, "{level} went down");
             previous = alpha;
         }
     }

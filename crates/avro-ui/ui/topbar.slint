@@ -35,6 +35,8 @@ import { AboutSlint, ScrollView } from "std-widgets.slint";
 /// One row of a Windows-style popup menu.
 component MenuRow inherits Rectangle {
     in property <string> label;
+    /// The configured hotkey shown at the right edge, empty when not shown.
+    in property <string> shortcut: "";
     in property <bool> has-check: false;
     in property <bool> checked: false;
     /// Draws the arrow that says this row opens a submenu.
@@ -46,6 +48,8 @@ component MenuRow inherits Rectangle {
     /// The pointer arrived on this row. The parent uses it to open a submenu
     /// after a delay, the way Windows does.
     callback hovered();
+    /// The pointer left this row. A delayed submenu uses it to cancel.
+    callback unhovered();
 
     // A row keeps its own height: inside a VerticalLayout the children stretch
     // to fill the popup, and a fixed height would be ignored and clipped. 22 px
@@ -72,17 +76,28 @@ component MenuRow inherits Rectangle {
 
         Text {
             text: root.label;
+            horizontal-stretch: 1;
             color: #1b1b1b;
             font-family: "Tahoma";
             font-size: 12px;
             vertical-alignment: center;
         }
-        // The submenu arrow, in the gutter a Windows menu puts it in.
-        Text {
-            text: root.has-submenu ? "▸" : "";
+        if root.shortcut != "": Text {
+            text: root.shortcut;
             color: #1b1b1b;
             font-family: "Tahoma";
-            font-size: 10px;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        // The submenu arrow, in the gutter a Windows menu puts it in.
+        Text {
+            min-width: 10px;
+            text: root.has-submenu ? "›" : "";
+            color: #1b1b1b;
+            font-family: "Tahoma";
+            font-size: 14px;
+            font-weight: 700;
             vertical-alignment: center;
             horizontal-alignment: right;
         }
@@ -94,6 +109,8 @@ component MenuRow inherits Rectangle {
         changed has-hover => {
             if (self.has-hover) {
                 root.hovered();
+            } else {
+                root.unhovered();
             }
         }
         pointer-event(event) => {
@@ -174,7 +191,8 @@ export component AvroTopBar inherits Window {
     // `extra-height`/`extra-width` are the panels' own sizes: the window grows
     // by what a menu needs.
     /// `0` for no menu; `2` main, `3` layout, `4` tools, `5` web, `6` help,
-    /// `7` exit and `8` about. (`1` is left free, it was the old main menu.)
+    /// `7` exit, `8` about and `10` the current layout's description. (`1` is
+    /// left free, it was the old main menu.)
     in-out property <int> open-menu: 0;
 
     // An open menu means the user is working with the bar, so it must not fade
@@ -186,6 +204,10 @@ export component AvroTopBar inherits Window {
             root.submenu = 0;
             root.pending-submenu = 0;
         }
+        root.tools-submenu = 0;
+        root.pending-tools-submenu = 0;
+        root.ansi-action = 0;
+        root.pending-ansi-action = 0;
     }
 
     out property <length> extra-height:
@@ -194,22 +216,41 @@ export component AvroTopBar inherits Window {
         ? (root.submenu != 0
         ? max(root.layout-menu-height, root.submenu-height(root.submenu))
         : root.layout-menu-height)
-        : root.open-menu == 4 ? 519px
+        : root.open-menu == 4 ? root.tools-menu-height
         : root.open-menu == 5 ? 162px
         : root.open-menu == 6 ? 29px
         : root.open-menu == 7 ? 50px
         : root.open-menu == 8 ? 108px
         : root.open-menu == 9 ? 5 * 22px + 6px
+        : root.open-menu == 10 ? 132px
         : 0px;
 
     // The tools menu is 350 px wide and starts at x=45, so the window has to
-    // reach 395 px while it is open.
+    // reach 395 px while it is open. Its submenus and the nested mapping action
+    // submenu extend further to the right.
     out property <length> extra-width:
-        root.open-menu == 4 ? 110px
+        root.open-menu == 4
+        ? (root.tools-submenu == 1
+        ? (root.ansi-action != 0 ? 640px : 380px)
+        : root.tools-submenu == 2 ? 490px
+        : root.tools-submenu == 3 ? 530px
+        : 110px)
         // The submenu hangs beside the layout panel, so the window has to be
         // wide enough for both while it is open.
         : root.open-menu == 3 && root.submenu != 0 ? 200px
         : 0px;
+
+    /// The tools panel's height, including an open submenu and the nested
+    /// mapping action list.
+    out property <length> tools-menu-height:
+        root.tools-submenu == 1
+        ? (root.ansi-action != 0
+        ? 3px + 7 * 22px + 1px + (root.ansi-action - 1) * 22px + 160px
+        : 272px)
+        : max(251px,
+            root.tools-submenu == 2 ? 228px
+            : root.tools-submenu == 3 ? 139px
+            : 0px);
 
     /// The layout menu's height: the built-in mode, one row per language group
     /// that has anything in it, a rule and the two commands.
@@ -222,6 +263,18 @@ export component AvroTopBar inherits Window {
         let rows = which == 1 ? root.bangla-layouts.length
             : which == 2 ? root.other-layouts.length : 0;
         return rows * 22px + 6px;
+    }
+
+    /// The description the original shows in "About current keyboard layout".
+    pure function layout-description(label: string) -> string {
+        return label == "Avro Phonetic (English to Bangla)"
+            ? "Avro Phonetic types Bangla from English letters. Type phonetically and pick a suggestion from the preview window."
+            : label == "Avro Easy" ? "Avro Easy is a fixed Bangla keyboard layout included in the engine."
+            : label == "Bornona" ? "Bornona is a fixed Bangla keyboard layout included in the engine."
+            : label == "Munir Optima" ? "Munir Optima is a fixed Bangla keyboard layout included in the engine."
+            : label == "National (Jatiya)" ? "National (Jatiya) is the standard Bangla keyboard layout included in the engine."
+            : label == "Probhat" ? "Probhat is a popular fixed Bangla keyboard layout included in the engine."
+            : "A compiled-in keyboard layout.";
     }
 
     // The bar row is fixed by the compiled-in artwork. The menu geometry
@@ -455,6 +508,27 @@ export component AvroTopBar inherits Window {
     in-out property <int> submenu: 0;
     /// The submenu a hovered row is about to open, used by the hover delay.
     property <int> pending-submenu: 0;
+    /// Which Tools submenu is open: `0` none, `1` ANSI encoding, `2` phonetic
+    /// options, `3` fixed layout options.
+    in-out property <int> tools-submenu: 0;
+    /// The nested ANSI mapping action list: `0` none, `1` Information,
+    /// `2` Export Mapping, `3` Delete Mapping.
+    in-out property <int> ansi-action: 0;
+    /// Delayed hover targets for the tools submenus.
+    property <int> pending-tools-submenu: 0;
+    property <int> pending-ansi-action: 0;
+    /// The selected ANSI encoding row in the Tools menu.
+    in-out property <int> ansi-encoding: 0;
+    /// Every ANSI encoding row, in the original's order.
+    in property <[string]> ansi-encodings: [
+        "V1 (Avro & Bijoy 2003)",
+        "V2 (Bijoy Modern)",
+        "V3 (STM & Soumili)",
+        "V4 (Perfect Typist)",
+        "V5 (SRV & Samit & TopType)",
+        "V6 (BanglaPedia-Lekhoni)",
+        "V7 (AdarshaLipi-Proshika)",
+    ];
     /// The layout the open context menu belongs to, so its five actions know
     /// which row they were invoked on.
     in-out property <string> context-layout: "";
@@ -470,10 +544,17 @@ export component AvroTopBar inherits Window {
     in-out property <bool> docking: false;
 
     /// Whether the bar fades while it is inactive, and the opacity it fades to
-    /// (`docs/DECISIONS.md` R-D53). The percentage is the original's own 0–100
-    /// scale; the controller turns it into the alpha a layered window takes.
+    /// (`docs/DECISIONS.md` R-D53). The level is the dialog's 0–255 alpha byte,
+    /// as the original's `TopBarTransparencyLevel` is.
     in property <bool> semi-transparent: true;
-    in property <int> transparency-percent: 80;
+    in property <int> transparency-level: 80;
+
+    /// Whether menu rows show their configured hotkeys, and the display text
+    /// of the shortcuts the menus advertise (empty when a key is unset).
+    in property <bool> show-hotkeys-on-menu: false;
+    in property <string> hotkey-mode-switch: "F9";
+    in property <string> hotkey-spell-checker: "F7";
+    in property <string> hotkey-text-converter: "Ctrl + Alt + T";
 
     /// The pointer entered or left the bar's own row. A menu counts as active
     /// too, which is why the controller watches `open-menu` as well.
@@ -484,20 +565,21 @@ export component AvroTopBar inherits Window {
     // The options the Tools menu switches, as the Settings dialog shows them
     // (`docs/DECISIONS.md` R-D50). The bar is a *view*: the shell owns the record
     // and pushes it here, so a check mark can never disagree with the dialog.
-    in property <bool> show-preview-window: true;
-    in property <bool> suggestion-dictionary: true;
-    in property <bool> suggestion-character: false;
-    in property <bool> suggestion-classic: false;
-    in property <bool> tab-browses: true;
-    in property <bool> remember-hint: true;
-    in property <bool> pipe-key-dot: false;
-    in property <bool> jo-nukta: true;
-    in property <bool> auto-correct: true;
-    in property <bool> fixed-modern: true;
-    in property <bool> fixed-old: false;
-    in property <bool> old-style-reph: true;
-    in property <bool> auto-vowel: true;
-    in property <bool> bangla-number-pad: true;
+    in-out property <bool> show-preview-window: true;
+    in-out property <bool> suggestion-dictionary: true;
+    in-out property <bool> suggestion-character: false;
+    in-out property <bool> suggestion-classic: false;
+    in-out property <bool> tab-browses: true;
+    in-out property <bool> remember-hint: true;
+    in-out property <bool> pipe-key-dot: false;
+    in-out property <bool> jo-nukta: true;
+    in-out property <bool> auto-correct: true;
+    in-out property <bool> fixed-modern: true;
+    in-out property <bool> fixed-old: false;
+    in-out property <bool> old-style-reph: true;
+    in-out property <bool> auto-vowel: true;
+    in-out property <bool> auto-fix-chandra: true;
+    in-out property <bool> bangla-number-pad: true;
 
     // The bar moves as one piece: a press records where the pointer grabbed it
     // and every move reports the pointer, so the controller can put the window
@@ -702,8 +784,7 @@ export component AvroTopBar inherits Window {
         text: root.is-bangla ? "বাংলা" : "English";
         color: #f4f8ff;
         font-family: "Tahoma";
-        font-size: 11.5px;
-        font-weight: 700;
+        font-size: 11px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -713,7 +794,7 @@ export component AvroTopBar inherits Window {
     if root.open-menu == 2: MenuPanel {
         x: 0px;
         y: root.bar-height;
-        panel-width: 183px;
+        panel-width: 240px;
         // Three rows of 22 px plus the panel's 3 px inset on both edges.
         panel-height: 72px;
 
@@ -722,6 +803,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Toggle keyboard mode";
+                shortcut: root.show-hotkeys-on-menu ? root.hotkey-mode-switch : "";
                 clicked => {
                     root.open-menu = 0;
                     root.is-bangla = !root.is-bangla;
@@ -811,8 +893,7 @@ export component AvroTopBar inherits Window {
             MenuRow {
                 label: "About current keyboard layout...";
                 clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("About current keyboard layout...");
+                    root.open-menu = 10;
                 }
             }
         }
@@ -919,8 +1000,8 @@ export component AvroTopBar inherits Window {
         x: 45px;
         y: root.bar-height;
         panel-width: 350px;
-        // Twenty-three rows of 22 px, seven rules and the panel's 6 px.
-        panel-height: 519px;
+        // Eleven rows of 22 px, three rules and the panel's 6 px.
+        panel-height: 251px;
 
         VerticalLayout {
             padding: 3px;
@@ -947,70 +1028,311 @@ export component AvroTopBar inherits Window {
                 }
             }
 
+            MenuRow {
+                label: "Select ANSI Encoding";
+                has-submenu: true;
+                hovered => {
+                    root.pending-tools-submenu = 1;
+                    tools-submenu-delay.running = true;
+                }
+                unhovered => {
+                    root.pending-tools-submenu = 0;
+                }
+                clicked => {
+                    root.tools-submenu = 1;
+                    root.ansi-action = 0;
+                }
+            }
+
+            MenuRow {
+                label: "Ignore CapsLock for Bangla typing";
+                has-check: true;
+                checked: root.ignore-capslock;
+                clicked => {
+                    root.open-menu = 0;
+                    root.ignore-capslock = !root.ignore-capslock;
+                    root.ignore-capslock-changed(root.ignore-capslock);
+                }
+            }
+
             MenuRule { }
 
             MenuRow {
                 label: "Avro Text Converter";
-                clicked => { root.menu-command("Avro Text Converter"); }
+                shortcut: root.show-hotkeys-on-menu ? root.hotkey-text-converter : "";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Avro Text Converter");
+                }
             }
 
             MenuRow {
                 label: "Keyboard Layout Editor";
-                clicked => { root.menu-command("Keyboard Layout Editor"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Keyboard Layout Editor");
+                }
+            }
+
+            MenuRow {
+                label: "Skin Designer";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Skin Designer");
+                }
             }
 
             MenuRow {
                 label: "Spell checker...";
-                clicked => { root.menu-command("Spell checker..."); }
+                shortcut: root.show-hotkeys-on-menu ? root.hotkey-spell-checker : "";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Spell checker...");
+                }
             }
 
             MenuRule { }
 
             MenuRow {
                 label: "Avro Phonetic Options";
-                clicked => { root.menu-command("Avro Phonetic Options"); }
+                has-submenu: true;
+                hovered => {
+                    root.pending-tools-submenu = 2;
+                    tools-submenu-delay.running = true;
+                }
+                unhovered => {
+                    root.pending-tools-submenu = 0;
+                }
+                clicked => {
+                    root.tools-submenu = 2;
+                    root.ansi-action = 0;
+                }
             }
+
+            MenuRow {
+                label: "Fixed Keyboard Layout Options";
+                has-submenu: true;
+                hovered => {
+                    root.pending-tools-submenu = 3;
+                    tools-submenu-delay.running = true;
+                }
+                unhovered => {
+                    root.pending-tools-submenu = 0;
+                }
+                clicked => {
+                    root.tools-submenu = 3;
+                    root.ansi-action = 0;
+                }
+            }
+
+            MenuRule { }
+
+            MenuRow {
+                label: "Options...";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Options...");
+                }
+            }
+        }
+    }
+
+    // Select ANSI Encoding: the version list, then the mapping actions and
+    // commands, as `BuildSingleMenu` builds them in the original.
+    if root.open-menu == 4 && root.tools-submenu == 1: MenuPanel {
+        x: 395px;
+        y: root.bar-height;
+        panel-width: 270px;
+        // Seven encoding rows, a rule, three mapping actions, a rule and the
+        // two mapping commands: twelve rows, two rules and the 6 px padding.
+        panel-height: 272px;
+
+        VerticalLayout {
+            padding: 3px;
+
+            for encoding[i] in root.ansi-encodings: MenuRow {
+                label: encoding;
+                has-check: true;
+                checked: root.ansi-encoding == i;
+                clicked => {
+                    root.open-menu = 0;
+                    root.ansi-encoding = i;
+                    root.menu-command(encoding);
+                }
+            }
+
+            MenuRule { }
+
+            MenuRow {
+                label: "Information";
+                has-submenu: true;
+                hovered => {
+                    root.pending-ansi-action = 1;
+                    ansi-action-delay.running = true;
+                }
+                unhovered => {
+                    root.pending-ansi-action = 0;
+                }
+                clicked => {
+                    root.ansi-action = 1;
+                }
+            }
+
+            MenuRow {
+                label: "Export Mapping...";
+                has-submenu: true;
+                hovered => {
+                    root.pending-ansi-action = 2;
+                    ansi-action-delay.running = true;
+                }
+                unhovered => {
+                    root.pending-ansi-action = 0;
+                }
+                clicked => {
+                    root.ansi-action = 2;
+                }
+            }
+
+            MenuRow {
+                label: "Delete Mapping";
+                has-submenu: true;
+                hovered => {
+                    root.pending-ansi-action = 3;
+                    ansi-action-delay.running = true;
+                }
+                unhovered => {
+                    root.pending-ansi-action = 0;
+                }
+                clicked => {
+                    root.ansi-action = 3;
+                }
+            }
+
+            MenuRule { }
+
+            MenuRow {
+                label: "Import Mapping...";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Import Mapping...");
+                }
+            }
+
+            MenuRow {
+                label: "Locate Mapping...";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Locate Mapping...");
+                }
+            }
+        }
+    }
+
+    // The nested encoding lists of Information, Export Mapping and Delete
+    // Mapping. Each row carries the exact encoding label to the shell.
+    if root.open-menu == 4 && root.tools-submenu == 1 && root.ansi-action != 0: MenuPanel {
+        x: 665px;
+        y: root.bar-height + 3px + 7 * 22px + 1px + (root.ansi-action - 1) * 22px;
+        panel-width: 260px;
+        panel-height: 7 * 22px + 6px;
+
+        VerticalLayout {
+            padding: 3px;
+
+            for encoding[i] in root.ansi-encodings: MenuRow {
+                label: encoding;
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command(
+                        root.ansi-action == 1 ? "Information: " + encoding
+                        : root.ansi-action == 2 ? "Export Mapping: " + encoding
+                        : "Delete Mapping: " + encoding);
+                }
+            }
+        }
+    }
+
+    // Avro Phonetic Options: a submenu of its own, as in the original.
+    if root.open-menu == 4 && root.tools-submenu == 2: MenuPanel {
+        x: 395px;
+        y: root.bar-height;
+        panel-width: 380px;
+        // Ten rows of 22 px, two rules and the panel's 6 px.
+        panel-height: 228px;
+
+        VerticalLayout {
+            padding: 3px;
 
             MenuRow {
                 label: "Show Preview Window";
                 has-check: true;
                 checked: root.show-preview-window;
-                clicked => { root.menu-command("Show Preview Window"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.show-preview-window = !root.show-preview-window;
+                    root.menu-command("Show Preview Window");
+                }
             }
 
             MenuRow {
                 label: "Dictionary mode is default in suggestion";
                 has-check: true;
                 checked: root.suggestion-dictionary;
-                clicked => { root.menu-command("Dictionary mode"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.suggestion-dictionary = true;
+                    root.suggestion-character = false;
+                    root.suggestion-classic = false;
+                    root.menu-command("Dictionary mode");
+                }
             }
 
             MenuRow {
                 label: "Character mode is default in suggestion";
                 has-check: true;
                 checked: root.suggestion-character;
-                clicked => { root.menu-command("Character mode"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.suggestion-dictionary = false;
+                    root.suggestion-character = true;
+                    root.suggestion-classic = false;
+                    root.menu-command("Character mode");
+                }
             }
 
             MenuRow {
                 label: "Classic phonetic (no suggestion)";
                 has-check: true;
                 checked: root.suggestion-classic;
-                clicked => { root.menu-command("Classic phonetic"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.suggestion-dictionary = false;
+                    root.suggestion-character = false;
+                    root.suggestion-classic = true;
+                    root.menu-command("Classic phonetic");
+                }
             }
 
             MenuRow {
                 label: "Use Tab for browsing suggestions";
                 has-check: true;
                 checked: root.tab-browses;
-                clicked => { root.menu-command("Use Tab for suggestions"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.tab-browses = !root.tab-browses;
+                    root.menu-command("Use Tab for suggestions");
+                }
             }
 
             MenuRow {
                 label: "Remember my choice among suggestions";
                 has-check: true;
                 checked: root.remember-hint;
-                clicked => { root.menu-command("Remember my choice"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.remember-hint = !root.remember-hint;
+                    root.menu-command("Remember my choice");
+                }
             }
 
             MenuRule { }
@@ -1019,14 +1341,22 @@ export component AvroTopBar inherits Window {
                 label: "Use Vertical Line/Pipe key (|) to type Dot (.)";
                 has-check: true;
                 checked: root.pipe-key-dot;
-                clicked => { root.menu-command("Pipe key types Dot"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.pipe-key-dot = !root.pipe-key-dot;
+                    root.menu-command("Pipe key types Dot");
+                }
             }
 
             MenuRow {
                 label: "Type Jo+Nukta with Shift+J";
                 has-check: true;
                 checked: root.jo-nukta;
-                clicked => { root.menu-command("Jo+Nukta with Shift+J"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.jo-nukta = !root.jo-nukta;
+                    root.menu-command("Jo+Nukta with Shift+J");
+                }
             }
 
             MenuRule { }
@@ -1035,31 +1365,57 @@ export component AvroTopBar inherits Window {
                 label: "Enable Auto Correct";
                 has-check: true;
                 checked: root.auto-correct;
-                clicked => { root.menu-command("Enable Auto Correct"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.auto-correct = !root.auto-correct;
+                    root.menu-command("Enable Auto Correct");
+                }
             }
 
             MenuRow {
                 label: "Edit/Import Auto Correct entries...";
-                clicked => { root.menu-command("Edit Auto Correct entries"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Edit/Import Auto Correct entries...");
+                }
             }
 
-            MenuRow {
-                label: "Fixed Keyboard Layout Options";
-                clicked => { root.menu-command("Fixed Keyboard Layout Options"); }
-            }
+        }
+    }
+
+    // Fixed Keyboard Layout Options: its own submenu, as in the original.
+    if root.open-menu == 4 && root.tools-submenu == 3: MenuPanel {
+        x: 395px;
+        y: root.bar-height;
+        panel-width: 420px;
+        // Six rows of 22 px, one rule and the panel's 6 px.
+        panel-height: 139px;
+
+        VerticalLayout {
+            padding: 3px;
 
             MenuRow {
                 label: "Use \"Modern Style Typing\" in fixed keyboard layouts";
                 has-check: true;
                 checked: root.fixed-modern;
-                clicked => { root.menu-command("Modern Style Typing"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.fixed-modern = true;
+                    root.fixed-old = false;
+                    root.menu-command("Modern Style Typing");
+                }
             }
 
             MenuRow {
                 label: "Use \"Old Style Typing\" in fixed keyboard layouts";
                 has-check: true;
                 checked: root.fixed-old;
-                clicked => { root.menu-command("Old Style Typing"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.fixed-modern = false;
+                    root.fixed-old = true;
+                    root.menu-command("Old Style Typing");
+                }
             }
 
             MenuRule { }
@@ -1068,28 +1424,72 @@ export component AvroTopBar inherits Window {
                 label: "Enable \"Old Style Reph\" (In Modern Typing Style)";
                 has-check: true;
                 checked: root.old-style-reph;
-                clicked => { root.menu-command("Old Style Reph"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.old-style-reph = !root.old-style-reph;
+                    root.menu-command("Old Style Reph");
+                }
             }
 
             MenuRow {
                 label: "Enable \"Automatic Vowel Forming\" (In Modern Typing Style)";
                 has-check: true;
                 checked: root.auto-vowel;
-                clicked => { root.menu-command("Automatic Vowel Forming"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.auto-vowel = !root.auto-vowel;
+                    root.menu-command("Automatic Vowel Forming");
+                }
+            }
+
+            MenuRow {
+                label: "Automatically fix \"Chandrabindu\" position (In Modern Typing Style)";
+                has-check: true;
+                checked: root.auto-fix-chandra;
+                clicked => {
+                    root.open-menu = 0;
+                    root.auto-fix-chandra = !root.auto-fix-chandra;
+                    root.menu-command("Automatically fix Chandrabindu position");
+                }
             }
 
             MenuRow {
                 label: "Enable Bangla in NumberPad (In Fixed keyboard Layouts)";
                 has-check: true;
                 checked: root.bangla-number-pad;
-                clicked => { root.menu-command("Bangla in NumberPad"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.bangla-number-pad = !root.bangla-number-pad;
+                    root.menu-command("Bangla in NumberPad");
+                }
             }
 
-            MenuRule { }
+        }
+    }
 
-            MenuRow {
-                label: "Options...";
-                clicked => { root.menu-command("Options..."); }
+    // The delayed hover for the Tools submenus. The layout menu's own delay is
+    // above; these two stay inside Tools so `submenu` keeps its layout meaning.
+    tools-submenu-delay := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.open-menu == 4 && root.pending-tools-submenu != 0) {
+                root.tools-submenu = root.pending-tools-submenu;
+                root.ansi-action = 0;
+                root.pending-ansi-action = 0;
+            }
+        }
+    }
+
+    ansi-action-delay := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.open-menu == 4 && root.tools-submenu == 1
+                && root.pending-ansi-action != 0) {
+                root.ansi-action = root.pending-ansi-action;
             }
         }
     }
@@ -1107,36 +1507,54 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Check for Update";
-                clicked => { root.menu-command("Check for Update"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Check for Update");
+                }
             }
 
             MenuRule { }
 
             MenuRow {
                 label: "Resources Management";
-                clicked => { root.menu-command("Resources Management"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Resources Management");
+                }
             }
 
             MenuRow {
                 label: "Free Bangla Fonts...";
-                clicked => { root.menu-command("Free Bangla Fonts..."); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Free Bangla Fonts...");
+                }
             }
 
             MenuRow {
                 label: "www.OmicronLab.com";
-                clicked => { root.open-web(); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("www.OmicronLab.com");
+                }
             }
 
             MenuRule { }
 
             MenuRow {
                 label: "Avro Community on Telegram";
-                clicked => { root.menu-command("Telegram"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Avro Community on Telegram");
+                }
             }
 
             MenuRow {
                 label: "Avro Community on Facebook";
-                clicked => { root.menu-command("Facebook"); }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Avro Community on Facebook");
+                }
             }
         }
     }
@@ -1184,6 +1602,52 @@ export component AvroTopBar inherits Window {
                     root.open-menu = 0;
                     root.exit-requested();
                 }
+            }
+        }
+    }
+
+    // The description of the active layout, opened by "About current keyboard
+    // layout..." in the layout menu.
+    if root.open-menu == 10: MenuPanel {
+        x: 0px;
+        y: root.bar-height;
+        panel-width: 285px;
+        panel-height: 132px;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+
+            Text {
+                text: "About current keyboard layout";
+                color: #1b1b1b;
+                font-family: "Tahoma";
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.active-layout;
+                color: #1d4f86;
+                font-family: "Tahoma";
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.layout-description(root.active-layout);
+                color: #1b1b1b;
+                font-family: "Tahoma";
+                font-size: 11px;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                wrap: word-wrap;
+            }
+            MenuRow {
+                label: "Close";
+                clicked => { root.open-menu = 0; }
             }
         }
     }

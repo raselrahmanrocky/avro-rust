@@ -14,11 +14,22 @@
 // Bar's output when both features are on.
 include!(concat!(env!("OUT_DIR"), "/settings.rs"));
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use slint::{ComponentHandle as _, Global as _};
+use slint::{ComponentHandle as _, Global as _, SharedString};
 
+use crate::hotkey::{self, CaptureOutcome};
 use crate::settings_file::{self, AvroSettingsState};
+use crate::shell_options;
+
+/// The feature names the hotkey fields are numbered by, for conflict messages.
+const HOTKEY_NAMES: [(i32, &str); 5] = [
+    (1, "Keyboard mode switch"),
+    (2, "Output mode toggle"),
+    (3, "Spell checker launcher"),
+    (4, "Text converter launcher"),
+    (5, "Layout switcher"),
+];
 
 /// Copies `options` into the window, so every control shows them.
 pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
@@ -32,11 +43,21 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_semi_transparent(options.semi_transparent);
     settings.set_transparency_level(options.transparency_level.round().clamp(0.0, 255.0) as i32);
     AppTheme::get(ui).set_theme_mode(options.selected_theme_idx);
-    settings.set_hotkey_mode_switch(options.hotkey_mode_switch_idx);
-    settings.set_hotkey_output_toggle(options.hotkey_output_toggle_idx);
-    settings.set_hotkey_spell_checker(options.hotkey_spell_checker_idx);
-    settings.set_hotkey_text_converter(options.hotkey_text_converter_idx);
-    settings.set_hotkey_layout_switcher(options.hotkey_layout_switcher_idx);
+    settings.set_hotkey_mode_switch(SharedString::from(hotkey::display_setting(
+        &options.hotkey_mode_switch,
+    )));
+    settings.set_hotkey_output_toggle(SharedString::from(hotkey::display_setting(
+        &options.hotkey_output_toggle,
+    )));
+    settings.set_hotkey_spell_checker(SharedString::from(hotkey::display_setting(
+        &options.hotkey_spell_checker,
+    )));
+    settings.set_hotkey_text_converter(SharedString::from(hotkey::display_setting(
+        &options.hotkey_text_converter,
+    )));
+    settings.set_hotkey_layout_switcher(SharedString::from(hotkey::display_setting(
+        &options.hotkey_layout_switcher,
+    )));
     settings.set_auto_change_input_locale(options.auto_change_input_locale);
     settings.set_bangla_locale(options.bangla_locale);
     settings.set_show_preview_window(options.show_preview_window);
@@ -74,11 +95,11 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         semi_transparent: settings.get_semi_transparent(),
         transparency_level: settings.get_transparency_level().clamp(0, 255) as f32,
         selected_theme_idx: clamp_choice(AppTheme::get(ui).get_theme_mode(), 4),
-        hotkey_mode_switch_idx: clamp_choice(settings.get_hotkey_mode_switch(), 3),
-        hotkey_output_toggle_idx: clamp_choice(settings.get_hotkey_output_toggle(), 3),
-        hotkey_spell_checker_idx: clamp_choice(settings.get_hotkey_spell_checker(), 3),
-        hotkey_text_converter_idx: clamp_choice(settings.get_hotkey_text_converter(), 3),
-        hotkey_layout_switcher_idx: clamp_choice(settings.get_hotkey_layout_switcher(), 3),
+        hotkey_mode_switch: hotkey_setting(&settings.get_hotkey_mode_switch()),
+        hotkey_output_toggle: hotkey_setting(&settings.get_hotkey_output_toggle()),
+        hotkey_spell_checker: hotkey_setting(&settings.get_hotkey_spell_checker()),
+        hotkey_text_converter: hotkey_setting(&settings.get_hotkey_text_converter()),
+        hotkey_layout_switcher: hotkey_setting(&settings.get_hotkey_layout_switcher()),
         auto_change_input_locale: settings.get_auto_change_input_locale(),
         bangla_locale: clamp_choice(settings.get_bangla_locale(), 3),
         show_preview_window: settings.get_show_preview_window(),
@@ -107,6 +128,70 @@ fn clamp_choice(value: i32, count: i32) -> i32 {
     value.clamp(0, count - 1)
 }
 
+/// The field text ("Ctrl + Alt + T" or "None") as a stored setting.
+fn hotkey_setting(display: &str) -> String {
+    hotkey::normalize_setting(display).unwrap_or_default()
+}
+
+/// The display text of one hotkey field by feature number (1 through 5).
+fn hotkey_field(ui: &SettingsWindow, index: i32) -> String {
+    let settings = Settings::get(ui);
+    match index {
+        1 => settings.get_hotkey_mode_switch().to_string(),
+        2 => settings.get_hotkey_output_toggle().to_string(),
+        3 => settings.get_hotkey_spell_checker().to_string(),
+        4 => settings.get_hotkey_text_converter().to_string(),
+        5 => settings.get_hotkey_layout_switcher().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Writes one hotkey field's display text by feature number.
+fn set_hotkey_field(ui: &SettingsWindow, index: i32, value: &str) {
+    let settings = Settings::get(ui);
+    let value = SharedString::from(value);
+    match index {
+        1 => settings.set_hotkey_mode_switch(value),
+        2 => settings.set_hotkey_output_toggle(value),
+        3 => settings.set_hotkey_spell_checker(value),
+        4 => settings.set_hotkey_text_converter(value),
+        5 => settings.set_hotkey_layout_switcher(value),
+        _ => {}
+    }
+}
+
+/// Ends hotkey capture in the dialog and releases the system hook.
+fn end_capture(ui: &SettingsWindow) {
+    ui.set_capturing_hotkey(0);
+    ui.invoke_hotkey_capture_active(false);
+}
+
+/// Gives the dialog's Help, Install Locale and Auto-correct buttons their
+/// default actions. A shell that wants different behaviour binds its own
+/// callbacks afterwards.
+pub fn bind_dialog_links(ui: &SettingsWindow) {
+    ui.on_open_help(|| {
+        let _ = crate::external::open_target(shell_options::URL_TELEGRAM);
+    });
+
+    let enabled = ui.as_weak();
+    ui.on_install_locale(move || {
+        let _ = crate::external::open_target("ms-settings:regionlanguage");
+        if let Some(ui) = enabled.upgrade() {
+            ui.set_status_text(SharedString::from("Opening Windows language settings..."));
+        }
+    });
+
+    let enabled = ui.as_weak();
+    ui.on_edit_autocorrect(move || {
+        if let Some(ui) = enabled.upgrade() {
+            ui.set_status_text(SharedString::from(
+                "Auto-correct entries editor is not included in this build.",
+            ));
+        }
+    });
+}
+
 /// Loads the saved options into the window.
 pub fn load(ui: &SettingsWindow, path: &Path) {
     apply(ui, &settings_file::load(path));
@@ -122,27 +207,36 @@ pub fn save(ui: &SettingsWindow, path: &Path) -> std::io::Result<()> {
 }
 
 /// Makes Apply write the settings file and Cancel restore the saved options.
-pub fn bind_settings_file(ui: &SettingsWindow, path: std::path::PathBuf) {
-    bind_settings(ui, path, |_| {});
+pub fn bind_settings_file(ui: &SettingsWindow, path: PathBuf) {
+    bind_settings(ui, Some(path), |_| {});
 }
 
-/// The same binding, with `on_applied` told what the user just applied.
-pub fn bind_settings<F>(ui: &SettingsWindow, path: std::path::PathBuf, on_applied: F)
+/// The same binding, with an optional settings file and `on_applied` told what
+/// the user just applied. Without a file, Apply still updates the window and
+/// the running bar, and the dialog's buttons and hotkey capture still work.
+pub fn bind_settings<F>(ui: &SettingsWindow, path: Option<PathBuf>, on_applied: F)
 where
     F: Fn(AvroSettingsState) + 'static,
 {
     bind_titlebar_theme(ui);
+    bind_dialog_links(ui);
 
     let enabled = ui.as_weak();
     let apply_path = path.clone();
     ui.on_apply_settings(move || {
         if let Some(ui) = enabled.upgrade() {
+            end_capture(&ui);
             let options = collect(&ui);
-            if let Err(error) = settings_file::save(&apply_path, &options) {
-                eprintln!(
-                    "Settings were not saved to {}: {error}",
-                    apply_path.display()
-                );
+            if let Some(path) = &apply_path {
+                match settings_file::save(path, &options) {
+                    Ok(()) => ui.set_status_text(SharedString::from("Settings saved.")),
+                    Err(error) => {
+                        eprintln!("Settings were not saved to {}: {error}", path.display());
+                        ui.set_status_text(SharedString::from("Could not save settings."));
+                    }
+                }
+            } else {
+                ui.set_status_text(SharedString::from("Settings applied."));
             }
             on_applied(options);
         }
@@ -152,22 +246,64 @@ where
     let cancel_path = path.clone();
     ui.on_cancel_clicked(move || {
         if let Some(ui) = enabled.upgrade() {
-            load(&ui, &cancel_path);
-            let _ = ui.hide();
+            dismiss(&ui, cancel_path.as_deref());
         }
     });
 
     let enabled = ui.as_weak();
     ui.on_ok_clicked(move || {
         if let Some(ui) = enabled.upgrade() {
+            end_capture(&ui);
             let _ = ui.hide();
         }
     });
 
     let enabled = ui.as_weak();
+    let close_path = path;
     ui.on_close_requested(move || {
         if let Some(ui) = enabled.upgrade() {
-            let _ = ui.hide();
+            dismiss(&ui, close_path.as_deref());
+        }
+    });
+
+    // Hotkey capture: the original's hook rules are applied by
+    // `hotkey::capture`, conflicts clear the other field, and the result is
+    // written into the dialog; Apply persists and registers it.
+    let enabled = ui.as_weak();
+    ui.on_hotkey_captured(move |which, text, ctrl, alt, shift, win| {
+        let Some(ui) = enabled.upgrade() else {
+            return;
+        };
+        match hotkey::capture(text.as_str(), ctrl, alt, shift, win) {
+            CaptureOutcome::Ignore => {}
+            CaptureOutcome::Cancel => {
+                end_capture(&ui);
+                ui.set_status_text(SharedString::from("Hotkey capture cancelled."));
+            }
+            CaptureOutcome::Clear => {
+                set_hotkey_field(&ui, which, "");
+                end_capture(&ui);
+                ui.set_status_text(SharedString::from("Hotkey cleared."));
+            }
+            CaptureOutcome::Set(canonical) => {
+                let display = hotkey::display_setting(&canonical);
+                let mut cleared = None;
+                for (index, name) in HOTKEY_NAMES {
+                    if index != which
+                        && hotkey::settings_equal(&hotkey_field(&ui, index), &canonical)
+                    {
+                        set_hotkey_field(&ui, index, "");
+                        cleared = Some(name);
+                    }
+                }
+                set_hotkey_field(&ui, which, &display);
+                end_capture(&ui);
+                let message = match cleared {
+                    Some(name) => format!("{display} was cleared from {name} (hotkey conflict)."),
+                    None => format!("Hotkey set to {display}."),
+                };
+                ui.set_status_text(SharedString::from(message));
+            }
         }
     });
 }
@@ -179,13 +315,23 @@ where
 /// Fails when no windowing backend is compiled in or the window cannot be made.
 pub fn run() -> Result<(), slint::PlatformError> {
     let ui = SettingsWindow::new()?;
-    if let Some(path) = settings_file::settings_path() {
-        load(&ui, &path);
-        bind_settings_file(&ui, path);
-    } else {
-        bind_titlebar_theme(&ui);
+    let path = settings_file::settings_path();
+    if let Some(path) = &path {
+        load(&ui, path);
     }
+    bind_settings(&ui, path, |_| {});
     ui.run()
+}
+
+/// Closes the dialog as Cancel: restores the saved options, releases hotkey
+/// capture and clears the status line.
+fn dismiss(ui: &SettingsWindow, path: Option<&Path>) {
+    if let Some(path) = path {
+        load(ui, path);
+    }
+    end_capture(ui);
+    ui.set_status_text(SharedString::from(""));
+    let _ = ui.hide();
 }
 
 /// Keeps the native Windows title bar in step with the dialog's theme.

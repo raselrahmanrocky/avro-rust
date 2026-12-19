@@ -25,6 +25,10 @@
 pub const PHASE: u8 = 3;
 
 pub mod candidate_model;
+/// Opening URLs, Windows settings pages and companion tools.
+pub mod external;
+/// Hotkey settings, display, capture and conflict rules.
+pub mod hotkey;
 pub mod renderer;
 pub mod topbar_state;
 
@@ -55,6 +59,13 @@ pub mod topbar_cursor;
 /// It is behind `topbar` because it is the bar window's own behaviour.
 #[cfg(feature = "topbar")]
 pub mod topbar_hint;
+
+/// The Top Bar's global hotkeys, through a low-level Windows keyboard hook.
+///
+/// It is behind `topbar` because it binds the configured hotkeys to the running
+/// bar; off Windows it is a stub and the matching rules stay testable.
+#[cfg(feature = "topbar")]
+pub mod topbar_hotkeys;
 
 /// The Top Bar's fade while it is inactive (`docs/DECISIONS.md` R-D53).
 ///

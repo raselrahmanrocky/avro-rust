@@ -97,7 +97,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("page: {tab}");
     }
 
-    window.on_open_help(|| println!("Help"));
     window.show()?;
     window.run()?;
     println!("dialog closed");

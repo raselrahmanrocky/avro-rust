@@ -85,13 +85,11 @@ impl Activity {
 /// disagree. A platform that cannot fade the bar ignores this; see
 /// [`crate::topbar_transparency`].
 fn apply_alpha(ui: &AvroTopBar, activity: Activity) -> bool {
-    let percent = u8::try_from(ui.get_transparency_percent())
-        .unwrap_or(80)
-        .min(100);
+    let level = u8::try_from(ui.get_transparency_level().clamp(0, 255)).unwrap_or(80);
     let alpha = crate::topbar_transparency::alpha_for_state(
         activity.active(),
         ui.get_semi_transparent(),
-        percent,
+        level,
     );
     crate::topbar_transparency::apply(alpha)
 }
@@ -126,12 +124,6 @@ fn apply_alpha_until_ready(weak: slint::Weak<AvroTopBar>, tries: u8) {
     });
 }
 
-/// The labels of the mode-switch hotkey setting, in the Settings dialog's order.
-///
-/// `uTopBar.InitHints` builds the mode button's hint from `ModeSwitchKey`; the
-/// dialog stores that key as an index into this list.
-pub const MODE_SWITCH_KEYS: [&str; 3] = ["F9", "F12", "Ctrl + Space"];
-
 /// The tooltip a control shows while the pointer is over it.
 ///
 /// Every sentence and line break is the original's own, from
@@ -150,7 +142,11 @@ pub fn hint_for(id: &str, mode_switch_key: &str) -> String {
     match id {
         "avro-icon" => String::from("Drag to move TopBar.\rClick for menu."),
         "keyboard-mode" => {
-            format!("Click to start typing Bangla\ror Press {mode_switch_key}.")
+            if mode_switch_key.is_empty() || mode_switch_key == "None" {
+                String::from("Click to start typing Bangla")
+            } else {
+                format!("Click to start typing Bangla\ror Press {mode_switch_key}.")
+            }
         }
         "keyboard-layout" => String::from("Select your Bangla keyboard layout."),
         "layout-viewer" => String::from("View current keyboard layout with Layout Viewer."),
@@ -379,7 +375,7 @@ impl AvroTopBarController {
             state,
             layout_commands: Rc::new(RefCell::new(None)),
             hint: Rc::new(HintState::new()),
-            mode_key: Rc::new(RefCell::new(MODE_SWITCH_KEYS[0].to_owned())),
+            mode_key: Rc::new(RefCell::new(String::from("F9"))),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
@@ -665,11 +661,45 @@ impl AvroTopBarController {
     /// The dialog owns the record and the bar is a view of it, so this is where
     /// the bar's option properties are written.
     pub fn apply_options(&self, options: &crate::settings_file::DialogSettings) {
-        let index = usize::try_from(options.hotkey_mode_switch_idx)
-            .unwrap_or(0)
-            .min(MODE_SWITCH_KEYS.len() - 1);
-        *self.mode_key.borrow_mut() = MODE_SWITCH_KEYS[index].to_owned();
+        *self.mode_key.borrow_mut() = crate::hotkey::display_setting(&options.hotkey_mode_switch);
+        {
+            let mut state = self.state.borrow_mut();
+            state.output_unicode = !options.output_as_ansi;
+            state.ignore_capslock = options.ignore_caps_lock;
+        }
         crate::shell_options::apply_to_bar(options, self);
+    }
+
+    /// Flips the keyboard mode as the mode button and the mode hotkey do.
+    pub fn toggle_mode(&self) {
+        let now = !self.ui.get_is_bangla();
+        self.ui.set_is_bangla(now);
+        self.state.borrow_mut().is_bangla = now;
+        self.ui.invoke_mode_toggled(now);
+    }
+
+    /// Selects a layout by its menu label and notifies the session.
+    pub fn select_layout(&self, label: &str) {
+        if self.state.borrow_mut().select_layout(label) {
+            self.push_state();
+            self.ui.invoke_layout_selected(SharedString::from(label));
+        }
+    }
+
+    /// Advances to the next compiled-in layout, for the layout-switch hotkey.
+    pub fn cycle_layout(&self) {
+        let labels = layout_labels();
+        if labels.is_empty() {
+            return;
+        }
+        let current = self.state.borrow().active_layout.clone();
+        let next = labels
+            .iter()
+            .position(|label| *label == current)
+            .map_or(0, |index| (index + 1) % labels.len());
+        if let Some(label) = labels.get(next) {
+            self.select_layout(label);
+        }
     }
 
     /// Re-applies the fade after the settings changed its opacity (R-D53).

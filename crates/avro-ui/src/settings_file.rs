@@ -20,6 +20,8 @@ use serde_json::{Map, Value, json};
 
 /// The key every option in this module is stored under.
 const KEY: &str = "dialog";
+/// The top-level key for the selected Tools > Select ANSI Encoding entry.
+const ANSI_ENCODING_KEY: &str = "ansi_encoding";
 
 /// The number of options in [`AvroSettingsState`].
 pub const FIELD_COUNT: usize = 35;
@@ -51,16 +53,16 @@ pub struct AvroSettingsState {
     #[serde(alias = "theme")]
     pub selected_theme_idx: i32,
 
-    /// Keyboard mode switching key: index into its dialog list.
-    pub hotkey_mode_switch_idx: i32,
-    /// Unicode/ANSI toggle key: index into its dialog list.
-    pub hotkey_output_toggle_idx: i32,
-    /// Spell checker launcher key: index into its dialog list.
-    pub hotkey_spell_checker_idx: i32,
-    /// Text converter launcher key: index into its dialog list.
-    pub hotkey_text_converter_idx: i32,
-    /// Layout switcher key: index into its dialog list.
-    pub hotkey_layout_switcher_idx: i32,
+    /// Keyboard mode switching key, in canonical form (`F9`, `CTRL+SPACE`).
+    pub hotkey_mode_switch: String,
+    /// Unicode/ANSI toggle key, in canonical form.
+    pub hotkey_output_toggle: String,
+    /// Spell checker launcher key, in canonical form.
+    pub hotkey_spell_checker: String,
+    /// Text converter launcher key, in canonical form.
+    pub hotkey_text_converter: String,
+    /// Layout switcher key, in canonical form.
+    pub hotkey_layout_switcher: String,
 
     /// Whether the input locale follows the keyboard mode.
     #[serde(alias = "locale_follows_mode")]
@@ -137,11 +139,11 @@ impl Default for AvroSettingsState {
             semi_transparent: true,
             transparency_level: 80.0,
             selected_theme_idx: 0,
-            hotkey_mode_switch_idx: 0,
-            hotkey_output_toggle_idx: 0,
-            hotkey_spell_checker_idx: 0,
-            hotkey_text_converter_idx: 0,
-            hotkey_layout_switcher_idx: 0,
+            hotkey_mode_switch: String::from("F9"),
+            hotkey_output_toggle: String::from("F8"),
+            hotkey_spell_checker: String::from("F7"),
+            hotkey_text_converter: String::from("CTRL+ALT+T"),
+            hotkey_layout_switcher: String::from("CTRL+ALT+L"),
             auto_change_input_locale: false,
             bangla_locale: 1,
             show_preview_window: true,
@@ -197,23 +199,57 @@ pub fn load(path: &Path) -> AvroSettingsState {
 ///
 /// [`io::Error`] when the folder or the file cannot be written.
 pub fn save(path: &Path, settings: &AvroSettingsState) -> io::Result<()> {
-    let mut value = fs::read_to_string(path)
+    let mut root = read_root(path);
+    let dialog = serde_json::to_value(settings).map_err(io::Error::other)?;
+    root.insert(String::from(KEY), dialog);
+    write_root(path, &root)
+}
+
+/// Reads the selected ANSI encoding from the tools menu. The default is the
+/// first encoding, and an unknown value falls back to it.
+#[must_use]
+pub fn load_ansi_encoding(path: &Path) -> usize {
+    let Ok(text) = fs::read_to_string(path) else {
+        return 0;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return 0;
+    };
+    value
+        .get(ANSI_ENCODING_KEY)
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .filter(|index| *index < crate::shell_options::ANSI_ENCODINGS.len())
+        .unwrap_or(0)
+}
+
+/// Writes the selected ANSI encoding, keeping every other key in the file.
+///
+/// # Errors
+///
+/// [`io::Error`] when the folder or the file cannot be written.
+pub fn save_ansi_encoding(path: &Path, index: usize) -> io::Result<()> {
+    let mut root = read_root(path);
+    root.insert(String::from(ANSI_ENCODING_KEY), json!(index));
+    write_root(path, &root)
+}
+
+/// The file's root object, or an empty one when it is missing or not an object.
+fn read_root(path: &Path) -> Map<String, Value> {
+    fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .unwrap_or_else(|| Value::Object(Map::new()));
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
 
-    if !value.is_object() {
-        value = Value::Object(Map::new());
-    }
-    if let Some(root) = value.as_object_mut() {
-        let dialog = serde_json::to_value(settings).map_err(io::Error::other)?;
-        root.insert(String::from(KEY), dialog);
-    }
-
+/// Writes `root` through a temporary file and a rename.
+fn write_root(path: &Path, root: &Map<String, Value>) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut text = serde_json::to_string_pretty(&value).map_err(io::Error::other)?;
+    let mut text =
+        serde_json::to_string_pretty(&Value::Object(root.clone())).map_err(io::Error::other)?;
     text.push('\n');
     let temp = path.with_extension("json.tmp");
     fs::write(&temp, text)?;
@@ -227,11 +263,13 @@ const LOCALE_CHOICES: &[&str] = &["india", "bangladesh", "assamese"];
 const SUGGESTION_CHOICES: &[&str] = &["dictionary", "character", "classic only"];
 const FIXED_CHOICES: &[&str] = &["modern", "old"];
 const SCOPE_CHOICES: &[&str] = &["global", "per window"];
-const MODE_SWITCH_KEYS: &[&str] = &["f9", "f12", "ctrl + space"];
-const OUTPUT_TOGGLE_KEYS: &[&str] = &["f8", "f10", "ctrl + alt + b"];
-const SPELL_CHECKER_KEYS: &[&str] = &["f7", "f6", "ctrl + alt + s"];
-const TEXT_CONVERTER_KEYS: &[&str] = &["ctrl + alt + t", "ctrl + shift + t", "f11"];
-const LAYOUT_SWITCHER_KEYS: &[&str] = &["ctrl + alt + l", "alt + shift", "ctrl + shift"];
+/// The three choices the former index-based hotkey fields offered; used only
+/// to migrate a profile that stored one of those indices.
+const MODE_SWITCH_MIGRATION: [&str; 3] = ["F9", "F12", "CTRL+SPACE"];
+const OUTPUT_TOGGLE_MIGRATION: [&str; 3] = ["F8", "F10", "CTRL+ALT+B"];
+const SPELL_CHECKER_MIGRATION: [&str; 3] = ["F7", "F6", "CTRL+ALT+S"];
+const TEXT_CONVERTER_MIGRATION: [&str; 3] = ["CTRL+ALT+T", "CTRL+SHIFT+T", "F11"];
+const LAYOUT_SWITCHER_MIGRATION: [&str; 3] = ["CTRL+ALT+L", "CTRL+SHIFT+F11", "CTRL+SHIFT+L"];
 
 /// Fields that only an older profile can contain.
 const LEGACY_KEYS: &[&str] = &[
@@ -335,40 +373,40 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         THEME_CHOICES,
     );
 
-    copy_index(
+    copy_hotkey(
         dialog,
         &mut fields,
+        "hotkey_mode_switch",
         "hotkey_mode_switch_idx",
-        &["hotkey_mode_switch_idx", "hotkey_mode_switch"],
-        MODE_SWITCH_KEYS,
+        &MODE_SWITCH_MIGRATION,
     );
-    copy_index(
+    copy_hotkey(
         dialog,
         &mut fields,
+        "hotkey_output_toggle",
         "hotkey_output_toggle_idx",
-        &["hotkey_output_toggle_idx", "hotkey_output_toggle"],
-        OUTPUT_TOGGLE_KEYS,
+        &OUTPUT_TOGGLE_MIGRATION,
     );
-    copy_index(
+    copy_hotkey(
         dialog,
         &mut fields,
+        "hotkey_spell_checker",
         "hotkey_spell_checker_idx",
-        &["hotkey_spell_checker_idx", "hotkey_spell_checker"],
-        SPELL_CHECKER_KEYS,
+        &SPELL_CHECKER_MIGRATION,
     );
-    copy_index(
+    copy_hotkey(
         dialog,
         &mut fields,
+        "hotkey_text_converter",
         "hotkey_text_converter_idx",
-        &["hotkey_text_converter_idx", "hotkey_text_converter"],
-        TEXT_CONVERTER_KEYS,
+        &TEXT_CONVERTER_MIGRATION,
     );
-    copy_index(
+    copy_hotkey(
         dialog,
         &mut fields,
+        "hotkey_layout_switcher",
         "hotkey_layout_switcher_idx",
-        &["hotkey_layout_switcher_idx", "hotkey_layout_switcher"],
-        LAYOUT_SWITCHER_KEYS,
+        &LAYOUT_SWITCHER_MIGRATION,
     );
 
     copy_bool(
@@ -505,17 +543,48 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
     state.startup_run_mode = clamp_choice(state.startup_run_mode, 3);
     state.close_button_mode = clamp_choice(state.close_button_mode, 3);
     state.selected_theme_idx = clamp_choice(state.selected_theme_idx, 4);
-    state.hotkey_mode_switch_idx = clamp_choice(state.hotkey_mode_switch_idx, 3);
-    state.hotkey_output_toggle_idx = clamp_choice(state.hotkey_output_toggle_idx, 3);
-    state.hotkey_spell_checker_idx = clamp_choice(state.hotkey_spell_checker_idx, 3);
-    state.hotkey_text_converter_idx = clamp_choice(state.hotkey_text_converter_idx, 3);
-    state.hotkey_layout_switcher_idx = clamp_choice(state.hotkey_layout_switcher_idx, 3);
     state.bangla_locale = clamp_choice(state.bangla_locale, 3);
     state.phonetic_suggestion_mode = clamp_choice(state.phonetic_suggestion_mode, 3);
     state.fixed_typing_style = clamp_choice(state.fixed_typing_style, 2);
     state.mode_switch_scope_idx = clamp_choice(state.mode_switch_scope_idx, 2);
     state.transparency_level = state.transparency_level.clamp(0.0, 255.0);
     state
+}
+
+/// Reads one hotkey setting field. The current format is a string in canonical
+/// form; the previous profile stored an index into three built-in choices under
+/// `<name>_idx`, and an older one stored a string under `<name>`.
+fn copy_hotkey(
+    dialog: &Map<String, Value>,
+    out: &mut Map<String, Value>,
+    name: &str,
+    legacy_idx: &str,
+    migration: &[&str; 3],
+) {
+    if let Some(value) = dialog.get(name) {
+        let canonical = match value {
+            Value::String(text) => crate::hotkey::normalize_setting(text),
+            Value::Number(_) => migrated_hotkey(value, migration),
+            _ => None,
+        };
+        if let Some(canonical) = canonical {
+            out.insert(String::from(name), json!(canonical));
+        }
+        return;
+    }
+    if let Some(value) = dialog.get(legacy_idx)
+        && let Some(canonical) = migrated_hotkey(value, migration)
+    {
+        out.insert(String::from(name), json!(canonical));
+    }
+}
+
+/// Maps an old numeric hotkey index to one of the three built-in choices.
+fn migrated_hotkey(value: &Value, migration: &[&str; 3]) -> Option<String> {
+    let index = value
+        .as_u64()
+        .and_then(|index| usize::try_from(index).ok())?;
+    crate::hotkey::normalize_setting(migration.get(index)?)
 }
 
 fn looks_legacy(dialog: &Map<String, Value>) -> bool {
@@ -620,11 +689,11 @@ pub(crate) mod tests {
             semi_transparent: false,
             transparency_level: 180.0,
             selected_theme_idx: 3,
-            hotkey_mode_switch_idx: 1,
-            hotkey_output_toggle_idx: 1,
-            hotkey_spell_checker_idx: 1,
-            hotkey_text_converter_idx: 1,
-            hotkey_layout_switcher_idx: 1,
+            hotkey_mode_switch: String::from("CTRL+SHIFT+M"),
+            hotkey_output_toggle: String::from("CTRL+ALT+O"),
+            hotkey_spell_checker: String::from("F5"),
+            hotkey_text_converter: String::from("CTRL+ALT+C"),
+            hotkey_layout_switcher: String::from("CTRL+ALT+K"),
             auto_change_input_locale: true,
             bangla_locale: 2,
             show_preview_window: false,
@@ -699,11 +768,11 @@ pub(crate) mod tests {
         assert!(defaults.semi_transparent);
         assert_eq!(defaults.transparency_level, 80.0);
         assert_eq!(defaults.selected_theme_idx, 0);
-        assert_eq!(defaults.hotkey_mode_switch_idx, 0);
-        assert_eq!(defaults.hotkey_output_toggle_idx, 0);
-        assert_eq!(defaults.hotkey_spell_checker_idx, 0);
-        assert_eq!(defaults.hotkey_text_converter_idx, 0);
-        assert_eq!(defaults.hotkey_layout_switcher_idx, 0);
+        assert_eq!(defaults.hotkey_mode_switch, "F9");
+        assert_eq!(defaults.hotkey_output_toggle, "F8");
+        assert_eq!(defaults.hotkey_spell_checker, "F7");
+        assert_eq!(defaults.hotkey_text_converter, "CTRL+ALT+T");
+        assert_eq!(defaults.hotkey_layout_switcher, "CTRL+ALT+L");
         assert!(!defaults.auto_change_input_locale);
         assert_eq!(defaults.bangla_locale, 1);
         assert!(defaults.show_preview_window);
@@ -765,7 +834,7 @@ pub(crate) mod tests {
                 "theme": "light",
                 "hotkey_mode_switch": "F12", "hotkey_output_toggle": "Ctrl + Alt + B",
                 "hotkey_spell_checker": "F6", "hotkey_text_converter": "F11",
-                "hotkey_layout_switcher": "Alt + Shift", "transparency_level": 80,
+                "hotkey_layout_switcher": "Ctrl + Shift + F11", "transparency_level": 80,
                 "locale_follows_mode": true, "bangla_locale": "assamese",
                 "phonetic_suggestion_mode": "classic-only",
                 "tab_browses_suggestions": false, "remember_hint_choice": false,
@@ -785,11 +854,11 @@ pub(crate) mod tests {
         assert_eq!(loaded.startup_run_mode, 0);
         assert_eq!(loaded.close_button_mode, 1);
         assert_eq!(loaded.selected_theme_idx, 2);
-        assert_eq!(loaded.hotkey_mode_switch_idx, 1);
-        assert_eq!(loaded.hotkey_output_toggle_idx, 2);
-        assert_eq!(loaded.hotkey_spell_checker_idx, 1);
-        assert_eq!(loaded.hotkey_text_converter_idx, 2);
-        assert_eq!(loaded.hotkey_layout_switcher_idx, 1);
+        assert_eq!(loaded.hotkey_mode_switch, "F12");
+        assert_eq!(loaded.hotkey_output_toggle, "CTRL+ALT+B");
+        assert_eq!(loaded.hotkey_spell_checker, "F6");
+        assert_eq!(loaded.hotkey_text_converter, "F11");
+        assert_eq!(loaded.hotkey_layout_switcher, "CTRL+SHIFT+F11");
         assert_eq!(loaded.transparency_level, 204.0);
         assert!(loaded.auto_change_input_locale);
         assert_eq!(loaded.bangla_locale, 2);
@@ -807,6 +876,50 @@ pub(crate) mod tests {
         assert_eq!(loaded.mode_switch_scope_idx, 1);
         assert!(!loaded.enable_ctrl_alt_v_unicode);
         assert!(loaded.enable_ctrl_alt_b_ansi);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn numeric_hotkey_indices_migrate_to_named_keys() {
+        let dir = folder("hotkey-index");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"dialog": {
+                "hotkey_mode_switch_idx": 1, "hotkey_output_toggle_idx": 1,
+                "hotkey_spell_checker_idx": 1, "hotkey_text_converter_idx": 1,
+                "hotkey_layout_switcher_idx": 1
+            }}"#,
+        )
+        .unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.hotkey_mode_switch, "F12");
+        assert_eq!(loaded.hotkey_output_toggle, "F10");
+        assert_eq!(loaded.hotkey_spell_checker, "F6");
+        assert_eq!(loaded.hotkey_text_converter, "CTRL+SHIFT+T");
+        assert_eq!(loaded.hotkey_layout_switcher, "CTRL+SHIFT+F11");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_hotkey_strings_load_and_invalid_ones_keep_the_default() {
+        let dir = folder("hotkey-custom");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"dialog": {
+                "hotkey_mode_switch": "ctrl + shift + m",
+                "hotkey_output_toggle": "ALT+SHIFT",
+                "hotkey_spell_checker": "None"
+            }}"#,
+        )
+        .unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.hotkey_mode_switch, "CTRL+SHIFT+M");
+        assert_eq!(loaded.hotkey_output_toggle, "F8", "invalid falls back");
+        assert_eq!(loaded.hotkey_spell_checker, "", "None clears the key");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -860,6 +973,21 @@ pub(crate) mod tests {
         assert_eq!(loaded.startup_run_mode, 2);
         assert_eq!(loaded.selected_theme_idx, 3);
         assert_eq!(loaded.bangla_locale, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ansi_encoding_choice_is_kept_beside_the_dialog() {
+        let dir = folder("ansi-encoding");
+        let path = dir.join("settings.json");
+        save(&path, &everything_changed()).expect("written");
+        save_ansi_encoding(&path, 2).expect("written");
+        assert_eq!(load_ansi_encoding(&path), 2);
+        assert_eq!(load(&path), everything_changed());
+
+        fs::write(&path, r#"{"ansi_encoding": 99}"#).unwrap();
+        assert_eq!(load_ansi_encoding(&path), 0, "out of range falls back");
+        assert_eq!(load_ansi_encoding(&dir.join("missing.json")), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
