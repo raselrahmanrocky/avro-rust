@@ -61,6 +61,8 @@ pub enum Command {
 
 /// The General page.
 pub const GENERAL: i32 = 0;
+/// The Global Hotkeys page.
+pub const HOTKEYS: i32 = 2;
 /// The Avro Phonetic page.
 pub const PHONETIC: i32 = 4;
 /// The Fixed Layouts page.
@@ -124,7 +126,7 @@ pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
 
         "Output as Unicode" => options.output_as_ansi = false,
         "Output as ANSI" => options.output_as_ansi = true,
-        "Ignore CapsLock for Bangla typing" => {
+        "Ignore Caps Lock for Bangla typing" => {
             options.ignore_caps_lock = !options.ignore_caps_lock;
         }
 
@@ -146,6 +148,26 @@ pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
         _ => return Command::Other,
     }
     Command::Changed
+}
+
+/// Maps one of the six right-click actions on a menu row to a shell command.
+pub fn context_command(action: &str, target: &str, kind: &str) -> Command {
+    match action {
+        "Check For Update" => Command::OpenUrl(URL_UPDATE),
+        "Set Direct Shortcut" => Command::OpensSettings(HOTKEYS),
+        _ if kind == "ansi" => {
+            let Some(index) = ansi_index(target) else {
+                return Command::Other;
+            };
+            match action {
+                "Read Description" => Command::AnsiInformation(index),
+                "Export" => Command::AnsiExport(index),
+                "Delete" => Command::AnsiDelete(index),
+                _ => Command::Other,
+            }
+        }
+        _ => Command::Other,
+    }
 }
 
 /// The index of an encoding row label in [`ANSI_ENCODINGS`].
@@ -378,7 +400,7 @@ mod tests {
             ("Bangla in NumberPad", |a, b| {
                 a.enable_bangla_in_numpad != b.enable_bangla_in_numpad
             }),
-            ("Ignore CapsLock for Bangla typing", |a, b| {
+            ("Ignore Caps Lock for Bangla typing", |a, b| {
                 a.ignore_caps_lock != b.ignore_caps_lock
             }),
         ];
@@ -541,7 +563,7 @@ mod tests {
             "Bangla in NumberPad",
             "Output as Unicode",
             "Output as ANSI",
-            "Ignore CapsLock for Bangla typing",
+            "Ignore Caps Lock for Bangla typing",
             "Check for Update",
             "Resources Management",
             "Free Bangla Fonts...",

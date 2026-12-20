@@ -14,6 +14,10 @@
 //!   alpha. Finding it by title is deliberate: it avoids a private Slint API and
 //!   a `windows`-crate dependency, and the title is this crate's own string
 //!   (`CUSTOMIZE`… no — `Avro Top Bar`, see [`WINDOW_TITLE`]).
+//! * [`presence`] reads the same Win32 facts the original's `TransparencyTimer`
+//!   reads: whether the pointer is inside the bar window and whether the bar is
+//!   the foreground window. The controller owns the 5-second idle delay and the
+//!   50-alpha fade; this module only reports the OS facts.
 //!
 //! Off Windows, [`apply`] does nothing and says so, because every other
 //! platform's window server handles compositing differently and this project
@@ -24,6 +28,18 @@
 
 /// The title this crate gives its bar window, which is how [`apply`] finds it.
 pub const WINDOW_TITLE: &str = "Avro Top Bar";
+
+/// The alpha change of one fade step, as the original's `+50` / `-50` loop.
+pub const FADE_STEP: u8 = 50;
+
+/// What the original's timer reads from Win32 for its activity test.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// The pointer is inside the bar window's screen rectangle.
+    pub inside: bool,
+    /// The bar window is the foreground window.
+    pub foreground: bool,
+}
 
 /// The alpha `LWA_ALPHA` wants for a stored 0–255 level.
 ///
@@ -50,6 +66,19 @@ pub fn alpha_for_state(active: bool, fade: bool, level: u8) -> u8 {
     }
 }
 
+/// One 50-alpha step toward `target`, clamped exactly as the original's
+/// `AlphaBlendValue` loop clamps it.
+#[must_use]
+pub fn next_alpha(current: u8, target: u8) -> u8 {
+    if current < target {
+        current.saturating_add(FADE_STEP).min(target)
+    } else if current > target {
+        current.saturating_sub(FADE_STEP).max(target)
+    } else {
+        current
+    }
+}
+
 /// Applies `alpha` to this process's bar window.
 ///
 /// Returns whether the window was found and the call succeeded. A caller that
@@ -57,6 +86,42 @@ pub fn alpha_for_state(active: bool, fade: bool, level: u8) -> u8 {
 /// opacity.
 pub fn apply(alpha: u8) -> bool {
     imp::apply(WINDOW_TITLE, alpha)
+}
+
+/// Reads the pointer and foreground facts for the bar window, or `None` when
+/// the window does not exist yet or the platform has no such probe.
+#[must_use]
+pub fn presence() -> Option<Presence> {
+    imp::presence(WINDOW_TITLE)
+}
+
+/// The left, right and middle mouse buttons, down or up, or `None` off Windows.
+#[must_use]
+pub fn mouse_buttons() -> Option<[bool; 3]> {
+    imp::mouse_buttons()
+}
+
+/// Takes the last outside button-down recorded by the mouse hook, in screen
+/// coordinates. `None` when no button went down since the previous call.
+#[must_use]
+pub fn take_click() -> Option<(i32, i32)> {
+    imp::take_click()
+}
+
+/// Whether a screen point is inside the bar window, or `None` when the window
+/// does not exist yet or the platform has no such probe.
+#[must_use]
+pub fn window_contains(x: i32, y: i32) -> Option<bool> {
+    imp::window_contains(WINDOW_TITLE, x, y)
+}
+
+/// Whether any button went from up to down between two polls.
+#[must_use]
+pub fn new_button_press(previous: [bool; 3], current: [bool; 3]) -> bool {
+    previous
+        .iter()
+        .zip(current.iter())
+        .any(|(was_down, is_down)| !was_down && *is_down)
 }
 
 #[cfg(windows)]
@@ -88,6 +153,48 @@ mod imp {
         found: isize,
     }
 
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+
+    /// `WH_MOUSE_LL`: the low-level mouse hook that sees every click.
+    const WH_MOUSE_LL: i32 = 14;
+
+    /// A Win32 point, used by `GetCursorPos` and the mouse hook.
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    /// The low-level mouse hook's `MSLLHOOKSTRUCT`.
+    #[repr(C)]
+    struct MsllHookStruct {
+        pt: Point,
+        mouse_data: u32,
+        flags: u32,
+        time: u32,
+        extra_info: usize,
+    }
+
+    static HOOK: AtomicIsize = AtomicIsize::new(0);
+    static CLICK_PENDING: AtomicBool = AtomicBool::new(false);
+    static CLICK_X: AtomicI32 = AtomicI32::new(0);
+    static CLICK_Y: AtomicI32 = AtomicI32::new(0);
+
+    /// A Win32 screen rectangle, used by `GetWindowRect`.
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    thread_local! {
+        /// The bar window handle found once per UI thread.
+        static WINDOW: Cell<isize> = const { Cell::new(0) };
+    }
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn EnumWindows(
@@ -95,16 +202,64 @@ mod imp {
             parameter: isize,
         ) -> i32;
         fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
+        fn IsWindow(window: isize) -> i32;
         fn IsWindowVisible(window: isize) -> i32;
         fn GetWindowTextW(window: isize, buffer: *mut u16, length: i32) -> i32;
         fn GetWindowLongW(window: isize, index: i32) -> i32;
         fn SetWindowLongW(window: isize, index: i32, value: i32) -> i32;
         fn SetLayeredWindowAttributes(window: isize, key: u32, alpha: u8, flags: u32) -> i32;
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetAsyncKeyState(key: i32) -> i16;
+        fn SetWindowsHookExW(
+            kind: i32,
+            procedure: Option<unsafe extern "system" fn(i32, usize, isize) -> isize>,
+            module: isize,
+            thread: u32,
+        ) -> isize;
+        fn CallNextHookEx(hook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
     }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcessId() -> u32;
+        fn GetModuleHandleW(name: *const u16) -> isize;
+    }
+
+    /// Records any mouse button going down, wherever it lands.
+    unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) -> isize {
+        // `WM_LBUTTONDOWN`, `WM_RBUTTONDOWN`, `WM_MBUTTONDOWN` and their
+        // non-client forms all dismiss a native popup menu.
+        if code >= 0 && lparam != 0 {
+            let down = matches!(
+                wparam as u32,
+                0x0201 | 0x0204 | 0x0207 | 0x00A1 | 0x00A4 | 0x00A7
+            );
+            if down {
+                // SAFETY: `lparam` is a live `MSLLHOOKSTRUCT` for this hook.
+                let info = unsafe { &*(lparam as *const MsllHookStruct) };
+                CLICK_X.store(info.pt.x, Ordering::Release);
+                CLICK_Y.store(info.pt.y, Ordering::Release);
+                CLICK_PENDING.store(true, Ordering::Release);
+            }
+        }
+        // SAFETY: forwarding to the next hook has no other preconditions.
+        unsafe { CallNextHookEx(0, code, wparam, lparam) }
+    }
+
+    /// Installs the low-level mouse hook once.
+    fn ensure_hook() {
+        if HOOK.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        // SAFETY: `GetModuleHandleW(null)` asks for this executable's module.
+        let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+        // SAFETY: the procedure lives for the process and the hook is global.
+        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0) };
+        if hook != 0 {
+            HOOK.store(hook, Ordering::Release);
+        }
     }
 
     /// The callback `EnumWindows` drives: keep the first visible window of our
@@ -161,9 +316,20 @@ mod imp {
         (search.found != 0).then_some(search.found)
     }
 
+    /// Finds the bar window, reusing the handle after the first lookup.
+    fn bar_window(title: &str) -> Option<isize> {
+        let cached = WINDOW.with(Cell::get);
+        if cached != 0 && unsafe { IsWindow(cached) } != 0 {
+            return Some(cached);
+        }
+        let window = find(title)?;
+        WINDOW.with(|cell| cell.set(window));
+        Some(window)
+    }
+
     /// See [`super::apply`].
     pub(super) fn apply(title: &str, alpha: u8) -> bool {
-        let Some(window) = find(title) else {
+        let Some(window) = bar_window(title) else {
             return false;
         };
         // Two style repairs, both matching the original's window: it is a *tool
@@ -184,6 +350,71 @@ mod imp {
         // are plain integers.
         unsafe { SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA) != 0 }
     }
+
+    /// See [`super::presence`].
+    pub(super) fn presence(title: &str) -> Option<super::Presence> {
+        let window = bar_window(title)?;
+        let mut point = Point { x: 0, y: 0 };
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: both out-pointers live for the call.
+        let got_point = unsafe { GetCursorPos(&raw mut point) } != 0;
+        // SAFETY: as above; `window` is a live handle.
+        let got_rect = unsafe { GetWindowRect(window, &raw mut rect) } != 0;
+        let inside = got_point
+            && got_rect
+            && point.x >= rect.left
+            && point.x <= rect.right
+            && point.y >= rect.top
+            && point.y <= rect.bottom;
+        // SAFETY: `GetForegroundWindow` takes no arguments and has no
+        // preconditions.
+        let foreground = unsafe { GetForegroundWindow() } == window;
+        Some(super::Presence { inside, foreground })
+    }
+
+    /// See [`super::mouse_buttons`].
+    pub(super) fn mouse_buttons() -> Option<[bool; 3]> {
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_RBUTTON: i32 = 0x02;
+        const VK_MBUTTON: i32 = 0x04;
+        ensure_hook();
+        // SAFETY: `GetAsyncKeyState` takes a virtual-key code and has no other
+        // preconditions; the high bit means the button is currently down.
+        let down = |key: i32| (unsafe { GetAsyncKeyState(key) } as u16 & 0x8000) != 0;
+        Some([down(VK_LBUTTON), down(VK_RBUTTON), down(VK_MBUTTON)])
+    }
+
+    /// See [`super::take_click`].
+    pub(super) fn take_click() -> Option<(i32, i32)> {
+        ensure_hook();
+        if CLICK_PENDING.swap(false, Ordering::AcqRel) {
+            Some((
+                CLICK_X.load(Ordering::Acquire),
+                CLICK_Y.load(Ordering::Acquire),
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// See [`super::window_contains`].
+    pub(super) fn window_contains(title: &str, x: i32, y: i32) -> Option<bool> {
+        let window = bar_window(title)?;
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: the out-pointer lives for the call and `window` is live.
+        let got_rect = unsafe { GetWindowRect(window, &raw mut rect) } != 0;
+        Some(got_rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)
+    }
 }
 
 #[cfg(not(windows))]
@@ -193,6 +424,26 @@ mod imp {
     /// See [`super::apply`]; false means "this platform does not fade the bar".
     pub(super) fn apply(_title: &str, _alpha: u8) -> bool {
         false
+    }
+
+    /// Off Windows there is no pointer/foreground probe.
+    pub(super) fn presence(_title: &str) -> Option<super::Presence> {
+        None
+    }
+
+    /// Off Windows there is no global mouse-button poll.
+    pub(super) fn mouse_buttons() -> Option<[bool; 3]> {
+        None
+    }
+
+    /// Off Windows there is no mouse hook.
+    pub(super) fn take_click() -> Option<(i32, i32)> {
+        None
+    }
+
+    /// Off Windows there is no bar-window probe.
+    pub(super) fn window_contains(_title: &str, _x: i32, _y: i32) -> Option<bool> {
+        None
     }
 }
 
@@ -222,6 +473,48 @@ mod tests {
             80,
             "inactive and fading: the stored level"
         );
+    }
+
+    #[test]
+    fn fading_is_fifty_alpha_steps_toward_the_target() {
+        let mut alpha = 80;
+        let up: Vec<u8> = std::iter::from_fn(|| {
+            alpha = next_alpha(alpha, 255);
+            (alpha != 255).then_some(alpha)
+        })
+        .chain(std::iter::once(255))
+        .collect();
+        assert_eq!(up, vec![130, 180, 230, 255]);
+
+        let mut alpha = 255;
+        let down: Vec<u8> = std::iter::from_fn(|| {
+            alpha = next_alpha(alpha, 80);
+            (alpha != 80).then_some(alpha)
+        })
+        .chain(std::iter::once(80))
+        .collect();
+        assert_eq!(down, vec![205, 155, 105, 80]);
+        assert_eq!(next_alpha(80, 80), 80);
+    }
+
+    #[test]
+    fn a_new_button_down_is_a_press_and_a_held_button_is_not() {
+        assert!(new_button_press(
+            [false, false, false],
+            [true, false, false]
+        ));
+        assert!(new_button_press(
+            [false, false, false],
+            [false, true, false]
+        ));
+        assert!(!new_button_press(
+            [true, false, false],
+            [true, false, false]
+        ));
+        assert!(!new_button_press(
+            [false, false, false],
+            [false, false, false]
+        ));
     }
 
     #[test]

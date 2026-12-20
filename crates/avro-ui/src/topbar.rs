@@ -26,7 +26,7 @@ use crate::topbar_state::{LAYOUTS, TopBarState};
 use slint::{ComponentHandle, PhysicalPosition, SharedString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod generated {
     //! The window Slint generates from `ui/topbar.slint`.
@@ -58,40 +58,130 @@ const BAR_SIZE: (u32, u32) = (285, 30);
 /// field type.
 type LayoutCommands = RefCell<Option<Box<dyn Fn(&str, &str)>>>;
 
-/// Whether the bar is busy, for the fade (`docs/DECISIONS.md` R-D53).
+/// Fade state from `uTopBar.TransparencyTimerTimer` (`docs/DECISIONS.md` R-D53).
 ///
-/// The pointer over the bar's row and an open menu are two independent facts, and
-/// either one makes the bar active, so both are kept here and the alpha is
-/// recomputed from the pair.
-#[derive(Debug, Clone, Copy, Default)]
-struct Activity {
-    /// The pointer is over the bar's own row.
+/// The original polls every 10 ms. While the pointer is inside its window, the
+/// bar is foreground, or a menu is open, the bar stays opaque and resets its
+/// idle clock. When it has been idle for five seconds it fades down to
+/// `TopBarTransparencyLevel` in 50-alpha steps; entering again fades back up to
+/// 255 the same way.
+#[derive(Debug, Clone, Copy)]
+struct Transparency {
+    /// The alpha currently shown.
+    alpha: u8,
+    /// The alpha the fade is moving toward.
+    target: u8,
+    /// `LastResult` in the original: the bar is in its active state.
+    active: bool,
+    /// When the bar was last active; the five-second idle fade counts from here.
+    enable_time: Option<Instant>,
+    /// When the next 50-alpha step is due, if a fade is in progress.
+    next_step: Option<Instant>,
+    /// The alpha last accepted by Win32, if the window existed yet.
+    applied: Option<u8>,
+    /// Slint's own row-hover report, used as a fallback off Windows.
     hovered: bool,
-    /// A popup menu is open.
-    menu: bool,
+    /// Mouse buttons at the previous poll, for outside-click menu dismissal.
+    buttons: [bool; 3],
 }
 
-impl Activity {
-    /// Whether the bar should be fully opaque.
-    fn active(self) -> bool {
-        self.hovered || self.menu
+impl Default for Transparency {
+    fn default() -> Self {
+        Self {
+            alpha: 255,
+            target: 255,
+            active: true,
+            enable_time: None,
+            next_step: None,
+            applied: None,
+            hovered: false,
+            buttons: [false; 3],
+        }
     }
 }
 
-/// Puts the bar's current opacity onto the window (`docs/DECISIONS.md` R-D53).
-///
-/// The alpha is computed from what the window is showing — the setting and the
-/// current activity — so there is one place that decides it and no call site can
-/// disagree. A platform that cannot fade the bar ignores this; see
-/// [`crate::topbar_transparency`].
-fn apply_alpha(ui: &AvroTopBar, activity: Activity) -> bool {
+/// The original's `TransparencyTimer.Interval` is 10 ms.
+const TRANSPARENCY_TICK: Duration = Duration::from_millis(10);
+/// The original sleeps 50 ms between `AlphaBlendValue` steps.
+const FADE_STEP_INTERVAL: Duration = Duration::from_millis(50);
+/// The original fades down only after five idle seconds.
+const IDLE_FADE_AFTER: Duration = Duration::from_secs(5);
+
+/// One timer tick of the original's `TransparencyTimerTimer`.
+fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: Instant) {
+    let mut state = transparency.get();
+    let fade = ui.get_semi_transparent();
     let level = u8::try_from(ui.get_transparency_level().clamp(0, 255)).unwrap_or(80);
-    let alpha = crate::topbar_transparency::alpha_for_state(
-        activity.active(),
-        ui.get_semi_transparent(),
-        level,
-    );
-    crate::topbar_transparency::apply(alpha)
+    let presence = crate::topbar_transparency::presence();
+    let hooked_click = crate::topbar_transparency::take_click();
+    let buttons = crate::topbar_transparency::mouse_buttons().unwrap_or([false; 3]);
+    let clicked = crate::topbar_transparency::new_button_press(state.buttons, buttons);
+    state.buttons = buttons;
+    // A native popup menu closes on a mouse press anywhere outside it. The
+    // expanded bar window is the menu, so a press outside its rect dismisses the
+    // open menu even when the click goes to another application.
+    if ui.get_open_menu() != 0 || ui.get_context_open() {
+        let outside = if let Some((x, y)) = hooked_click {
+            crate::topbar_transparency::window_contains(x, y).is_some_and(|inside| !inside)
+        } else {
+            clicked && presence.is_some_and(|p| !p.inside)
+        };
+        if outside {
+            ui.set_open_menu(0);
+            ui.set_context_open(false);
+        }
+    }
+    let menu = ui.get_open_menu() != 0 || ui.get_context_open();
+    if state.enable_time.is_none() {
+        state.enable_time = Some(now);
+    }
+
+    let active_now = if !fade {
+        true
+    } else {
+        state.hovered || menu || presence.is_some_and(|p| p.inside || p.foreground)
+    };
+
+    if active_now {
+        state.enable_time = Some(now);
+        if !state.active {
+            state.active = true;
+            state.target = 255;
+            state.next_step = Some(now);
+        } else if state.target != 255 {
+            state.target = 255;
+            state.next_step = Some(now);
+        }
+    } else if state.active {
+        if state
+            .enable_time
+            .is_some_and(|since| now.duration_since(since) >= IDLE_FADE_AFTER)
+        {
+            state.active = false;
+            state.target = level;
+            state.next_step = Some(now);
+        }
+    } else if state.target != level {
+        state.target = level;
+        state.next_step = Some(now);
+    }
+
+    if state.alpha != state.target {
+        if state.next_step.is_none() {
+            state.next_step = Some(now);
+        }
+        if state.next_step.is_some_and(|due| now >= due) {
+            state.alpha = crate::topbar_transparency::next_alpha(state.alpha, state.target);
+            state.next_step = (state.alpha != state.target).then(|| now + FADE_STEP_INTERVAL);
+        }
+    } else {
+        state.next_step = None;
+    }
+
+    if state.applied != Some(state.alpha) && crate::topbar_transparency::apply(state.alpha) {
+        state.applied = Some(state.alpha);
+    }
+    transparency.set(state);
 }
 
 /// How many times the fade retries while the native window is still being made.
@@ -100,29 +190,6 @@ fn apply_alpha(ui: &AvroTopBar, activity: Activity) -> bool {
 /// postpone that past any single delay; 20 tries at 200 ms is four seconds, which
 /// is far longer than a first frame takes and still bounded.
 const ALPHA_TRIES: u8 = 20;
-
-/// Applies the fade now, and keeps trying while there is no window to apply it to.
-///
-/// This is what makes the bar open already faded instead of staying opaque until
-/// the pointer happens to move: the native handle does not exist during the
-/// component's construction, so the call there can only fail.
-fn apply_alpha_until_ready(weak: slint::Weak<AvroTopBar>, tries: u8) {
-    if tries == 0 {
-        return;
-    }
-    slint::Timer::single_shot(Duration::from_millis(200), move || {
-        let Some(ui) = weak.upgrade() else {
-            return;
-        };
-        let activity = Activity {
-            hovered: false,
-            menu: ui.get_open_menu() != 0,
-        };
-        if !apply_alpha(&ui, activity) {
-            apply_alpha_until_ready(ui.as_weak(), tries - 1);
-        }
-    });
-}
 
 /// The tooltip a control shows while the pointer is over it.
 ///
@@ -333,6 +400,9 @@ pub struct AvroTopBarController {
     hint: Rc<HintState>,
     /// The mode-switch key the mode button's hint names.
     mode_key: Rc<RefCell<String>>,
+    /// The fade state and its 10 ms polling timer.
+    transparency: Rc<Cell<Transparency>>,
+    transparency_timer: slint::Timer,
 }
 
 impl AvroTopBarController {
@@ -345,6 +415,20 @@ impl AvroTopBarController {
     /// what a headless machine answers.
     pub fn new() -> Result<Self, slint::PlatformError> {
         let ui = AvroTopBar::new()?;
+        // Check/radio tiles, submenu arrows and the hot-item colour come from
+        // the Windows menu theme engine, not from image files.
+        let theme = crate::menu_theme::ThemeAssets::load();
+        {
+            let style = ui.global::<generated::MenuTheme>();
+            style.set_check_tile(theme.check_tile);
+            style.set_check_tile_hot(theme.check_tile_hot);
+            style.set_radio_tile(theme.radio_tile);
+            style.set_radio_tile_hot(theme.radio_tile_hot);
+            style.set_arrow(theme.arrow);
+            style.set_arrow_hot(theme.arrow_hot);
+            style.set_hover_color(theme.hover);
+            style.set_gutter_hover_color(theme.gutter_hover);
+        }
         let state = Rc::new(RefCell::new(TopBarState::new()));
         let positions = Rc::new(PositionStore::new());
         let settings = positions.settings();
@@ -376,20 +460,32 @@ impl AvroTopBarController {
             layout_commands: Rc::new(RefCell::new(None)),
             hint: Rc::new(HintState::new()),
             mode_key: Rc::new(RefCell::new(String::from("F9"))),
+            transparency: Rc::new(Cell::new(Transparency::default())),
+            transparency_timer: slint::Timer::default(),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
-        // The bar starts idle, so the fade must be in place before the first
-        // frame rather than waiting for the pointer to arrive and leave (R-D53).
-        controller.refresh_transparency();
-        // ...and again as soon as the window exists, because it does not until
-        // the platform maps it, so the call above can only fail.
-        apply_alpha_until_ready(controller.ui.as_weak(), ALPHA_TRIES);
+        controller.start_transparency();
         // The emblem's crMultiDrag cursor is installed on the native window
         // once the backend has created it.
         install_cursor_until_ready(ALPHA_TRIES);
         controller.push_state();
         Ok(controller)
+    }
+
+    /// Starts the 10 ms fade timer, matching the original's `TransparencyTimer`.
+    /// The timer also retries the first alpha apply until Slint has mapped the
+    /// native window.
+    fn start_transparency(&self) {
+        self.refresh_transparency();
+        let weak = self.ui.as_weak();
+        let transparency = Rc::clone(&self.transparency);
+        self.transparency_timer
+            .start(slint::TimerMode::Repeated, TRANSPARENCY_TICK, move || {
+                if let Some(ui) = weak.upgrade() {
+                    tick_transparency(&ui, &transparency, Instant::now());
+                }
+            });
     }
 
     /// The window, so a shell can position it or close it.
@@ -616,33 +712,47 @@ impl AvroTopBarController {
             }
         });
 
-        // The fade: the pointer entering or leaving the bar, and a menu opening
-        // or closing, are the only two things that change whether it is active.
-        let activity = Rc::new(Cell::new(Activity::default()));
-        {
-            let weak = self.ui.as_weak();
-            let activity = Rc::clone(&activity);
-            self.ui.on_hover_changed(move |hovered| {
-                let mut now = activity.get();
-                now.hovered = hovered;
-                activity.set(now);
-                if let Some(ui) = weak.upgrade() {
-                    apply_alpha(&ui, now);
-                }
-            });
-        }
+        // The fade: Slint's hover and menu reports wake the timer at once, while
+        // the timer itself reads the real cursor and foreground window the way
+        // the original does.
         let weak = self.ui.as_weak();
-        let activity = Rc::clone(&activity);
+        let transparency = Rc::clone(&self.transparency);
+        self.ui.on_hover_changed(move |hovered| {
+            let mut state = transparency.get();
+            state.hovered = hovered;
+            transparency.set(state);
+            if let Some(ui) = weak.upgrade() {
+                tick_transparency(&ui, &transparency, Instant::now());
+            }
+        });
+        let weak = self.ui.as_weak();
+        let transparency = Rc::clone(&self.transparency);
         let hint = Rc::clone(&self.hint);
         self.ui.on_menu_changed(move |open| {
             hint.set_menu_open(open);
-            let mut now = activity.get();
-            now.menu = open;
-            activity.set(now);
             if let Some(ui) = weak.upgrade() {
-                apply_alpha(&ui, now);
+                tick_transparency(&ui, &transparency, Instant::now());
             }
         });
+
+        // A right-click on any menu row opens the six-item context menu at the
+        // pointer. The window grows to keep that panel visible.
+        let weak = self.ui.as_weak();
+        self.ui
+            .global::<generated::MenuContext>()
+            .on_request(move |kind, label, x, y| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if kind.is_empty() {
+                    return;
+                }
+                ui.set_context_kind(kind);
+                ui.set_context_target(label);
+                ui.set_context_x(x);
+                ui.set_context_y(y);
+                ui.set_context_open(true);
+            });
     }
 
     /// Copies the state into the Slint properties.
@@ -708,11 +818,24 @@ impl AvroTopBarController {
     /// recompute the alpha: a user who drags the transparency slider sees the
     /// bar change while it is idle, without moving the pointer.
     pub fn refresh_transparency(&self) {
-        let activity = Activity {
-            hovered: false,
-            menu: self.ui.get_open_menu() != 0,
-        };
-        apply_alpha(&self.ui, activity);
+        let now = Instant::now();
+        let mut state = self.transparency.get();
+        state.enable_time.get_or_insert(now);
+        let fade = self.ui.get_semi_transparent();
+        let level = u8::try_from(self.ui.get_transparency_level().clamp(0, 255)).unwrap_or(80);
+        if !fade {
+            state.active = true;
+            state.target = 255;
+            state.next_step = Some(now);
+        } else if state.active {
+            state.target = 255;
+        } else {
+            state.target = level;
+            state.next_step = Some(now);
+        }
+        state.applied = None;
+        self.transparency.set(state);
+        tick_transparency(&self.ui, &self.transparency, now);
     }
 
     /// Wires the four settings the bar can change.
@@ -782,10 +905,10 @@ impl AvroTopBarController {
     }
 
     /// Answers the layout row's context menu: the action the user chose
-    /// (`Edit`, `Export`, `Check For Update`, `Read Description`, `Delete`) and
-    /// the layout it was invoked on.
+    /// (`Edit`, `Export`, `Check For Update`, `Read Description`,
+    /// `Set Direct Shortcut`, `Delete`) and the layout it was invoked on.
     ///
-    /// The bar does not act on any of the five itself. Editing and deleting a
+    /// The bar does not act on any of the six itself. Editing and deleting a
     /// layout are writes to files the shell's own layout editor owns, and a demo
     /// binary printing the pair is what this hook is for until one exists.
     pub fn bind_layout_commands<F>(&self, on_command: F)

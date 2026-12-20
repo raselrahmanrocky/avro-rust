@@ -172,6 +172,45 @@ fn bind_standalone(controller: &Rc<AvroTopBarController>) {
         });
     }
 
+    {
+        let bar = Rc::clone(controller);
+        let path = path.clone();
+        controller.window().on_context_command(move |action, target, kind| {
+            let command = shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
+            match command {
+                Command::OpensSettings(_) => {
+                    avro_ui::external::notice(
+                        "Avro Keyboard",
+                        "The Options dialog is not included in this build. Build with --features topbar,settings.",
+                    );
+                }
+                command => {
+                    if !shell_options::run_common_command(command, &bar, path.as_deref()) {
+                        match action.as_str() {
+                            "Edit" => avro_ui::external::notice(
+                                "Edit",
+                                &format!("\"{target}\" cannot be edited in this build."),
+                            ),
+                            "Export" => avro_ui::external::notice(
+                                "Export",
+                                &format!("Exporting \"{target}\" is not included in this build."),
+                            ),
+                            "Read Description" => avro_ui::external::notice(
+                                "Read Description",
+                                &format!("{target}\n\nA Top Bar item."),
+                            ),
+                            "Delete" => avro_ui::external::notice(
+                                "Delete",
+                                &format!("Deleting \"{target}\" is not included in this build."),
+                            ),
+                            _ => println!("Context => {action}: {target}"),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     let weak_bar = Rc::downgrade(controller);
     let hotkey_options = Rc::clone(&options);
     let hotkey_path = path;
@@ -198,15 +237,15 @@ fn report_menus() {
     let files = layouts.get(1..).unwrap_or_default();
     let (bangla, other) = avro_ui::topbar::group_layouts(files);
     // The `.slint` file's formula, restated here because this report is what
-    // proves the two agree: a row is 22 px and the panel adds a 1 px rule and
+    // proves the two agree: a row is 22 px and the panel adds a 6 px rule and
     // 6 px of padding.
     let row = 22_u32;
     let groups = u32::from(!bangla.is_empty()) + u32::from(!other.is_empty());
     let rows = 3 + groups;
     println!("avro-topbar --report-menus");
     println!(
-        "  layout menu: {rows} rows, height {} px, width 262 px",
-        rows * row + 1 + 6,
+        "  layout menu: {rows} rows, height {} px, width 240 px",
+        rows * row + 12,
     );
     println!(
         "    row 1            {:<40}",

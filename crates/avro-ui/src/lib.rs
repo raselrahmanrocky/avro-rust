@@ -40,6 +40,11 @@ pub mod topbar_state;
 #[cfg(feature = "topbar")]
 pub mod topbar;
 
+/// The Top Bar menu's check, radio, arrow and hover visuals, rendered by the
+/// Windows menu theme engine instead of image files.
+#[cfg(feature = "topbar")]
+mod menu_theme;
+
 /// Where the Top Bar was the last time the user dragged it (R-D46).
 ///
 /// It is behind the same feature as the window, because it is the window's own

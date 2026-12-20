@@ -70,6 +70,52 @@ pub fn attach(
         }
     });
 
+    let context_dialog = dialog.as_weak();
+    let context_bar = Rc::clone(controller);
+    let context_path = path.clone();
+    controller.window().on_context_command(move |action, target, kind| {
+        let Some(ui) = context_dialog.upgrade() else {
+            return;
+        };
+        let command = shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
+        match command {
+            Command::OpensSettings(page) => {
+                ui.set_active_tab(page);
+                let _ = ui.show();
+            }
+            command => {
+                if !shell_options::run_common_command(command, &context_bar, context_path.as_deref()) {
+                    match action.as_str() {
+                        "Edit" => crate::external::notice(
+                            "Edit",
+                            &format!("\"{target}\" cannot be edited in this build."),
+                        ),
+                        "Export" => crate::external::notice(
+                            "Export",
+                            &format!("Exporting \"{target}\" is not included in this build."),
+                        ),
+                        "Read Description" => crate::external::notice(
+                            "Read Description",
+                            &format!(
+                                "{target}\n\n{}",
+                                if kind.as_str() == "layout" {
+                                    "A compiled-in keyboard layout."
+                                } else {
+                                    "A Top Bar setting."
+                                }
+                            ),
+                        ),
+                        "Delete" => crate::external::notice(
+                            "Delete",
+                            &format!("Deleting \"{target}\" is not included in this build."),
+                        ),
+                        _ => println!("Context => {action}: {target}"),
+                    }
+                }
+            }
+        }
+    });
+
     bind_global_hotkeys(controller, &dialog, path);
 
     Ok(dialog)
