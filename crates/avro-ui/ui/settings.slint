@@ -237,6 +237,7 @@ component FluentRadio inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         enabled: root.enabled;
         clicked => {
+            Settings.capture-stop-requested();
             root.clicked();
         }
     }
@@ -313,6 +314,7 @@ component FluentCheck inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         enabled: root.enabled;
         clicked => {
+            Settings.capture-stop-requested();
             if (root.enabled) {
                 root.checked = !root.checked;
             }
@@ -376,6 +378,7 @@ component FluentButton inherits Rectangle {
     btn-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            Settings.capture-stop-requested();
             root.clicked();
         }
     }
@@ -460,6 +463,7 @@ component FluentComboBox inherits Rectangle {
                     opt-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
+                            Settings.capture-stop-requested();
                             root.current-index = idx;
                             popup.close();
                             root.selected(idx);
@@ -473,6 +477,7 @@ component FluentComboBox inherits Rectangle {
     box-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            Settings.capture-stop-requested();
             popup.show();
         }
     }
@@ -541,6 +546,7 @@ component SliderRow inherits HorizontalLayout {
             mouse-cursor: root.enabled ? pointer : default;
 
             clicked => {
+                Settings.capture-stop-requested();
                 root.value = clamp(
                     round(root.minimum + clamp(track-box.width > 14px ? (self.mouse-x - 7px) / (track-box.width - 14px) : 0, 0, 1) * (root.maximum - root.minimum)),
                     root.minimum,
@@ -567,15 +573,22 @@ component SliderRow inherits HorizontalLayout {
     }
 }
 
-/// A THotKey-style hotkey box: click to start capturing, then press the
-/// combination. The parent owns which field is capturing; the field focuses
-/// its FocusScope whenever `capturing` turns on and reports every key press.
+/// A THotKey-style hotkey box ported from the original `TAvroHotKey`:
+/// focusing it starts capture (the keyboard hook owns the keys), the field
+/// paints the committed value with a blinking caret, and held modifiers paint
+/// the live preview ("Ctrl + Alt + ") until a main key completes the combo.
 component HotkeyField inherits Rectangle {
     in-out property <string> value: "";
     in property <bool> capturing: false;
+    in property <string> preview: "";
+    in property <bool> preview-active: false;
     callback capture-started();
-    callback capture-cancelled();
-    callback captured(string, bool, bool, bool, bool);
+    callback capture-ended();
+
+    property <string> shown-text: root.preview-active && root.preview != ""
+        ? root.preview
+        : (root.value == "" ? "None" : root.value);
+    property <bool> caret-on: true;
 
     min-width: 200px;
     max-width: 200px;
@@ -588,19 +601,58 @@ component HotkeyField inherits Rectangle {
         ? AppTheme.accent-bg
         : (box.has-hover ? AppTheme.text-secondary : AppTheme.control-border);
 
+    // Same metrics as the painted text, so the caret sits right after it.
+    measure := Text {
+        x: 0px;
+        y: 0px;
+        text: root.shown-text;
+        font-size: 12px;
+        font-weight: 600;
+        opacity: 0;
+    }
+
+    Rectangle {
+        x: min(8px + measure.preferred-width, root.width - 2px);
+        y: 6px;
+        width: 1px;
+        height: 14px;
+        background: AppTheme.text-primary;
+        visible: root.capturing && root.caret-on;
+    }
+
     Text {
         x: 8px;
         width: parent.width - 16px;
         height: 100%;
-        text: root.capturing ? "Press a key combination..." : (root.value == "" ? "None" : root.value);
-        color: root.capturing
-            ? AppTheme.accent-bg
-            : (root.value == "" ? AppTheme.text-secondary : AppTheme.text-primary);
+        text: root.shown-text;
+        color: AppTheme.text-primary;
         font-size: 12px;
         font-weight: 600;
         horizontal-alignment: left;
         vertical-alignment: center;
         overflow: elide;
+    }
+
+    caret-timer := Timer {
+        interval: 530ms;
+        running: root.capturing;
+        triggered => {
+            root.caret-on = !root.caret-on;
+        }
+    }
+
+    changed shown-text => {
+        root.caret-on = true;
+        caret-timer.restart();
+    }
+
+    changed capturing => {
+        root.caret-on = true;
+        if (root.capturing) {
+            caret-timer.restart();
+        } else {
+            scope.clear-focus();
+        }
     }
 
     scope := FocusScope {
@@ -609,15 +661,13 @@ component HotkeyField inherits Rectangle {
         width: 100%;
         height: 100%;
 
+        // The hook swallows every key while capture is active; keep the dialog
+        // from acting on them if the hook is unavailable.
         key-pressed(event) => {
-            if (!root.capturing) {
-                return EventResult.reject;
-            }
-            if (event.repeat) {
+            if (root.capturing) {
                 return EventResult.accept;
             }
-            root.captured(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
-            return EventResult.accept;
+            return EventResult.reject;
         }
 
         key-released(event) => {
@@ -627,31 +677,19 @@ component HotkeyField inherits Rectangle {
             return EventResult.reject;
         }
 
-        // A click on the Help button or leaving the window must not leave the
-        // field waiting for a key with the system hook still paused.
-        focus-lost(reason) => {
-            if (root.capturing) {
-                root.capture-cancelled();
-            }
+        focus-gained(reason) => {
+            root.capture-started();
         }
-    }
 
-    changed capturing => {
-        if (root.capturing) {
-            scope.focus();
-        } else {
-            scope.clear-focus();
+        focus-lost(reason) => {
+            root.capture-ended();
         }
     }
 
     box := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            if (root.capturing) {
-                root.capture-cancelled();
-            } else {
-                root.capture-started();
-            }
+            scope.focus();
         }
     }
 }
@@ -660,6 +698,10 @@ component HotkeyField inherits Rectangle {
 // Global Settings
 // ---------------------------------------------------------------------------
 export global Settings {
+    // A shared control was clicked: the original moves focus there and ends
+    // the focused hotkey field's capture session.
+    callback capture-stop-requested();
+
     in-out property <int> active-tab: 0;
 
     out property <[string]> tabs: [
@@ -842,6 +884,9 @@ export component SettingsWindow inherits Window {
     in-out property <string> status-text: "";
     /// Which hotkey field (1..5) is capturing a key, or 0 for none.
     in-out property <int> capturing-hotkey: 0;
+    /// Live pressed-modifier preview painted by the capturing field.
+    in-out property <string> hotkey-preview: "";
+    in-out property <bool> hotkey-preview-active: false;
     out property <length> design-width: 610px;
     out property <length> design-height: root.native-chrome ? 404px : 434px;
 
@@ -852,13 +897,16 @@ export component SettingsWindow inherits Window {
     callback close-requested();
     callback install-locale();
     callback edit-autocorrect();
-    callback hotkey-capture-active(bool);
-    callback hotkey-captured(int, string, bool, bool, bool, bool);
+    callback hotkey-capture-started(int);
+    callback hotkey-capture-ended(int);
 
     function stop-capture() {
-        if (root.capturing-hotkey != 0) {
-            root.capturing-hotkey = 0;
-            root.hotkey-capture-active(false);
+        let which = root.capturing-hotkey;
+        root.hotkey-preview-active = false;
+        root.hotkey-preview = "";
+        root.capturing-hotkey = 0;
+        if (which != 0) {
+            root.hotkey-capture-ended(which);
         }
     }
 
@@ -1196,15 +1244,17 @@ export component SettingsWindow inherits Window {
                                     HotkeyField {
                                         value <=> Settings.hotkey-mode-switch;
                                         capturing: root.capturing-hotkey == 1;
+                                        preview: root.hotkey-preview;
+                                        preview-active: root.capturing-hotkey == 1 && root.hotkey-preview-active;
                                         capture-started => {
+                                            root.hotkey-preview-active = false;
                                             root.capturing-hotkey = 1;
-                                            root.hotkey-capture-active(true);
+                                            root.hotkey-capture-started(1);
                                         }
-                                        capture-cancelled => {
-                                            root.stop-capture();
-                                        }
-                                        captured(text, c, a, s, w) => {
-                                            root.hotkey-captured(1, text, c, a, s, w);
+                                        capture-ended => {
+                                            if (root.capturing-hotkey == 1) {
+                                                root.stop-capture();
+                                            }
                                         }
                                     }
                                 }
@@ -1225,15 +1275,17 @@ export component SettingsWindow inherits Window {
                                     HotkeyField {
                                         value <=> Settings.hotkey-output-toggle;
                                         capturing: root.capturing-hotkey == 2;
+                                        preview: root.hotkey-preview;
+                                        preview-active: root.capturing-hotkey == 2 && root.hotkey-preview-active;
                                         capture-started => {
+                                            root.hotkey-preview-active = false;
                                             root.capturing-hotkey = 2;
-                                            root.hotkey-capture-active(true);
+                                            root.hotkey-capture-started(2);
                                         }
-                                        capture-cancelled => {
-                                            root.stop-capture();
-                                        }
-                                        captured(text, c, a, s, w) => {
-                                            root.hotkey-captured(2, text, c, a, s, w);
+                                        capture-ended => {
+                                            if (root.capturing-hotkey == 2) {
+                                                root.stop-capture();
+                                            }
                                         }
                                     }
                                 }
@@ -1254,15 +1306,17 @@ export component SettingsWindow inherits Window {
                                     HotkeyField {
                                         value <=> Settings.hotkey-spell-checker;
                                         capturing: root.capturing-hotkey == 3;
+                                        preview: root.hotkey-preview;
+                                        preview-active: root.capturing-hotkey == 3 && root.hotkey-preview-active;
                                         capture-started => {
+                                            root.hotkey-preview-active = false;
                                             root.capturing-hotkey = 3;
-                                            root.hotkey-capture-active(true);
+                                            root.hotkey-capture-started(3);
                                         }
-                                        capture-cancelled => {
-                                            root.stop-capture();
-                                        }
-                                        captured(text, c, a, s, w) => {
-                                            root.hotkey-captured(3, text, c, a, s, w);
+                                        capture-ended => {
+                                            if (root.capturing-hotkey == 3) {
+                                                root.stop-capture();
+                                            }
                                         }
                                     }
                                 }
@@ -1283,15 +1337,17 @@ export component SettingsWindow inherits Window {
                                     HotkeyField {
                                         value <=> Settings.hotkey-text-converter;
                                         capturing: root.capturing-hotkey == 4;
+                                        preview: root.hotkey-preview;
+                                        preview-active: root.capturing-hotkey == 4 && root.hotkey-preview-active;
                                         capture-started => {
+                                            root.hotkey-preview-active = false;
                                             root.capturing-hotkey = 4;
-                                            root.hotkey-capture-active(true);
+                                            root.hotkey-capture-started(4);
                                         }
-                                        capture-cancelled => {
-                                            root.stop-capture();
-                                        }
-                                        captured(text, c, a, s, w) => {
-                                            root.hotkey-captured(4, text, c, a, s, w);
+                                        capture-ended => {
+                                            if (root.capturing-hotkey == 4) {
+                                                root.stop-capture();
+                                            }
                                         }
                                     }
                                 }
@@ -1312,15 +1368,17 @@ export component SettingsWindow inherits Window {
                                     HotkeyField {
                                         value <=> Settings.hotkey-layout-switcher;
                                         capturing: root.capturing-hotkey == 5;
+                                        preview: root.hotkey-preview;
+                                        preview-active: root.capturing-hotkey == 5 && root.hotkey-preview-active;
                                         capture-started => {
+                                            root.hotkey-preview-active = false;
                                             root.capturing-hotkey = 5;
-                                            root.hotkey-capture-active(true);
+                                            root.hotkey-capture-started(5);
                                         }
-                                        capture-cancelled => {
-                                            root.stop-capture();
-                                        }
-                                        captured(text, c, a, s, w) => {
-                                            root.hotkey-captured(5, text, c, a, s, w);
+                                        capture-ended => {
+                                            if (root.capturing-hotkey == 5) {
+                                                root.stop-capture();
+                                            }
                                         }
                                     }
                                 }
@@ -1747,6 +1805,7 @@ export component SettingsWindow inherits Window {
                                         TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => {
+                                                root.stop-capture();
                                                 Settings.active-tab = 2;
                                             }
                                         }

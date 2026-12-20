@@ -85,10 +85,6 @@ fn bind_global_hotkeys(
     dialog: &SettingsWindow,
     path: Option<PathBuf>,
 ) {
-    dialog.on_hotkey_capture_active(move |active| {
-        topbar_hotkeys::set_suspended(active);
-    });
-
     let weak_dialog = dialog.as_weak();
     let weak_bar = Rc::downgrade(controller);
     let hotkey_path = path;
@@ -160,7 +156,6 @@ fn save(path: Option<&Path>, options: &AvroSettingsState) {
 mod tests {
     use std::rc::Rc;
 
-    use slint::SharedString;
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, PlatformError, WindowAdapter};
 
@@ -233,30 +228,26 @@ mod tests {
         assert_eq!(bar.window().get_transparency_level(), 120);
         assert!(bar.window().get_semi_transparent());
 
-        // Capturing a hotkey writes the dialog field; a conflict clears the
-        // other feature and says so in the status line.
-        dialog.invoke_hotkey_captured(
-            1,
-            SharedString::from("\u{F70F}"),
-            false,
-            false,
-            false,
-            false,
-        );
+        // Capturing a hotkey writes the dialog field; Esc restores the value
+        // from before capture; a conflict asks, and Yes clears the other field.
+        settings::apply_capture_commit(&dialog, 1, "F12", "None", |_, _| true);
         assert_eq!(settings::collect(&dialog).hotkey_mode_switch, "F12");
-        assert_eq!(dialog.get_status_text(), "Hotkey set to F12.");
-        dialog.invoke_hotkey_captured(
-            2,
-            SharedString::from("\u{F70F}"),
-            false,
-            false,
-            false,
-            false,
-        );
+        settings::apply_capture_commit(&dialog, 2, "F12", "None", |_, _| false);
+        let collected = settings::collect(&dialog);
+        assert_eq!(collected.hotkey_output_toggle, "F8");
+        assert_eq!(collected.hotkey_mode_switch, "F12");
+        settings::apply_capture_commit(&dialog, 2, "F12", "None", |new, name| {
+            assert_eq!(new, "F12");
+            assert_eq!(name, "Keyboard Mode Switch");
+            true
+        });
         let collected = settings::collect(&dialog);
         assert_eq!(collected.hotkey_output_toggle, "F12");
         assert_eq!(collected.hotkey_mode_switch, "");
-        assert!(dialog.get_status_text().contains("conflict"));
+        settings::apply_capture_commit(&dialog, 3, "F5", "F7", |_, _| true);
+        assert_eq!(settings::collect(&dialog).hotkey_spell_checker, "F5");
+        settings::apply_capture_commit(&dialog, 3, "", "F7", |_, _| true);
+        assert_eq!(settings::collect(&dialog).hotkey_spell_checker, "F7");
 
         // Applying saves the captured hotkeys and reports it.
         dialog.invoke_apply_settings();

@@ -60,11 +60,13 @@ pub mod topbar_cursor;
 #[cfg(feature = "topbar")]
 pub mod topbar_hint;
 
-/// The Top Bar's global hotkeys, through a low-level Windows keyboard hook.
+/// The Top Bar's global hotkeys and the Options dialog's hotkey capture,
+/// through a low-level Windows keyboard hook.
 ///
-/// It is behind `topbar` because it binds the configured hotkeys to the running
-/// bar; off Windows it is a stub and the matching rules stay testable.
-#[cfg(feature = "topbar")]
+/// It is available with `topbar` and with `settings` so the Options dialog can
+/// capture hotkeys even when the bar is not running; off Windows it is a stub
+/// and the matching rules stay testable.
+#[cfg(any(feature = "topbar", feature = "settings"))]
 pub mod topbar_hotkeys;
 
 /// The Top Bar's fade while it is inactive (`docs/DECISIONS.md` R-D53).

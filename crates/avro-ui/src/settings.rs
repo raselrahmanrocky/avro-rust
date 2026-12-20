@@ -14,22 +14,32 @@
 // Bar's output when both features are on.
 include!(concat!(env!("OUT_DIR"), "/settings.rs"));
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use slint::{ComponentHandle as _, Global as _, SharedString};
 
-use crate::hotkey::{self, CaptureOutcome};
+use crate::hotkey;
 use crate::settings_file::{self, AvroSettingsState};
 use crate::shell_options;
 
-/// The feature names the hotkey fields are numbered by, for conflict messages.
+/// The feature names the hotkey fields are numbered by, exactly as the
+/// original registers them for its conflict prompt.
 const HOTKEY_NAMES: [(i32, &str); 5] = [
-    (1, "Keyboard mode switch"),
-    (2, "Output mode toggle"),
-    (3, "Spell checker launcher"),
-    (4, "Text converter launcher"),
-    (5, "Layout switcher"),
+    (1, "Keyboard Mode Switch"),
+    (2, "Output Mode Toggle"),
+    (3, "Spell Checker Launcher"),
+    (4, "Text Converter Launcher"),
+    (5, "Layout Switch"),
 ];
+
+/// Which field is capturing and the value it had when it gained focus.
+#[derive(Default)]
+struct CaptureContext {
+    which: i32,
+    old: String,
+}
 
 /// Copies `options` into the window, so every control shows them.
 pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
@@ -162,8 +172,124 @@ fn set_hotkey_field(ui: &SettingsWindow, index: i32, value: &str) {
 
 /// Ends hotkey capture in the dialog and releases the system hook.
 fn end_capture(ui: &SettingsWindow) {
-    ui.set_capturing_hotkey(0);
-    ui.invoke_hotkey_capture_active(false);
+    ui.set_hotkey_preview_active(false);
+    ui.set_hotkey_preview(SharedString::from(""));
+    if ui.get_capturing_hotkey() != 0 {
+        ui.set_capturing_hotkey(0);
+    }
+    crate::topbar_hotkeys::end_capture();
+}
+
+/// Paints the live pressed-modifier preview (`"Ctrl + Alt + "`) on the focused
+/// field; an empty text restores the committed value.
+fn show_capture_preview(ui: &SettingsWindow, text: &str) {
+    if text.is_empty() {
+        ui.set_hotkey_preview_active(false);
+        ui.set_hotkey_preview(SharedString::from(""));
+        return;
+    }
+    // A held modifier repeats the same preview; repainting it would restart
+    // the caret and flicker, so the original skips identical text.
+    if ui.get_hotkey_preview_active() && ui.get_hotkey_preview().as_str() == text {
+        return;
+    }
+    ui.set_hotkey_preview(SharedString::from(text));
+    ui.set_hotkey_preview_active(true);
+}
+
+/// Applies one hook commit to the dialog, following `CommitCapture` in the
+/// original:
+///
+/// * empty text is Esc: restore the value the field had on focus;
+/// * `None` clears the field;
+/// * a combination conflicting with another field asks the conflict prompt;
+///   Yes clears the other field, No/Cancel restores the value this field had
+///   before the commit.
+pub(crate) fn apply_capture_commit<F>(
+    ui: &SettingsWindow,
+    which: i32,
+    text: &str,
+    focus_value: &str,
+    ask_conflict: F,
+) where
+    F: Fn(&str, &str) -> bool,
+{
+    ui.set_hotkey_preview_active(false);
+    ui.set_hotkey_preview(SharedString::from(""));
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        set_hotkey_field(ui, which, focus_value);
+        return;
+    }
+    if trimmed.eq_ignore_ascii_case("None") {
+        set_hotkey_field(ui, which, "");
+        return;
+    }
+
+    let previous = hotkey_field(ui, which);
+    let mut conflict = None;
+    for (index, name) in HOTKEY_NAMES {
+        if index != which && hotkey::settings_equal(&hotkey_field(ui, index), trimmed) {
+            conflict = Some((index, name));
+            break;
+        }
+    }
+    if let Some((index, name)) = conflict {
+        if !ask_conflict(trimmed, name) {
+            set_hotkey_field(ui, which, &previous);
+            return;
+        }
+        set_hotkey_field(ui, index, "");
+    }
+    let display = hotkey::capture_setting_display(trimmed);
+    set_hotkey_field(ui, which, &display);
+}
+
+/// The original's `ResolveHotkeyConflict`: a native warning box with the same
+/// title, message, buttons and default button (Cancel), returning Yes only.
+#[cfg(windows)]
+fn ask_conflict(new_hotkey: &str, feature_name: &str) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(
+            window: isize,
+            text: *const u16,
+            caption: *const u16,
+            kind: u32,
+        ) -> i32;
+        fn GetActiveWindow() -> isize;
+    }
+
+    let message = format!(
+        "The hotkey \"{new_hotkey}\" conflicts with the hotkey selected for \"{feature_name}\". If you continue, the hotkey for \"{feature_name}\" will be cleared. Continue?"
+    );
+    let wide = |text: &str| -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    };
+    let text = wide(&message);
+    let caption = wide("Hotkey Conflict");
+    const MB_YESNOCANCEL: u32 = 0x0000_0003;
+    const MB_ICONWARNING: u32 = 0x0000_0030;
+    const MB_DEFBUTTON3: u32 = 0x0000_0200;
+    const IDYES: i32 = 6;
+    crate::topbar_hotkeys::set_capture_paused(true);
+    // SAFETY: both strings are NUL-terminated and live for the whole call.
+    let result = unsafe {
+        MessageBoxW(
+            GetActiveWindow(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
+        )
+    };
+    crate::topbar_hotkeys::set_capture_paused(false);
+    result == IDYES
+}
+
+/// Other platforms have no native conflict box; treat it as Cancel.
+#[cfg(not(windows))]
+fn ask_conflict(_new_hotkey: &str, _feature_name: &str) -> bool {
+    false
 }
 
 /// Gives the dialog's Help, Install Locale and Auto-correct buttons their
@@ -221,6 +347,74 @@ where
     bind_titlebar_theme(ui);
     bind_dialog_links(ui);
 
+    // The capture session lives in the low-level hook. Installing it here
+    // makes capture work for the standalone dialog too; a running Top Bar
+    // installs again with its action handler.
+    let _ = crate::topbar_hotkeys::install(|_| {});
+
+    let enabled = ui.as_weak();
+    ui.global::<Settings>().on_capture_stop_requested(move || {
+        if let Some(ui) = enabled.upgrade() {
+            end_capture(&ui);
+        }
+    });
+
+    let capture_context = Rc::new(RefCell::new(CaptureContext::default()));
+    {
+        let enabled = ui.as_weak();
+        let context = Rc::clone(&capture_context);
+        ui.on_hotkey_capture_started(move |which| {
+            let Some(ui) = enabled.upgrade() else {
+                return;
+            };
+            let old = hotkey_field(&ui, which);
+            {
+                let mut capture = context.borrow_mut();
+                capture.which = which;
+                capture.old = old;
+            }
+            ui.set_hotkey_preview_active(false);
+            ui.set_hotkey_preview(SharedString::from(""));
+
+            let weak_preview = ui.as_weak();
+            let preview_context = Rc::clone(&context);
+            let weak_commit = ui.as_weak();
+            let commit_context = Rc::clone(&context);
+            crate::topbar_hotkeys::begin_capture(
+                move |text| {
+                    let Some(ui) = weak_preview.upgrade() else {
+                        return;
+                    };
+                    let which = preview_context.borrow().which;
+                    if ui.get_capturing_hotkey() != which {
+                        return;
+                    }
+                    show_capture_preview(&ui, &text);
+                },
+                move |text| {
+                    let Some(ui) = weak_commit.upgrade() else {
+                        return;
+                    };
+                    let (which, old) = {
+                        let capture = commit_context.borrow();
+                        (capture.which, capture.old.clone())
+                    };
+                    if ui.get_capturing_hotkey() != which {
+                        return;
+                    }
+                    apply_capture_commit(&ui, which, &text, &old, ask_conflict);
+                },
+            );
+        });
+    }
+
+    let enabled = ui.as_weak();
+    ui.on_hotkey_capture_ended(move |_which| {
+        if let Some(ui) = enabled.upgrade() {
+            end_capture(&ui);
+        }
+    });
+
     let enabled = ui.as_weak();
     let apply_path = path.clone();
     ui.on_apply_settings(move || {
@@ -266,46 +460,6 @@ where
         }
     });
 
-    // Hotkey capture: the original's hook rules are applied by
-    // `hotkey::capture`, conflicts clear the other field, and the result is
-    // written into the dialog; Apply persists and registers it.
-    let enabled = ui.as_weak();
-    ui.on_hotkey_captured(move |which, text, ctrl, alt, shift, win| {
-        let Some(ui) = enabled.upgrade() else {
-            return;
-        };
-        match hotkey::capture(text.as_str(), ctrl, alt, shift, win) {
-            CaptureOutcome::Ignore => {}
-            CaptureOutcome::Cancel => {
-                end_capture(&ui);
-                ui.set_status_text(SharedString::from("Hotkey capture cancelled."));
-            }
-            CaptureOutcome::Clear => {
-                set_hotkey_field(&ui, which, "");
-                end_capture(&ui);
-                ui.set_status_text(SharedString::from("Hotkey cleared."));
-            }
-            CaptureOutcome::Set(canonical) => {
-                let display = hotkey::display_setting(&canonical);
-                let mut cleared = None;
-                for (index, name) in HOTKEY_NAMES {
-                    if index != which
-                        && hotkey::settings_equal(&hotkey_field(&ui, index), &canonical)
-                    {
-                        set_hotkey_field(&ui, index, "");
-                        cleared = Some(name);
-                    }
-                }
-                set_hotkey_field(&ui, which, &display);
-                end_capture(&ui);
-                let message = match cleared {
-                    Some(name) => format!("{display} was cleared from {name} (hotkey conflict)."),
-                    None => format!("Hotkey set to {display}."),
-                };
-                ui.set_status_text(SharedString::from(message));
-            }
-        }
-    });
 }
 
 /// Opens the dialog, with the options the user saved last time.
