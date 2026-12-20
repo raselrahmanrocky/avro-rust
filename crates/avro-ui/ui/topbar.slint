@@ -37,7 +37,12 @@ component MenuRow inherits Rectangle {
     in property <string> label;
     /// The configured hotkey shown at the right edge, empty when not shown.
     in property <string> shortcut: "";
+    /// A menu icon, drawn in the same gutter as a check mark.
+    in property <image> icon;
+    in property <bool> has-icon: false;
     in property <bool> has-check: false;
+    /// A radio choice, drawn as the blue square with a dot when checked.
+    in property <bool> has-radio: false;
     in property <bool> checked: false;
     /// Draws the arrow that says this row opens a submenu.
     in property <bool> has-submenu: false;
@@ -59,34 +64,52 @@ component MenuRow inherits Rectangle {
     background: ta.has-hover ? #cce8ff : transparent;
 
     HorizontalLayout {
-        // The original's menus keep a 30 px gutter for their icons; the check
-        // mark sits in it.
+        // One 30 px gutter for icons and check marks, as the original menu has.
         padding-left: 6px;
         padding-right: 10px;
         spacing: 6px;
 
-        Text {
-            width: 16px;
-            text: root.has-check && root.checked ? "✓" : "";
-            color: #1d4f86;
-            font-family: "Tahoma";
-            font-size: 12px;
-            vertical-alignment: center;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            background: transparent;
+
+            if root.has-icon: Image {
+                width: 16px;
+                height: 16px;
+                x: 1px;
+                y: 1px;
+                source: root.icon;
+            }
+            if !root.has-icon && root.has-radio && root.checked: Image {
+                width: 16px;
+                height: 16px;
+                x: 1px;
+                y: 1px;
+                source: @image-url("images/Default/menu/radio.svg");
+            }
+            if !root.has-icon && !root.has-radio && root.has-check && root.checked: Image {
+                width: 16px;
+                height: 16px;
+                x: 1px;
+                y: 1px;
+                source: @image-url("images/Default/menu/check.svg");
+            }
         }
 
         Text {
             text: root.label;
             horizontal-stretch: 1;
-            color: #1b1b1b;
-            font-family: "Tahoma";
-            font-size: 12px;
+            color: #111111;
+            font-family: "Segoe UI";
+            font-size: 13px;
             vertical-alignment: center;
         }
         if root.shortcut != "": Text {
             text: root.shortcut;
-            color: #1b1b1b;
-            font-family: "Tahoma";
-            font-size: 12px;
+            color: #111111;
+            font-family: "Segoe UI";
+            font-size: 13px;
             horizontal-alignment: right;
             vertical-alignment: center;
         }
@@ -94,9 +117,9 @@ component MenuRow inherits Rectangle {
         Text {
             min-width: 10px;
             text: root.has-submenu ? "›" : "";
-            color: #1b1b1b;
-            font-family: "Tahoma";
-            font-size: 14px;
+            color: #111111;
+            font-family: "Segoe UI";
+            font-size: 15px;
             font-weight: 700;
             vertical-alignment: center;
             horizontal-alignment: right;
@@ -138,9 +161,9 @@ component MenuPanel inherits Rectangle {
 
     width: root.panel-width;
     height: root.panel-height;
-    background: #f0f0f0;
+    background: #fbfbfb;
     border-width: 1px;
-    border-color: #a0a0a0;
+    border-color: #b8b8b8;
 }
 
 /// One control of the bar.
@@ -204,10 +227,15 @@ export component AvroTopBar inherits Window {
             root.submenu = 0;
             root.pending-submenu = 0;
         }
-        root.tools-submenu = 0;
+        if (root.open-menu != 4 && root.open-menu != 11) {
+            root.tools-submenu = 0;
+        }
         root.pending-tools-submenu = 0;
         root.ansi-action = 0;
         root.pending-ansi-action = 0;
+        if (root.open-menu != 11) {
+            root.ansi-context-encoding = -1;
+        }
     }
 
     out property <length> extra-height:
@@ -223,6 +251,7 @@ export component AvroTopBar inherits Window {
         : root.open-menu == 8 ? 108px
         : root.open-menu == 9 ? 5 * 22px + 6px
         : root.open-menu == 10 ? 132px
+        : root.open-menu == 11 ? 272px
         : 0px;
 
     // The tools menu is 350 px wide and starts at x=45, so the window has to
@@ -238,6 +267,7 @@ export component AvroTopBar inherits Window {
         // The submenu hangs beside the layout panel, so the window has to be
         // wide enough for both while it is open.
         : root.open-menu == 3 && root.submenu != 0 ? 200px
+        : root.open-menu == 11 ? 570px
         : 0px;
 
     /// The tools panel's height, including an open submenu and the nested
@@ -529,6 +559,19 @@ export component AvroTopBar inherits Window {
         "V6 (BanglaPedia-Lekhoni)",
         "V7 (AdarshaLipi-Proshika)",
     ];
+    /// The numbered icons that belong to those encodings.
+    in property <[image]> ansi-icons: [
+        @image-url("images/Default/menu/ansi-v1.png"),
+        @image-url("images/Default/menu/ansi-v2.png"),
+        @image-url("images/Default/menu/ansi-v3.png"),
+        @image-url("images/Default/menu/ansi-v4.png"),
+        @image-url("images/Default/menu/ansi-v5.png"),
+        @image-url("images/Default/menu/ansi-v6.png"),
+        @image-url("images/Default/menu/ansi-v7.png"),
+    ];
+    /// The encoding a right-click context menu belongs to, and its label.
+    in-out property <int> ansi-context-encoding: -1;
+    in-out property <string> ansi-context-label: "";
     /// The layout the open context menu belongs to, so its five actions know
     /// which row they were invoked on.
     in-out property <string> context-layout: "";
@@ -803,6 +846,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Toggle keyboard mode";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/toggle-mode.png");
                 shortcut: root.show-hotkeys-on-menu ? root.hotkey-mode-switch : "";
                 clicked => {
                     root.open-menu = 0;
@@ -813,6 +858,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Jump to top";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/jump-top.png");
                 clicked => {
                     root.open-menu = 0;
                     root.jump-to-top();
@@ -821,6 +868,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Jump to system tray";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/jump-tray.png");
                 clicked => {
                     root.open-menu = 0;
                     root.tray-requested();
@@ -845,7 +894,7 @@ export component AvroTopBar inherits Window {
             // The built-in phonetic mode is not a file and gets its own row.
             MenuRow {
                 label: root.layouts.length > 0 ? root.layouts[0] : "";
-                has-check: true;
+                has-radio: true;
                 checked: root.active-layout == (root.layouts.length > 0 ? root.layouts[0] : "");
                 clicked => {
                     root.open-menu = 0;
@@ -926,7 +975,7 @@ export component AvroTopBar inherits Window {
             padding: 3px;
             for lay in (root.submenu == 1 ? root.bangla-layouts : root.other-layouts): MenuRow {
                 label: lay;
-                has-check: true;
+                has-radio: true;
                 checked: root.active-layout == lay;
                 clicked => {
                     root.open-menu = 0;
@@ -995,8 +1044,9 @@ export component AvroTopBar inherits Window {
         }
     }
 
-    // The tools menu, item for item as `Popup_Tools` in the original.
-    if root.open-menu == 4: MenuPanel {
+    // The tools menu, item for item as `Popup_Tools` in the original. It stays
+    // visible under an encoding's right-click context menu.
+    if root.open-menu == 4 || root.open-menu == 11: MenuPanel {
         x: 45px;
         y: root.bar-height;
         panel-width: 350px;
@@ -1008,7 +1058,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Output as Unicode";
-                has-check: true;
+                has-radio: true;
                 checked: root.output-unicode;
                 clicked => {
                     root.open-menu = 0;
@@ -1019,7 +1069,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Output as ANSI";
-                has-check: true;
+                has-radio: true;
                 checked: !root.output-unicode;
                 clicked => {
                     root.open-menu = 0;
@@ -1030,6 +1080,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Select ANSI Encoding";
+                has-icon: true;
+                icon: root.ansi-icons[min(root.ansi-icons.length - 1, max(0, root.ansi-encoding))];
                 has-submenu: true;
                 hovered => {
                     root.pending-tools-submenu = 1;
@@ -1041,6 +1093,11 @@ export component AvroTopBar inherits Window {
                 clicked => {
                     root.tools-submenu = 1;
                     root.ansi-action = 0;
+                }
+                right-clicked => {
+                    root.ansi-context-encoding = root.ansi-encoding;
+                    root.ansi-context-label = root.ansi-encodings[min(root.ansi-encodings.length - 1, max(0, root.ansi-encoding))];
+                    root.open-menu = 11;
                 }
             }
 
@@ -1059,6 +1116,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Avro Text Converter";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/converter.png");
                 shortcut: root.show-hotkeys-on-menu ? root.hotkey-text-converter : "";
                 clicked => {
                     root.open-menu = 0;
@@ -1068,6 +1127,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Keyboard Layout Editor";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/layout-editor.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Keyboard Layout Editor");
@@ -1076,6 +1137,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Skin Designer";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/skin-designer.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Skin Designer");
@@ -1084,6 +1147,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Spell checker...";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/spell-checker.png");
                 shortcut: root.show-hotkeys-on-menu ? root.hotkey-spell-checker : "";
                 clicked => {
                     root.open-menu = 0;
@@ -1095,6 +1160,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Avro Phonetic Options";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/phonetic.png");
                 has-submenu: true;
                 hovered => {
                     root.pending-tools-submenu = 2;
@@ -1129,6 +1196,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Options...";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/options.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Options...");
@@ -1139,7 +1208,7 @@ export component AvroTopBar inherits Window {
 
     // Select ANSI Encoding: the version list, then the mapping actions and
     // commands, as `BuildSingleMenu` builds them in the original.
-    if root.open-menu == 4 && root.tools-submenu == 1: MenuPanel {
+    if (root.open-menu == 4 && root.tools-submenu == 1) || root.open-menu == 11: MenuPanel {
         x: 395px;
         y: root.bar-height;
         panel-width: 270px;
@@ -1158,6 +1227,11 @@ export component AvroTopBar inherits Window {
                     root.open-menu = 0;
                     root.ansi-encoding = i;
                     root.menu-command(encoding);
+                }
+                right-clicked => {
+                    root.ansi-context-encoding = i;
+                    root.ansi-context-label = encoding;
+                    root.open-menu = 11;
                 }
             }
 
@@ -1252,6 +1326,43 @@ export component AvroTopBar inherits Window {
         }
     }
 
+    // Right-clicking an encoding opens its extra actions, as the original
+    // picker does. The actions apply to the encoding that was clicked.
+    if root.open-menu == 11: MenuPanel {
+        x: 665px;
+        y: root.bar-height + 3px + max(0, root.ansi-context-encoding) * 22px;
+        panel-width: 190px;
+        panel-height: 3 * 22px + 6px;
+
+        VerticalLayout {
+            padding: 3px;
+
+            MenuRow {
+                label: "Information";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Information: " + root.ansi-context-label);
+                }
+            }
+
+            MenuRow {
+                label: "Export Mapping...";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Export Mapping: " + root.ansi-context-label);
+                }
+            }
+
+            MenuRow {
+                label: "Delete Mapping";
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Delete Mapping: " + root.ansi-context-label);
+                }
+            }
+        }
+    }
+
     // Avro Phonetic Options: a submenu of its own, as in the original.
     if root.open-menu == 4 && root.tools-submenu == 2: MenuPanel {
         x: 395px;
@@ -1276,7 +1387,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Dictionary mode is default in suggestion";
-                has-check: true;
+                has-radio: true;
                 checked: root.suggestion-dictionary;
                 clicked => {
                     root.open-menu = 0;
@@ -1289,7 +1400,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Character mode is default in suggestion";
-                has-check: true;
+                has-radio: true;
                 checked: root.suggestion-character;
                 clicked => {
                     root.open-menu = 0;
@@ -1302,7 +1413,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Classic phonetic (no suggestion)";
-                has-check: true;
+                has-radio: true;
                 checked: root.suggestion-classic;
                 clicked => {
                     root.open-menu = 0;
@@ -1396,7 +1507,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Use \"Modern Style Typing\" in fixed keyboard layouts";
-                has-check: true;
+                has-radio: true;
                 checked: root.fixed-modern;
                 clicked => {
                     root.open-menu = 0;
@@ -1408,7 +1519,7 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Use \"Old Style Typing\" in fixed keyboard layouts";
-                has-check: true;
+                has-radio: true;
                 checked: root.fixed-old;
                 clicked => {
                     root.open-menu = 0;
@@ -1507,6 +1618,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Check for Update";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/resources.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Check for Update");
@@ -1517,6 +1630,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Resources Management";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/resources.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Resources Management");
@@ -1525,6 +1640,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Free Bangla Fonts...";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/free-fonts.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Free Bangla Fonts...");
@@ -1533,6 +1650,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "www.OmicronLab.com";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/omicronlab.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("www.OmicronLab.com");
@@ -1543,6 +1662,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Avro Community on Telegram";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/telegram.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Avro Community on Telegram");
@@ -1551,6 +1672,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Avro Community on Facebook";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/facebook.png");
                 clicked => {
                     root.open-menu = 0;
                     root.menu-command("Avro Community on Facebook");
@@ -1573,6 +1696,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "About Avro Keyboard...";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/about.png");
                 clicked => { root.open-menu = 8; }
             }
         }
@@ -1590,6 +1715,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Jump to system tray";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/jump-tray.png");
                 clicked => {
                     root.open-menu = 0;
                     root.tray-requested();
@@ -1598,6 +1725,8 @@ export component AvroTopBar inherits Window {
 
             MenuRow {
                 label: "Exit";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/exit.png");
                 clicked => {
                     root.open-menu = 0;
                     root.exit-requested();
