@@ -35,7 +35,7 @@ slint = { version = "1.17", optional = true, default-features = false, features 
     # backend, they do not enable one, and a build with only those answers
     # "No default Slint platform was selected" at run time.
     "backend-winit",
-    "renderer-femtovg",
+    "renderer-software",
 ] }
 
 [build-dependencies]

@@ -25,6 +25,8 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
+    fresh_window_surfaces();
+
     let controller = Rc::new(AvroTopBarController::new()?);
 
     // `AVRO_MENU=<menu>[:<submenu>]` opens a menu at startup. It is a
@@ -148,6 +150,25 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     drop(tray);
     result
+}
+
+/// Makes every window start its next show with a fresh drawing surface.
+///
+/// The software renderer keeps a cache of what it has already painted and only
+/// repaints the parts that changed. That cache survives a hide, but Windows
+/// does not: a hidden window's pixels are thrown away, so a window that is
+/// shown again comes back with nothing but the stale cache — a blank white
+/// window. Slint's own answer to this is to throw the native window away when
+/// it is hidden, which is what this switch asks the backend to do; the next
+/// show then starts from an empty surface and is painted in full.
+///
+/// The window that comes back is a new native window, so the app's own window
+/// customisations (the bar's alpha and its emblem cursor) are applied again
+/// when it is shown.
+fn fresh_window_surfaces() {
+    // SAFETY: no thread has been started yet, so nothing else can read the
+    // environment while it is written.
+    unsafe { std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1") };
 }
 
 /// Runs the bar without the Options dialog feature: the same menu commands

@@ -880,6 +880,16 @@ impl AvroTopBarController {
     /// Shows the bar again from the system tray.
     pub fn show_bar(&self) {
         let _ = self.ui.show();
+        // The bar comes back as a new native window (the backend throws the old
+        // one away when it is hidden, so the software renderer starts with an
+        // empty surface), and a new window has neither the bar's alpha nor the
+        // emblem's cursor. Both are applied again here; the alpha waits for
+        // the window to exist, and the cursor retries until it does.
+        let mut state = self.transparency.get();
+        state.applied = None;
+        self.transparency.set(state);
+        tick_transparency(&self.ui, &self.transparency, Instant::now());
+        install_cursor_until_ready(ALPHA_TRIES);
         if let Some(path) = settings_file() {
             let _ = crate::settings_file::save_last_ui_bar(&path, true);
         }

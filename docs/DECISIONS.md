@@ -2977,3 +2977,52 @@ block sits at **y 399…421**, the footer's 10+24+10 band; the accent gear discs
 the 36-field round trip, the exact saved key set, legacy file migration, clamping,
 the window bridge, the menu mapping and the shell wiring. `--report` still lists
 nine Top Bar controls, and the Top Bar source files are unchanged.
+
+## R-D56: A window that comes back from the tray is a new window, so it is painted from scratch and dressed again
+
+**Decision.** The **software renderer stays** — it is what keeps the process small —
+and the blank windows it caused are fixed at the source instead of being worked
+around. `SLINT_DESTROY_WINDOW_ON_HIDE=1` is set before the first window is created
+(`main.rs`), so the backend throws the native window away when it is hidden and the
+next show starts from an empty surface that is painted in full.
+
+**Why the window came back blank.** The software renderer repaints only the dirty
+parts of the frame it kept. softbuffer reports a surface's age, and a surface that
+has been presented once reports "nothing new" for ever after — and Windows never
+sends the app an "occluded" event, so the renderer is never told to start over. The
+window came back with the stale cache and nothing else: white. The switch is the
+backend's own answer to the same problem, and it covers the dialog too, which the
+app does not control.
+
+**What a new native window costs, and what is given back.** The backend keeps the
+position and the size, and the core re-applies the title and the decorations, so a
+window that comes back looks the same where it stands. The **level** is not kept:
+the backend rebuilds the window's attributes from the defaults when it destroys a
+window, and the adapter only sets the level when the level changes — so a bar that
+came back was a normal window, under the other windows, instead of the floating
+bar it is.
+
+**The bar is dressed again when it comes back.** `show_bar` resets the fade state,
+so the alpha is applied again — the new window has none — and the emblem's cursor
+is installed again, retrying until the window exists. `topbar_transparency::apply`
+now keeps `WS_EX_TOPMOST` as well as `WS_EX_LAYERED` and `WS_EX_TOOLWINDOW`, and
+moves the window into the topmost band with `SetWindowPos`, because the style bits
+alone do not change the z-order.
+
+**Evidence.** The bar's own hide → show round trip, driven through the exit menu
+and the tray's show message: the bar hides, the tray message brings it back, and
+it comes back **at the same place** (`821,0 285×39`), **painted** (361–396 distinct
+colours in the sampled region, against 1 for a blank window), **layered** and
+**always on top** — measured from the live window's extended style, twice in a row.
+The native window is a **new** one each time (a different handle), which is the
+point: the software renderer starts from an empty surface every time. The Options
+dialog, opened and closed with its own X button, likewise comes back painted on
+every cycle (`626×443`, 346 distinct colours, 42 % white against 100 % when it was
+blank), and its position no longer drifts. The memory stays small: **Working Set
+22.4 MB, Private 6.3 MB** with the bar alone and **23.8 MB / 6.8 MB** with the
+dialog, against 55–57 MB / 43.4 MB for the OpenGL build. The executable is
+debug-free: the PE debug directory is zeroed and the `.pdb` sidecar deleted.
+
+**What would change it.** A renderer that reports a fresh surface after a hide would
+make the switch unnecessary; so would a backend that re-applied the window level
+when it recreated a window.
