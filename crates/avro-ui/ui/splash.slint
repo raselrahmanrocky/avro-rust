@@ -1,0 +1,18 @@
+// The startup splash shown for a moment when "Show splash screen at startup"
+// is on. It is a borderless window that shows the Avro splash artwork.
+
+export component SplashWindow inherits Window {
+    title: "Avro Keyboard";
+    width: 480px;
+    height: 322px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("images/Default/splash.png");
+        image-fit: cover;
+    }
+}

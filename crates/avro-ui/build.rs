@@ -9,6 +9,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=ui/topbar.slint");
     println!("cargo:rerun-if-changed=ui/settings.slint");
+    println!("cargo:rerun-if-changed=ui/splash.slint");
     // The bar's artwork is embedded at compile time, so a changed image has to
     // rebuild the window; the compiler does not track the files it reads. The
     // bar draws SVG artwork (R-D46).
@@ -21,6 +22,22 @@ fn main() {
             .with_style("fluent".into());
         slint_build::compile_with_config("ui/topbar.slint", config)
             .expect("the Top Bar's .slint files compile");
+
+        // The splash window is its own component; writing it to a file of its
+        // own keeps it independent of the Top Bar's generated module.
+        let splash_config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+        let manifest = std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+        );
+        let out =
+            std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
+                .join("splash.rs");
+        let dependencies =
+            slint_build::compile_with_output_path(manifest.join("ui/splash.slint"), &out, splash_config)
+                .expect("the splash .slint file compiles");
+        for dependency in dependencies {
+            println!("cargo:rerun-if-changed={}", dependency.display());
+        }
     }
 
     if std::env::var_os("CARGO_FEATURE_SETTINGS").is_some() {

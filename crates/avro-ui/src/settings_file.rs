@@ -22,6 +22,8 @@ use serde_json::{Map, Value, json};
 const KEY: &str = "dialog";
 /// The top-level key for the selected Tools > Select ANSI Encoding entry.
 const ANSI_ENCODING_KEY: &str = "ansi_encoding";
+/// The top-level key for whether the bar was visible or in the tray.
+const UI_MODE_KEY: &str = "ui_mode";
 
 /// The number of options in [`AvroSettingsState`].
 pub const FIELD_COUNT: usize = 35;
@@ -231,6 +233,31 @@ pub fn load_ansi_encoding(path: &Path) -> usize {
 pub fn save_ansi_encoding(path: &Path, index: usize) -> io::Result<()> {
     let mut root = read_root(path);
     root.insert(String::from(ANSI_ENCODING_KEY), json!(index));
+    write_root(path, &root)
+}
+
+/// Whether the bar was visible the last time it was hidden or shown.
+///
+/// A missing, broken or unknown value means the bar starts visible.
+#[must_use]
+pub fn load_last_ui_bar(path: &Path) -> bool {
+    read_root(path)
+        .get(UI_MODE_KEY)
+        .and_then(Value::as_str)
+        .is_none_or(|value| !value.eq_ignore_ascii_case("tray"))
+}
+
+/// Remembers whether the bar was left visible (`true`) or in the tray (`false`).
+///
+/// # Errors
+///
+/// [`io::Error`] when the folder or the file cannot be written.
+pub fn save_last_ui_bar(path: &Path, bar_visible: bool) -> io::Result<()> {
+    let mut root = read_root(path);
+    root.insert(
+        String::from(UI_MODE_KEY),
+        json!(if bar_visible { "bar" } else { "tray" }),
+    );
     write_root(path, &root)
 }
 
@@ -988,6 +1015,20 @@ pub(crate) mod tests {
         fs::write(&path, r#"{"ansi_encoding": 99}"#).unwrap();
         assert_eq!(load_ansi_encoding(&path), 0, "out of range falls back");
         assert_eq!(load_ansi_encoding(&dir.join("missing.json")), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_ui_mode_survives_and_keeps_the_dialog() {
+        let dir = folder("ui-mode");
+        let path = dir.join("settings.json");
+        save(&path, &everything_changed()).expect("written");
+        assert!(load_last_ui_bar(&path), "missing means visible");
+        save_last_ui_bar(&path, false).expect("written");
+        assert!(!load_last_ui_bar(&path));
+        assert_eq!(load(&path), everything_changed(), "the dialog is untouched");
+        save_last_ui_bar(&path, true).expect("written");
+        assert!(load_last_ui_bar(&path));
         let _ = fs::remove_dir_all(&dir);
     }
 

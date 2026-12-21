@@ -41,6 +41,11 @@ pub fn notice(title: &str, text: &str) {
     imp::notice(title, text);
 }
 
+/// Asks a Yes/No question in a native warning box; `true` means Yes.
+pub fn confirm(title: &str, text: &str) -> bool {
+    imp::confirm(title, text)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::{OsStr, OsString};
@@ -56,6 +61,10 @@ mod imp {
     const SW_SHOWNORMAL: i32 = 1;
     /// `MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND`.
     const MB_INFO: u32 = 0x0000_0040 | 0x0001_0000;
+    /// `MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2`.
+    const MB_ASK: u32 = 0x0000_0004 | 0x0000_0030 | 0x0000_0100;
+    /// The `IDYES` message-box result.
+    const IDYES: i32 = 6;
 
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -161,6 +170,14 @@ mod imp {
             MessageBoxW(0, text.as_ptr(), caption.as_ptr(), MB_INFO);
         }
     }
+
+    pub(super) fn confirm(title: &str, text: &str) -> bool {
+        let text = wide(OsStr::new(text));
+        let caption = wide(OsStr::new(title));
+        // SAFETY: both strings are live and NUL-terminated for the call.
+        let result = unsafe { MessageBoxW(0, text.as_ptr(), caption.as_ptr(), MB_ASK) };
+        result == IDYES
+    }
 }
 
 #[cfg(not(windows))]
@@ -181,5 +198,10 @@ mod imp {
 
     pub(super) fn notice(title: &str, text: &str) {
         eprintln!("{title}: {text}");
+    }
+
+    pub(super) fn confirm(title: &str, text: &str) -> bool {
+        eprintln!("{title}: {text} -> No");
+        false
     }
 }

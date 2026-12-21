@@ -23,6 +23,7 @@ use crate::topbar_cursor;
 use crate::topbar_hint::{HINT_HIDE_PAUSE_MS, HINT_PAUSE_MS, HintWindow};
 use crate::topbar_position::{self, BarPosition, TopBarSettings};
 use crate::topbar_state::{LAYOUTS, TopBarState};
+use crate::window_mode::WindowModes;
 use slint::{ComponentHandle, PhysicalPosition, SharedString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -182,6 +183,28 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
         state.applied = Some(state.alpha);
     }
     transparency.set(state);
+}
+
+/// Applies the per-window keyboard mode memory when "Keyboard Mode Switching"
+/// is set to "Per Application Window".
+fn sync_window_mode(
+    ui: &AvroTopBar,
+    state: &Rc<RefCell<TopBarState>>,
+    modes: &Rc<RefCell<WindowModes>>,
+) {
+    if !modes.borrow().is_per_window() {
+        return;
+    }
+    let foreground = crate::window_mode::foreground_app_window();
+    let current_mode = ui.get_is_bangla();
+    let wanted = modes.borrow_mut().sync(foreground, current_mode);
+    if let Some(wanted) = wanted
+        && wanted != current_mode
+    {
+        ui.set_is_bangla(wanted);
+        state.borrow_mut().is_bangla = wanted;
+        ui.invoke_mode_toggled(wanted);
+    }
 }
 
 /// How many times the fade retries while the native window is still being made.
@@ -403,6 +426,10 @@ pub struct AvroTopBarController {
     /// The fade state and its 10 ms polling timer.
     transparency: Rc<Cell<Transparency>>,
     transparency_timer: slint::Timer,
+    /// What the X button does: `0` tray, `1` exit, `2` show the exit menu.
+    close_button_mode: Rc<Cell<i32>>,
+    /// Per-window keyboard mode memory for the Global output page's scope.
+    window_modes: Rc<RefCell<WindowModes>>,
 }
 
 impl AvroTopBarController {
@@ -462,6 +489,8 @@ impl AvroTopBarController {
             mode_key: Rc::new(RefCell::new(String::from("F9"))),
             transparency: Rc::new(Cell::new(Transparency::default())),
             transparency_timer: slint::Timer::default(),
+            close_button_mode: Rc::new(Cell::new(2)),
+            window_modes: Rc::new(RefCell::new(WindowModes::default())),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
@@ -480,10 +509,13 @@ impl AvroTopBarController {
         self.refresh_transparency();
         let weak = self.ui.as_weak();
         let transparency = Rc::clone(&self.transparency);
+        let state = Rc::clone(&self.state);
+        let window_modes = Rc::clone(&self.window_modes);
         self.transparency_timer
             .start(slint::TimerMode::Repeated, TRANSPARENCY_TICK, move || {
                 if let Some(ui) = weak.upgrade() {
                     tick_transparency(&ui, &transparency, Instant::now());
+                    sync_window_mode(&ui, &state, &window_modes);
                 }
             });
     }
@@ -629,6 +661,7 @@ impl AvroTopBarController {
         // A left click does what the icon names.
         let weak = self.ui.as_weak();
         let state = Rc::clone(&self.state);
+        let close_button_mode = Rc::clone(&self.close_button_mode);
         self.ui.on_control_clicked(move |id| {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -665,10 +698,20 @@ impl AvroTopBarController {
                     let open = ui.get_open_menu() == 6;
                     ui.set_open_menu(if open { 0 } else { 6 });
                 }
-                "exit" => {
-                    let open = ui.get_open_menu() == 7;
-                    ui.set_open_menu(if open { 0 } else { 7 });
-                }
+                "exit" => match close_button_mode.get() {
+                    1 => {
+                        ui.set_open_menu(0);
+                        ui.invoke_exit_requested();
+                    }
+                    0 => {
+                        ui.set_open_menu(0);
+                        ui.invoke_tray_requested();
+                    }
+                    _ => {
+                        let open = ui.get_open_menu() == 7;
+                        ui.set_open_menu(if open { 0 } else { 7 });
+                    }
+                },
                 _ => {}
             }
         });
@@ -812,6 +855,36 @@ impl AvroTopBarController {
         }
     }
 
+    /// Sets what the Top Bar's X button does: `0` minimize to tray, `1` close
+    /// Avro Keyboard, `2` show the exit menu.
+    pub fn set_close_button_mode(&self, mode: i32) {
+        self.close_button_mode.set(mode);
+    }
+
+    /// Sets the mode-switch scope: `0` global, `1` per application window.
+    pub fn set_mode_scope(&self, scope: i32) {
+        self.window_modes.borrow_mut().set_scope(scope);
+    }
+
+    /// Hides the bar to the system tray, as the X button's minimize mode and
+    /// "Jump to system tray" do.
+    pub fn hide_to_tray(&self) {
+        self.ui.set_open_menu(0);
+        self.ui.set_context_open(false);
+        let _ = self.ui.hide();
+        if let Some(path) = settings_file() {
+            let _ = crate::settings_file::save_last_ui_bar(&path, false);
+        }
+    }
+
+    /// Shows the bar again from the system tray.
+    pub fn show_bar(&self) {
+        let _ = self.ui.show();
+        if let Some(path) = settings_file() {
+            let _ = crate::settings_file::save_last_ui_bar(&path, true);
+        }
+    }
+
     /// Re-applies the fade after the settings changed its opacity (R-D53).
     ///
     /// The activity is whatever the window last reported, so this only has to
@@ -932,13 +1005,25 @@ impl AvroTopBarController {
         self.push_state();
     }
 
-    /// Runs the bar's event loop until the window closes.
+    /// Shows the bar and runs the event loop until `slint::quit_event_loop()`.
+    ///
+    /// The loop keeps running while the bar is hidden in the system tray.
     ///
     /// # Errors
     ///
     /// [`slint::PlatformError`] when the backend cannot run.
     pub fn run(&self) -> Result<(), slint::PlatformError> {
-        self.ui.run()
+        self.ui.show()?;
+        slint::run_event_loop_until_quit()
+    }
+
+    /// Runs the event loop with the bar hidden in the system tray.
+    ///
+    /// # Errors
+    ///
+    /// [`slint::PlatformError`] when the backend cannot run.
+    pub fn run_hidden(&self) -> Result<(), slint::PlatformError> {
+        slint::run_event_loop_until_quit()
     }
 }
 

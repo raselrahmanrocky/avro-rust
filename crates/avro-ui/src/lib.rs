@@ -99,6 +99,25 @@ pub mod settings_file;
 #[cfg(feature = "settings-file")]
 pub mod shell_options;
 
+/// Applies the Settings dialog's options to Windows where the option lives
+/// outside a window: the autostart entry and the input-language switch.
+#[cfg(feature = "settings-file")]
+pub mod system_settings;
+
+/// The system tray icon that the "Minimize to tray" and startup-mode options
+/// need.
+#[cfg(feature = "topbar")]
+pub mod tray;
+
+/// The startup splash window ("Show splash screen at startup").
+#[cfg(feature = "topbar")]
+pub mod splash;
+
+/// Per-window keyboard mode memory when "Keyboard Mode Switching" is per
+/// application window.
+#[cfg(feature = "topbar")]
+pub mod window_mode;
+
 /// A running Top Bar with the Options dialog attached (`docs/DECISIONS.md`
 /// R-D50).
 ///

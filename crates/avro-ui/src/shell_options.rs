@@ -59,6 +59,17 @@ pub enum Command {
     Other,
 }
 
+/// The title of the warning shown before switching to ANSI mode.
+pub const ANSI_WARNING_TITLE: &str = "ANSI is not a recommended option!";
+/// The body of the warning shown before switching to ANSI mode.
+pub const ANSI_WARNING_TEXT: &str = "Are you sure you want to type in ANSI mode?\n\nANSI is an outdated technology for writing Bangla. Never use ANSI on websites, in databases, or wherever you need to sort Bangla text. At present Unicode is a much better choice for modern computing.\n\nChoose Yes to use ANSI anyway, or No to go back to Unicode.";
+
+/// Whether a switch to ANSI should go ahead, asking only when "Show warning in
+/// ANSI mode" is on.
+pub fn confirm_ansi_switch(options: &AvroSettingsState) -> bool {
+    !options.show_ansi_warning || crate::external::confirm(ANSI_WARNING_TITLE, ANSI_WARNING_TEXT)
+}
+
 /// The General page.
 pub const GENERAL: i32 = 0;
 /// The Global Hotkeys page.
@@ -309,6 +320,8 @@ pub fn apply_to_bar(options: &AvroSettingsState, bar: &crate::topbar::AvroTopBar
 
     ui.set_semi_transparent(options.semi_transparent);
     ui.set_transparency_level(transparency_level(options.transparency_level));
+    bar.set_close_button_mode(options.close_button_mode);
+    bar.set_mode_scope(options.mode_switch_scope_idx);
     bar.refresh_transparency();
     crate::topbar_hotkeys::update_bindings(options);
 }

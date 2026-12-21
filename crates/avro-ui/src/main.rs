@@ -44,6 +44,15 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
+    // The saved options drive what happens at startup: the Windows Run entry,
+    // the splash, the tray mode and the ANSI warning.
+    let path = avro_ui::topbar::settings_file();
+    let startup = path
+        .as_deref()
+        .map(avro_ui::settings_file::load)
+        .unwrap_or_default();
+    avro_ui::system_settings::apply(&startup);
+
     // `--open-settings [page]` opens the Options dialog at startup. The menu is
     // still the real way in; this is how a demo run can be looked at without
     // finding the bar's gear first.
@@ -54,7 +63,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // change them (R-D50). The window is kept for the whole run: the menu opens
     // it, applies it and closes it with its own buttons.
     #[cfg(feature = "settings")]
-    let dialog = avro_ui::shell::attach(&controller, avro_ui::topbar::settings_file())?;
+    let dialog = avro_ui::shell::attach(&controller, path.clone())?;
 
     #[cfg(feature = "settings")]
     if let Some(page) = open_settings {
@@ -63,10 +72,53 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     #[cfg(feature = "settings")]
-    avro_ui::shell::bind_session(&controller, &dialog, avro_ui::topbar::settings_file());
+    avro_ui::shell::bind_session(&controller, &dialog, path.clone());
+
+    #[cfg(feature = "settings")]
+    if startup.output_as_ansi
+        && startup.show_ansi_warning
+        && !avro_ui::external::confirm(
+            avro_ui::shell_options::ANSI_WARNING_TITLE,
+            avro_ui::shell_options::ANSI_WARNING_TEXT,
+        )
+    {
+        let mut fixed = startup.clone();
+        fixed.output_as_ansi = false;
+        if let Some(path) = &path {
+            let _ = avro_ui::settings_file::save(path, &fixed);
+        }
+        avro_ui::settings::apply(&dialog, &fixed);
+        controller.apply_options(&fixed);
+    }
 
     #[cfg(not(feature = "settings"))]
     bind_standalone(&controller);
+
+    // The tray icon backs "Minimize to the System Tray", "Jump to system tray"
+    // and "At startup, run as System tray icon".
+    let show_bar = Rc::downgrade(&controller);
+    let tray = avro_ui::tray::install(
+        move || {
+            if let Some(bar) = show_bar.upgrade() {
+                bar.show_bar();
+            }
+        },
+        || {
+            let _ = slint::quit_event_loop();
+        },
+    );
+
+    let start_in_tray = tray.is_some()
+        && match startup.startup_run_mode {
+            1 => true,
+            2 => path
+                .as_deref()
+                .is_some_and(|file| !avro_ui::settings_file::load_last_ui_bar(file)),
+            _ => false,
+        };
+    if start_in_tray {
+        controller.hide_to_tray();
+    }
 
     controller.bind_launchers(
         || avro_ui::external::launch_tool(avro_ui::external::TOOL_LAYOUT_VIEWER),
@@ -79,14 +131,25 @@ fn main() -> Result<(), slint::PlatformError> {
         },
         || avro_ui::external::launch_tool("Locate Keyboard Layout"),
     );
-    controller.bind_tray(|| {
-        avro_ui::external::notice(
-            "Avro Keyboard",
-            "The system tray icon is not included in this build.",
-        );
+    let tray_bar = Rc::downgrade(&controller);
+    controller.bind_tray(move || {
+        if let Some(bar) = tray_bar.upgrade() {
+            bar.hide_to_tray();
+        }
     });
 
-    controller.run()
+    // The splash timer starts when the window is created, so it opens right
+    // before the event loop: the whole splash duration is then visible.
+    if startup.show_splash_at_startup {
+        avro_ui::splash::show();
+    }
+    let result = if start_in_tray {
+        controller.run_hidden()
+    } else {
+        controller.run()
+    };
+    drop(tray);
+    result
 }
 
 /// Runs the bar without the Options dialog feature: the same menu commands
@@ -107,11 +170,34 @@ fn bind_standalone(controller: &Rc<AvroTopBarController>) {
             .window()
             .set_ansi_encoding(i32::try_from(encoding).unwrap_or(0));
     }
+    {
+        let mut loaded = options.borrow_mut();
+        if loaded.output_as_ansi
+            && loaded.show_ansi_warning
+            && !avro_ui::external::confirm(
+                avro_ui::shell_options::ANSI_WARNING_TITLE,
+                avro_ui::shell_options::ANSI_WARNING_TEXT,
+            )
+        {
+            loaded.output_as_ansi = false;
+            if let Some(path) = &path {
+                let _ = settings_file::save(path, &loaded);
+            }
+        }
+    }
     controller.apply_options(&options.borrow());
 
+    let locale_options = Rc::clone(&options);
+    let output_bar = Rc::clone(controller);
     controller.bind_session_callbacks(
-        |is_bangla| {
+        move |is_bangla| {
             println!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
+            let options = locale_options.borrow();
+            let _ = avro_ui::system_settings::switch_input_locale(
+                options.auto_change_input_locale,
+                options.bangla_locale,
+                is_bangla,
+            );
         },
         |layout| println!("Layout => {layout}"),
         {
@@ -120,6 +206,20 @@ fn bind_standalone(controller: &Rc<AvroTopBarController>) {
             move |unicode| {
                 println!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
                 let mut options = options.borrow_mut();
+                let was_ansi = options.output_as_ansi;
+                if !unicode
+                    && !was_ansi
+                    && options.show_ansi_warning
+                    && !avro_ui::external::confirm(
+                        avro_ui::shell_options::ANSI_WARNING_TITLE,
+                        avro_ui::shell_options::ANSI_WARNING_TEXT,
+                    )
+                {
+                    let snapshot = options.clone();
+                    drop(options);
+                    output_bar.apply_options(&snapshot);
+                    return;
+                }
                 options.output_as_ansi = !unicode;
                 if let Some(path) = &path {
                     let _ = settings_file::save(path, &options);

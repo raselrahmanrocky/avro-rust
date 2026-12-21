@@ -26,6 +26,16 @@ pub fn attach(
     controller: &Rc<AvroTopBarController>,
     path: Option<PathBuf>,
 ) -> Result<SettingsWindow, slint::PlatformError> {
+    attach_inner(controller, path, true)
+}
+
+/// The same binding, with `desktop` false for a headless test so it never
+/// writes the Windows `Run` entry.
+fn attach_inner(
+    controller: &Rc<AvroTopBarController>,
+    path: Option<PathBuf>,
+    desktop: bool,
+) -> Result<SettingsWindow, slint::PlatformError> {
     let dialog = SettingsWindow::new()?;
     dialog.set_native_chrome(true);
     if let Some(path) = &path {
@@ -40,7 +50,23 @@ pub fn attach(
     }
 
     let bar = Rc::clone(controller);
-    settings::bind_settings(&dialog, path.clone(), move |options| {
+    let apply_dialog = dialog.as_weak();
+    let apply_path = path.clone();
+    settings::bind_settings(&dialog, path.clone(), move |mut options| {
+        // Switching from Unicode to ANSI asks first when the warning is on.
+        if bar.window().get_output_unicode()
+            && options.output_as_ansi
+            && !shell_options::confirm_ansi_switch(&options)
+        {
+            options.output_as_ansi = false;
+            if let Some(ui) = apply_dialog.upgrade() {
+                settings::apply(&ui, &options);
+                save(apply_path.as_deref(), &options);
+            }
+        }
+        if desktop {
+            crate::system_settings::apply(&options);
+        }
         bar.apply_options(&options);
     });
 
@@ -52,12 +78,19 @@ pub fn attach(
             return;
         };
         let mut options = settings::collect(&ui);
+        let was_ansi = options.output_as_ansi;
         match shell_options::menu_command(&label, &mut options) {
             Command::OpensSettings(page) => {
                 ui.set_active_tab(page);
                 let _ = ui.show();
             }
             Command::Changed => {
+                if !was_ansi
+                    && options.output_as_ansi
+                    && !shell_options::confirm_ansi_switch(&options)
+                {
+                    options.output_as_ansi = false;
+                }
                 settings::apply(&ui, &options);
                 bar.apply_options(&options);
                 save(menu_path.as_deref(), &options);
@@ -138,8 +171,16 @@ fn bind_global_hotkeys(
         let (Some(bar), Some(ui)) = (weak_bar.upgrade(), weak_dialog.upgrade()) else {
             return;
         };
-        let mut options = settings::collect(&ui);
+        let before = settings::collect(&ui);
+        let mut options = before.clone();
         if shell_options::run_hotkey_action(action, &bar, &mut options) {
+            if !before.output_as_ansi
+                && options.output_as_ansi
+                && !shell_options::confirm_ansi_switch(&options)
+            {
+                options.output_as_ansi = false;
+                bar.apply_options(&options);
+            }
             settings::apply(&ui, &options);
             save(hotkey_path.as_deref(), &options);
         }
@@ -152,10 +193,20 @@ pub fn bind_session(
     dialog: &SettingsWindow,
     path: Option<PathBuf>,
 ) {
+    let mode_dialog = dialog.as_weak();
     let enabled = dialog.as_weak();
+    let output_bar = Rc::clone(controller);
     controller.bind_session_callbacks(
-        |is_bangla| {
+        move |is_bangla| {
             println!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
+            if let Some(ui) = mode_dialog.upgrade() {
+                let options = settings::collect(&ui);
+                let _ = crate::system_settings::switch_input_locale(
+                    options.auto_change_input_locale,
+                    options.bangla_locale,
+                    is_bangla,
+                );
+            }
         },
         |layout| println!("Layout => {layout}"),
         {
@@ -167,6 +218,15 @@ pub fn bind_session(
                     return;
                 };
                 let mut options = settings::collect(&ui);
+                let was_ansi = options.output_as_ansi;
+                if !unicode
+                    && !was_ansi
+                    && !shell_options::confirm_ansi_switch(&options)
+                {
+                    // Declined: put the bar's checkbox and state back.
+                    output_bar.apply_options(&options);
+                    return;
+                }
                 options.output_as_ansi = !unicode;
                 settings::apply(&ui, &options);
                 save(path.as_deref(), &options);
@@ -231,7 +291,8 @@ mod tests {
         settings_file::save(&path, &AvroSettingsState::default()).expect("the profile is written");
 
         let bar = Rc::new(AvroTopBarController::new().expect("a bar with no display"));
-        let dialog = attach(&bar, Some(path.clone())).expect("a dialog with no display");
+        let dialog = attach_inner(&bar, Some(path.clone()), false)
+            .expect("a dialog with no display");
 
         assert!(bar.window().get_suggestion_dictionary());
         bar.window()
