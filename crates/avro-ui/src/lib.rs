@@ -109,6 +109,11 @@ pub mod system_settings;
 #[cfg(feature = "topbar")]
 pub mod tray;
 
+/// Fade-in of a window when it opens. The Settings dialog uses the Top Bar's
+/// 50-alpha / 50 ms step ladder.
+#[cfg(any(feature = "topbar", feature = "settings"))]
+pub mod window_fade;
+
 /// The startup splash window ("Show splash screen at startup").
 #[cfg(feature = "topbar")]
 pub mod splash;
@@ -117,6 +122,7 @@ pub mod splash;
 /// application window.
 #[cfg(feature = "topbar")]
 pub mod window_mode;
+
 
 /// A running Top Bar with the Options dialog attached (`docs/DECISIONS.md`
 /// R-D50).

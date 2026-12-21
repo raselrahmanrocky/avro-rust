@@ -462,6 +462,21 @@ where
 
 }
 
+/// Shows the dialog, fading it in when it was hidden.
+///
+/// The fade uses the Top Bar's 50-alpha / 50 ms steps. Showing a dialog that
+/// is already visible only brings it to the front.
+///
+/// # Errors
+///
+/// [`slint::PlatformError`] when the window cannot be shown.
+pub fn show(ui: &SettingsWindow) -> Result<(), slint::PlatformError> {
+    if ui.window().is_visible() {
+        return ui.show();
+    }
+    crate::window_fade::show_fading_in(DIALOG_TITLE, || ui.show())
+}
+
 /// Opens the dialog, with the options the user saved last time.
 ///
 /// # Errors
@@ -474,7 +489,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         load(&ui, path);
     }
     bind_settings(&ui, path, |_| {});
-    ui.run()
+    crate::window_fade::show_fading_in(DIALOG_TITLE, || ui.run())
 }
 
 /// Closes the dialog as Cancel: restores the saved options, releases hotkey

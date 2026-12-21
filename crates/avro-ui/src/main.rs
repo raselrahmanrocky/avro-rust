@@ -17,8 +17,6 @@
 use std::rc::Rc;
 
 use avro_ui::topbar::AvroTopBarController;
-#[cfg(feature = "settings")]
-use slint::ComponentHandle as _;
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,7 +66,7 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(feature = "settings")]
     if let Some(page) = open_settings {
         dialog.set_active_tab(page);
-        dialog.show()?;
+        avro_ui::settings::show(&dialog)?;
     }
 
     #[cfg(feature = "settings")]

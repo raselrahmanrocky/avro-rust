@@ -82,7 +82,7 @@ fn attach_inner(
         match shell_options::menu_command(&label, &mut options) {
             Command::OpensSettings(page) => {
                 ui.set_active_tab(page);
-                let _ = ui.show();
+                let _ = settings::show(&ui);
             }
             Command::Changed => {
                 if !was_ansi
@@ -114,7 +114,7 @@ fn attach_inner(
         match command {
             Command::OpensSettings(page) => {
                 ui.set_active_tab(page);
-                let _ = ui.show();
+                let _ = settings::show(&ui);
             }
             command => {
                 if !shell_options::run_common_command(command, &context_bar, context_path.as_deref()) {
