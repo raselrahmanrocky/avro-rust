@@ -341,7 +341,8 @@ impl CandidateViewModel {
     /// that is how an arrow key or a click keeps its row when the list is
     /// rebuilt around the same words.
     pub fn set_items(&mut self, items: Vec<String>, active_global_idx: usize) {
-        self.items = items;
+        self.items.clear();
+        self.items.extend(items);
         let target = active_global_idx.min(self.items.len().saturating_sub(1));
         self.page = target / self.page_size();
         self.active_in_page = target % self.page_size();

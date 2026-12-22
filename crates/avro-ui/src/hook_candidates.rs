@@ -233,10 +233,20 @@ impl Surface {
         })
     }
 
-    fn upload(&mut self, bgra: &[u8]) {
-        let length = (self.width as usize * self.height as usize * 4).min(bgra.len());
-        // SAFETY: the section owns `width * height * 4` bytes and `length` fits.
-        unsafe { ptr::copy_nonoverlapping(bgra.as_ptr(), self.bits, length) };
+    fn upload_rgba(&mut self, rgba: &[u8]) {
+        let pixels = (self.width as usize * self.height as usize).min(rgba.len() / 4);
+        // SAFETY: the section owns `width * height * 4` bytes and `pixels`
+        // never exceeds that or the source.
+        let destination = unsafe { std::slice::from_raw_parts_mut(self.bits, pixels * 4) };
+        for (pixel, source) in destination
+            .chunks_exact_mut(4)
+            .zip(rgba.chunks_exact(4).take(pixels))
+        {
+            pixel[0] = source[2];
+            pixel[1] = source[1];
+            pixel[2] = source[0];
+            pixel[3] = source[3];
+        }
     }
 }
 
@@ -266,6 +276,8 @@ struct WindowData {
     surface: Option<Surface>,
     popup: RenderedPopup,
     scale: f32,
+    painted_available: Option<u32>,
+    placed: Option<(i32, i32)>,
 }
 
 impl WindowData {
@@ -284,6 +296,8 @@ impl WindowData {
             surface: None,
             popup: RenderedPopup::default(),
             scale: 1.0,
+            painted_available: None,
+            placed: None,
         }
     }
 
@@ -303,10 +317,12 @@ impl WindowData {
         self.painted_theme = theme;
         let work = work_area(&self.anchor);
         let available = max_card_width(&work);
+        self.painted_available = available;
         let options = RenderOptions::new(theme)
             .with_scale(scale)
             .with_max_width(available);
-        self.popup = self.renderer.render(&self.view, options);
+        self.renderer
+            .render_into(&self.view, options, &mut self.popup);
 
         let width = self.popup.width_px as i32;
         let height = self.popup.height_px as i32;
@@ -316,14 +332,22 @@ impl WindowData {
             .is_none_or(|surface| surface.width != width || surface.height != height);
         if rebuild {
             self.surface = Surface::new(width, height);
+            self.placed = None;
         }
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
-        surface.upload(&self.popup.to_premultiplied_bgra());
+        surface.upload_rgba(&self.popup.pixels_rgba);
+        self.blit(hwnd);
+    }
 
+    fn blit(&mut self, hwnd: HWND) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let work = work_area(&self.anchor);
         let card = (surface.width, surface.height);
-        let gap = (CARD_GAP * scale).round() as i32;
+        let gap = (CARD_GAP * self.scale).round() as i32;
         let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
         let destination = POINT { x, y };
         let size = SIZE {
@@ -351,6 +375,20 @@ impl WindowData {
                 ULW_ALPHA,
             )
         };
+        self.placed = Some((x, y));
+    }
+
+    fn reposition(&mut self, hwnd: HWND) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let card = (surface.width, surface.height);
+        let work = work_area(&self.anchor);
+        let gap = (CARD_GAP * self.scale).round() as i32;
+        let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
+        if self.placed != Some((x, y)) {
+            self.blit(hwnd);
+        }
     }
 
     fn row_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -598,7 +636,19 @@ unsafe fn follow_caret(hwnd: HWND, pointer: *mut WindowData) {
                 if let Some(rect) = hook_windows::caret_rect() {
                     data.anchor = rect_to_win(rect);
                 }
-                data.paint(hwnd);
+                let scale = data.scale(hwnd);
+                let theme = data.theme.resolve(system_light_apps());
+                let work = work_area(&data.anchor);
+                let available = max_card_width(&work);
+                let repaint = data.surface.is_none()
+                    || (data.scale - scale).abs() > f32::EPSILON
+                    || data.painted_theme != theme
+                    || data.painted_available != available;
+                if repaint {
+                    data.paint(hwnd);
+                } else {
+                    data.reposition(hwnd);
+                }
                 // SAFETY: the window is live and this is its owner thread.
                 if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
                     // SAFETY: showing without activation keeps focus in the host.
@@ -850,7 +900,9 @@ impl Popup {
         data.paint(hwnd);
         // SAFETY: the window is live; showing without activation keeps focus in
         // the host document.
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        }
         if !data.timer {
             // SAFETY: the popup is a real window on this thread.
             let set = unsafe { SetTimer(Some(hwnd), TIMER_REPOSITION, REPOSITION_MS, None) };
@@ -886,6 +938,7 @@ impl Popup {
             data.wheel = 0;
             data.view.clear();
             data.popup = RenderedPopup::default();
+            data.placed = None;
         }
     }
 
@@ -938,16 +991,19 @@ impl CandidateHost for HookCandidateHost {
     }
 }
 
-/// Builds the hook candidate host, pre-warms its window and registers it with
-/// the low-level hook backend.
+/// Builds the hook candidate host and registers it with the low-level hook
+/// backend. When `prewarm` is set, it also creates and pre-warms the popup
+/// window before the first real list.
 ///
 /// Must be called on the UI thread before `avro_hook::windows::install()`.
 #[must_use]
-pub fn install() -> Arc<HookCandidateHost> {
+pub fn install(prewarm: bool) -> Arc<HookCandidateHost> {
     let host = Arc::new(HookCandidateHost {
         popup: Mutex::new(Popup { hwnd: 0, data: 0 }),
     });
-    host.prewarm();
+    if prewarm {
+        host.prewarm();
+    }
     hook_windows::set_candidate_host(Arc::clone(&host) as Arc<dyn CandidateHost>);
     host
 }

@@ -689,12 +689,21 @@ impl Surface {
         })
     }
 
-    /// Copies premultiplied BGRA pixels into the section.
-    fn upload(&mut self, bgra: &[u8]) {
-        let length = (self.width as usize * self.height as usize * 4).min(bgra.len());
-        // SAFETY: the section owns `width * height * 4` bytes and `length`
+    /// Copies premultiplied RGBA pixels into the BGRA section.
+    fn upload_rgba(&mut self, rgba: &[u8]) {
+        let pixels = (self.width as usize * self.height as usize).min(rgba.len() / 4);
+        // SAFETY: the section owns `width * height * 4` bytes and `pixels`
         // never exceeds that or the source.
-        unsafe { ptr::copy_nonoverlapping(bgra.as_ptr(), self.bits, length) };
+        let destination = unsafe { std::slice::from_raw_parts_mut(self.bits, pixels * 4) };
+        for (pixel, source) in destination
+            .chunks_exact_mut(4)
+            .zip(rgba.chunks_exact(4).take(pixels))
+        {
+            pixel[0] = source[2];
+            pixel[1] = source[1];
+            pixel[2] = source[0];
+            pixel[3] = source[3];
+        }
     }
 }
 
@@ -738,6 +747,8 @@ struct WindowData {
     popup: RenderedPopup,
     /// The scale the last paint used, so the gap and the clamp match it.
     scale: f32,
+    painted_available: Option<u32>,
+    placed: Option<(i32, i32)>,
 }
 
 impl WindowData {
@@ -759,6 +770,8 @@ impl WindowData {
             surface: None,
             popup: RenderedPopup::default(),
             scale: 1.0,
+            painted_available: None,
+            placed: None,
         }
     }
 
@@ -789,10 +802,12 @@ impl WindowData {
         // very edge of the screen.
         let work = work_area(&self.anchor);
         let available = max_card_width(&work);
+        self.painted_available = available;
         let options = RenderOptions::new(theme)
             .with_scale(scale)
             .with_max_width(available);
-        self.popup = self.renderer.render(&self.view, options);
+        self.renderer
+            .render_into(&self.view, options, &mut self.popup);
 
         // The size the bitmap is about to have. A page with fewer rows, or a
         // page of shorter words, changes both numbers, so the cached `DIB`
@@ -807,18 +822,27 @@ impl WindowData {
             .is_none_or(|surface| surface.width != width || surface.height != height);
         if rebuild {
             self.surface = Surface::new(width, height);
+            self.placed = None;
         }
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
-        surface.upload(&self.popup.to_premultiplied_bgra());
+        surface.upload_rgba(&self.popup.pixels_rgba);
+        self.blit(hwnd);
+    }
 
+    /// Blits the cached bitmap onto the layered window at its placed position.
+    fn blit(&mut self, hwnd: HWND) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let work = work_area(&self.anchor);
         // `place` works in physical pixels, which is what the window is sized
         // in: a 150% monitor shows a card half again as large as the design, so
         // measuring it against the work area at the design's scale would let it
         // hang past the screen edge.
         let card = (surface.width, surface.height);
-        let gap = (CARD_GAP * scale).round() as i32;
+        let gap = (CARD_GAP * self.scale).round() as i32;
         let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
         let destination = POINT { x, y };
         let size = SIZE {
@@ -848,6 +872,21 @@ impl WindowData {
                 ULW_ALPHA,
             )
         };
+        self.placed = Some((x, y));
+    }
+
+    /// Moves the card when its anchor or placement changed without repainting.
+    fn reposition(&mut self, hwnd: HWND) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let card = (surface.width, surface.height);
+        let work = work_area(&self.anchor);
+        let gap = (CARD_GAP * self.scale).round() as i32;
+        let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
+        if self.placed != Some((x, y)) {
+            self.blit(hwnd);
+        }
     }
 
     /// The row under a point in the bitmap, if the point is on one.
@@ -931,7 +970,19 @@ unsafe fn follow_caret(hwnd: HWND, data: *mut WindowData) {
     if let Some(anchor) = probe_anchor(&context.0, data.tid) {
         data.anchor = anchor;
     }
-    data.paint(hwnd);
+    let scale = data.scale(hwnd);
+    let theme = data.theme.resolve(system_light_apps());
+    let work = work_area(&data.anchor);
+    let available = max_card_width(&work);
+    let repaint = data.surface.is_none()
+        || (data.scale - scale).abs() > f32::EPSILON
+        || data.painted_theme != theme
+        || data.painted_available != available;
+    if repaint {
+        data.paint(hwnd);
+    } else {
+        data.reposition(hwnd);
+    }
     // A host that paints over its own client area, or another topmost window,
     // must not cost the user the list: the timer is the one place that knows
     // the card is still meant to be on screen.
@@ -1211,7 +1262,9 @@ impl SuggestionWindow {
         data.paint(hwnd);
         // SAFETY: the window is live; showing it without activation keeps the
         // keyboard focus in the host document.
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        }
         if !data.timer {
             // SAFETY: the popup is a real window on this thread.
             let set = unsafe { SetTimer(Some(hwnd), TIMER_REPOSITION, REPOSITION_MS, None) };
@@ -1293,6 +1346,7 @@ impl SuggestionWindow {
             data.wheel = 0;
             data.view.clear();
             data.popup = RenderedPopup::default();
+            data.placed = None;
         }
     }
 

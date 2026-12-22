@@ -99,6 +99,13 @@ pub const FONT_WEIGHT: u16 = 400;
 pub const FONT_WEIGHT_ACTIVE: u16 = 500;
 /// The font weight a row's index number is set in.
 pub const INDEX_FONT_WEIGHT: u16 = 500;
+/// The most rasterized glyph entries kept between paints.
+///
+/// The cache is keyed by glyph, weight and subpixel position, so its keys are
+/// bounded by the faces the card uses, but a long session can still walk
+/// through every combination. Clearing it once it grows past this bound keeps
+/// the popup's footprint flat without paying for a fresh font system.
+const GLYPH_CACHE_LIMIT: usize = 2048;
 
 /// The fonts the card is set in, best first. Every name is a hint: the shaper
 /// falls back to whatever the system does have and still shapes Bengali
@@ -395,6 +402,8 @@ pub struct CandidateRenderer {
     font_system: FontSystem,
     glyph_cache: SwashCache,
     family: &'static str,
+    pixmap: Option<Pixmap>,
+    widths: Vec<f32>,
 }
 
 impl Default for CandidateRenderer {
@@ -413,6 +422,26 @@ impl CandidateRenderer {
             font_system,
             glyph_cache: SwashCache::new(),
             family,
+            pixmap: None,
+            widths: Vec::new(),
+        }
+    }
+
+    /// Drops the rasterized glyph masks while keeping the loaded font system.
+    ///
+    /// The masks are cheap to rebuild and dominate the renderer's retained
+    /// memory after long typing sessions, so a shell can release them when it
+    /// wants the renderer's footprint to shrink.
+    pub fn clear_glyph_cache(&mut self) {
+        self.glyph_cache.image_cache.clear();
+        self.glyph_cache.outline_command_cache.clear();
+    }
+
+    fn trim_glyph_cache(&mut self) {
+        if self.glyph_cache.image_cache.len() + self.glyph_cache.outline_command_cache.len()
+            > GLYPH_CACHE_LIMIT
+        {
+            self.clear_glyph_cache();
         }
     }
 
@@ -463,19 +492,17 @@ impl CandidateRenderer {
     /// clipping it. The answer is `ceil`ed and given [`WIDTH_SLACK`] of breathing
     /// room, so a subpixel difference between measuring and painting can never
     /// cut the last vowel sign off a Bengali word.
-    fn page_widths(&mut self, items: &[String], page_size: usize) -> Vec<f32> {
-        items
-            .chunks(page_size.max(1))
-            .map(|page| {
-                page.iter()
-                    .map(|word| {
-                        let plain = self.shape(word, FONT_SIZE, FONT_WEIGHT).1;
-                        let active = self.shape(word, FONT_SIZE, FONT_WEIGHT_ACTIVE).1;
-                        plain.max(active).ceil() + WIDTH_SLACK
-                    })
-                    .fold(0.0_f32, f32::max)
-            })
-            .collect()
+    fn page_widths(&mut self, items: &[String], page_size: usize, widths: &mut Vec<f32>) {
+        widths.clear();
+        for page in items.chunks(page_size.max(1)) {
+            let mut widest = 0.0_f32;
+            for word in page {
+                let plain = self.shape(word, FONT_SIZE, FONT_WEIGHT).1;
+                let active = self.shape(word, FONT_SIZE, FONT_WEIGHT_ACTIVE).1;
+                widest = widest.max(plain.max(active).ceil() + WIDTH_SLACK);
+            }
+            widths.push(widest);
+        }
     }
 
     /// The card's geometry for a view model, in logical pixels.
@@ -549,27 +576,44 @@ impl CandidateRenderer {
     /// The answer is the same width [`render`](Self::render) will produce for
     /// the same options, so a shell can size a window before it paints.
     pub fn measure(&mut self, view: &CandidateViewModel, options: RenderOptions) -> (f32, f32) {
-        let widths = self.page_widths(view.items(), view.page_size());
+        let mut widths = std::mem::take(&mut self.widths);
+        self.page_widths(view.items(), view.page_size(), &mut widths);
         let layout = Self::layout(
             view,
             options.width_policy,
             &widths,
             options.max_logical_width(),
         );
+        self.widths = widths;
         (layout.card_width, layout.card_height)
     }
 
     /// Paints the card and answers the bitmap a shell blits.
     pub fn render(&mut self, view: &CandidateViewModel, options: RenderOptions) -> RenderedPopup {
+        let mut popup = RenderedPopup::default();
+        self.render_into(view, options, &mut popup);
+        popup
+    }
+
+    /// Paints the card into an existing [`RenderedPopup`], reusing its pixel and
+    /// hit-region allocations and the renderer's own scratch buffers.
+    pub fn render_into(
+        &mut self,
+        view: &CandidateViewModel,
+        options: RenderOptions,
+        out: &mut RenderedPopup,
+    ) {
         let scale = sanitized_scale(options.scale_factor);
         let palette = options.theme.palette();
-        let widths = self.page_widths(view.items(), view.page_size());
+        let mut widths = std::mem::take(&mut self.widths);
+        self.page_widths(view.items(), view.page_size(), &mut widths);
         let layout = Self::layout(
             view,
             options.width_policy,
             &widths,
             options.max_logical_width(),
         );
+        self.widths = widths;
 
         // The bitmap is the card and nothing else. Both numbers are rounded, and
         // the card is then drawn to exactly the pixel rectangle those numbers
@@ -578,9 +622,21 @@ impl CandidateRenderer {
         // shadow margin this design does not have (R-D41).
         let width_px = ((layout.card_width * scale).round() as u32).max(1);
         let height_px = ((layout.card_height * scale).round() as u32).max(1);
-        let mut pixmap = Pixmap::new(width_px, height_px)
-            .or_else(|| Pixmap::new(1, 1))
-            .expect("a one-pixel bitmap is always allocatable");
+        let reuse = self
+            .pixmap
+            .as_ref()
+            .is_some_and(|pixmap| pixmap.width() == width_px && pixmap.height() == height_px);
+        if !reuse {
+            self.pixmap = Some(
+                Pixmap::new(width_px, height_px)
+                    .or_else(|| Pixmap::new(1, 1))
+                    .expect("a one-pixel bitmap is always allocatable"),
+            );
+        }
+        let pixmap = self
+            .pixmap
+            .as_mut()
+            .expect("the pixmap was just allocated or reused");
         pixmap.fill(tiny_skia::Color::TRANSPARENT);
 
         // The card fills the bitmap: there is no shadow to leave room for, so
@@ -589,11 +645,11 @@ impl CandidateRenderer {
             .or_else(|| Rect::from_ltrb(0.0, 0.0, 1.0, 1.0))
             .expect("a one-pixel card");
 
-        paint_surface(&mut pixmap, card, palette, scale);
+        paint_surface(pixmap, card, palette, scale);
 
-        let mut hit_regions = Vec::new();
+        out.hit_regions.clear();
         let mut canvas = Canvas {
-            pixmap: &mut pixmap,
+            pixmap,
             font_system: &mut self.font_system,
             glyph_cache: &mut self.glyph_cache,
             palette,
@@ -601,27 +657,26 @@ impl CandidateRenderer {
             family: self.family,
             truncated: false,
         };
-        canvas.rows(card, view, layout, &mut hit_regions);
+        canvas.rows(card, view, layout, &mut out.hit_regions);
         // The dots go on after the rows, so the pager stays visible over the
         // active row's pill however close the pill comes to the rail.
         if view.has_pages() {
-            canvas.page_dots(card, view, &mut hit_regions);
+            canvas.page_dots(card, view, &mut out.hit_regions);
         }
         let truncated = canvas.truncated;
-        paint_border(&mut pixmap, card, palette, scale);
+        paint_border(pixmap, card, palette, scale);
         // The top hairline goes on last: it sits over the border and the
         // surface at the card's top edge, the way a CSS inset highlight does.
-        paint_top_highlight(&mut pixmap, card, palette, scale);
+        paint_top_highlight(pixmap, card, palette, scale);
 
-        RenderedPopup {
-            width_px,
-            height_px,
-            logical_card_size: (layout.card_width, layout.card_height),
-            card_inset_px: (0, 0),
-            pixels_rgba: pixmap.data().to_vec(),
-            hit_regions,
-            truncated,
-        }
+        out.width_px = width_px;
+        out.height_px = height_px;
+        out.logical_card_size = (layout.card_width, layout.card_height);
+        out.card_inset_px = (0, 0);
+        out.pixels_rgba.clear();
+        out.pixels_rgba.extend_from_slice(pixmap.data());
+        out.truncated = truncated;
+        self.trim_glyph_cache();
     }
 }
 
@@ -1924,5 +1979,36 @@ mod tests {
         many.go_to_page(1);
         let second = renderer.render(&many, fixed);
         assert!((first.logical_card_size.0 - second.logical_card_size.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn rendering_into_reuses_the_output_and_scratch_buffers() {
+        let mut renderer = CandidateRenderer::new();
+        let list = view(&["আমি", "আমার"], 0);
+        let mut popup = RenderedPopup::default();
+        renderer.render_into(&list, RenderOptions::new(ThemeMode::Light), &mut popup);
+        let pixels = popup.pixels_rgba.as_ptr();
+        let capacity = popup.pixels_rgba.capacity();
+        let hit_regions = popup.hit_regions.as_ptr();
+        let hit_capacity = popup.hit_regions.capacity();
+        renderer.render_into(&list, RenderOptions::new(ThemeMode::Light), &mut popup);
+        assert_eq!(popup.pixels_rgba.as_ptr(), pixels);
+        assert_eq!(popup.pixels_rgba.capacity(), capacity);
+        assert_eq!(popup.hit_regions.as_ptr(), hit_regions);
+        assert_eq!(popup.hit_regions.capacity(), hit_capacity);
+    }
+
+    #[test]
+    fn the_glyph_cache_can_be_released_while_the_renderer_stays_usable() {
+        let mut renderer = CandidateRenderer::new();
+        let list = view(&["আলো"], 0);
+        let first = renderer.render(&list, RenderOptions::new(ThemeMode::Light));
+        assert!(!renderer.glyph_cache.image_cache.is_empty());
+        renderer.clear_glyph_cache();
+        assert!(renderer.glyph_cache.image_cache.is_empty());
+        assert!(renderer.glyph_cache.outline_command_cache.is_empty());
+        let mut second = RenderedPopup::default();
+        renderer.render_into(&list, RenderOptions::new(ThemeMode::Light), &mut second);
+        assert_eq!(second.pixels_rgba, first.pixels_rgba);
     }
 }

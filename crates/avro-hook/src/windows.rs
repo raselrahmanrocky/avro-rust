@@ -344,24 +344,23 @@ impl Runtime {
             self.clear_candidates();
             return;
         }
-        let (suggestion, previous, previous_moved) = {
+        let suggestion = {
             let tables = self.store.tables();
-            let suggestion = self.session.suggestion(&SuggestionOptions {
+            self.session.suggestion(&SuggestionOptions {
                 limit: 40,
                 include_emoji: true,
                 include_english: true,
                 autocorrect: Some(tables.autocorrect()),
                 picks: Some(tables.picks()),
                 ..SuggestionOptions::default()
-            });
-            (suggestion, self.suggestion.clone(), self.suggestion_moved)
+            })
         };
         let Some(mut suggestion) = suggestion.filter(|list| list.candidates().len() > 1) else {
             self.clear_candidates();
             return;
         };
         let mut moved = false;
-        if let Some(previous) = previous {
+        if let Some(previous) = self.suggestion.as_ref() {
             let same = previous.candidates().len() == suggestion.candidates().len()
                 && previous
                     .candidates()
@@ -370,7 +369,7 @@ impl Runtime {
                     .all(|(old, new)| old.text() == new.text());
             if same {
                 suggestion.select(previous.selected());
-                moved = previous_moved;
+                moved = self.suggestion_moved;
             }
         }
         let Some(anchor) = caret_rect() else {

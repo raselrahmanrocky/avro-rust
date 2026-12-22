@@ -111,8 +111,11 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     // version is published through IPC, so Apply in the dialog reaches it
     // without a restart. The hook cannot draw a window itself, so its candidate
     // popup host is installed first; both live on the UI thread.
+    // Settings index 1 is TSF-only, where the hook popup can never be shown.
     #[cfg(windows)]
-    let hook_candidates = avro_ui::hook_candidates::install();
+    let prewarm_hook_candidates = startup.input_backend_mode != 1;
+    #[cfg(windows)]
+    let hook_candidates = avro_ui::hook_candidates::install(prewarm_hook_candidates);
     #[cfg(windows)]
     let hook = avro_hook::windows::install();
 
