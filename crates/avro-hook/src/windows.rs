@@ -16,9 +16,10 @@
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use avro_config::AvroConfig;
 use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
-use avro_core::{Modifiers, Session};
+use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -43,8 +44,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::arbitration::{self, Decision, Environment};
+use crate::candidates::{self, CardTheme};
 use crate::key::{self, HookKey, INJECTED_TAG, KeyboardState};
-use crate::plan::{Command, plan};
+use crate::plan::{Command, HookPlan, plan};
 use crate::store::HookStore;
 
 /// The TSF DLL module name as it appears in a process's module list.
@@ -66,12 +68,114 @@ pub struct ScreenRect {
     pub bottom: i32,
 }
 
+/// One candidate card the hook asks its host to draw.
+#[derive(Debug, Clone)]
+pub struct CandidateCard {
+    /// The candidate words in display order.
+    pub items: Vec<String>,
+    /// The zero-based highlighted row.
+    pub active: usize,
+    /// The caret or fallback anchor in physical screen pixels.
+    pub anchor: ScreenRect,
+    /// The theme the user asked the card to be drawn in.
+    pub theme: CardTheme,
+}
+
+/// The UI half of the hook's candidate popup.
+///
+/// `avro-hook` cannot draw its own window without depending on `avro-ui`, so
+/// the shell installs a host here. The hook decides what is listed, what is
+/// selected and what a commit writes; the host only paints the card and turns a
+/// click or wheel into one of the [`candidate_host_selected`],
+/// [`candidate_host_clicked`] or [`candidate_host_dismissed`] calls.
+pub trait CandidateHost: Send + Sync {
+    /// Shows `card` beside its anchor without taking keyboard focus.
+    fn show(&self, card: CandidateCard);
+    /// Moves the highlight to the whole-list row `index` and repaints.
+    fn set_selected(&self, index: usize);
+    /// Hides the card and releases its timers.
+    fn hide(&self);
+    /// Builds the window, fonts and first bitmap while nothing is showing, so
+    /// the first suggestion does not pay for them on a keystroke.
+    fn prewarm(&self) {}
+}
+
+static HOST: OnceLock<Mutex<Option<Arc<dyn CandidateHost>>>> = OnceLock::new();
+
+/// Installs the candidate popup host the hook shows its suggestions in.
+///
+/// The host is called on the hook's own (UI) thread. Replaces any previous
+/// host, which is useful for tests and for a shell restarting its bar.
+pub fn set_candidate_host(host: Arc<dyn CandidateHost>) {
+    let lock = HOST.get_or_init(|| Mutex::new(None));
+    *lock.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(host);
+}
+
+fn candidate_host() -> Option<Arc<dyn CandidateHost>> {
+    let lock = HOST.get()?;
+    lock.lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+/// Reports a popup page flip or wheel notch: moves the highlight to `index`
+/// without writing to the document.
+pub fn candidate_host_selected(index: usize) {
+    let Some(lock) = RUNTIME.get() else {
+        return;
+    };
+    let mut guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(runtime) = guard.as_mut() else {
+        return;
+    };
+    let Some(suggestion) = runtime.suggestion.as_mut() else {
+        return;
+    };
+    if index < suggestion.candidates().len() {
+        suggestion.select(index);
+        runtime.suggestion_moved = true;
+    }
+}
+
+/// Commits the row `index` the user clicked in the popup.
+pub fn candidate_host_clicked(index: usize) {
+    let Some(lock) = RUNTIME.get() else {
+        return;
+    };
+    let mut guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(runtime) = guard.as_mut() else {
+        return;
+    };
+    if runtime.suggestion.is_some() {
+        let _ = runtime.commit_candidate(Some(index), "");
+    }
+}
+
+/// Finishes the word and hides the card when the user clicks away or the
+/// foreground window changes.
+pub fn candidate_host_dismissed() {
+    let Some(lock) = RUNTIME.get() else {
+        return;
+    };
+    let mut guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(runtime) = guard.as_mut() else {
+        return;
+    };
+    runtime.finish_composition_and_hide();
+}
+
 struct Runtime {
     store: Arc<HookStore>,
     session: Session,
     swallow_up: Option<u32>,
     last_hwnd: isize,
     last_env: Environment,
+    /// The rendered on-screen word of the composition in progress.
+    displayed: String,
+    /// The candidate list while the popup is showing.
+    suggestion: Option<Suggestion>,
+    /// Whether the user moved the highlight themselves; Space commits that row.
+    suggestion_moved: bool,
 }
 
 fn mode_from_bangla(is_bangla: bool) -> KeyboardMode {
@@ -101,16 +205,23 @@ impl Runtime {
                 tsf_focused: false,
                 hook_available: true,
             },
+            displayed: String::new(),
+            suggestion: None,
+            suggestion_moved: false,
         }
     }
 
     fn reload_if_needed(&mut self) {
         if avro_ipc::changed_since(self.store.config_version()).is_some() {
+            self.finish_composition_and_hide();
             self.store.reload();
             self.store.apply_to(&mut self.session);
         }
-        self.session
-            .set_keyboard_mode(mode_from_bangla(avro_ipc::keyboard_mode_or_bangla()));
+        let target = mode_from_bangla(avro_ipc::keyboard_mode_or_bangla());
+        if self.session.keyboard_mode() != target {
+            self.finish_composition_and_hide();
+            self.session.set_keyboard_mode(target);
+        }
     }
 
     fn environment(&mut self) -> Environment {
@@ -120,6 +231,9 @@ impl Runtime {
         if raw == self.last_hwnd && raw != 0 {
             return self.last_env;
         }
+        if raw != self.last_hwnd && self.last_hwnd != 0 {
+            self.finish_composition_and_hide();
+        }
         let env = Environment {
             tsf_supported: tsf_registered(),
             tsf_focused: tsf_loaded_in_process(hwnd),
@@ -128,6 +242,210 @@ impl Runtime {
         self.last_hwnd = raw;
         self.last_env = env;
         env
+    }
+
+    fn clear_candidates(&mut self) {
+        let shown = self.suggestion.take().is_some();
+        self.suggestion_moved = false;
+        if shown {
+            if let Some(host) = candidate_host() {
+                host.hide();
+            }
+        }
+    }
+
+    fn finish_composition_and_hide(&mut self) {
+        self.session.finish_word();
+        self.displayed.clear();
+        self.clear_candidates();
+    }
+
+    fn move_in_list(&mut self, next: usize) {
+        let Some(suggestion) = self.suggestion.as_mut() else {
+            return;
+        };
+        if next >= suggestion.candidates().len() {
+            return;
+        }
+        suggestion.select(next);
+        self.suggestion_moved = true;
+        self.preview_selected();
+        if let Some(host) = candidate_host() {
+            host.set_selected(next);
+        }
+    }
+
+    fn preview_selected(&mut self) {
+        let Some(text) = self
+            .suggestion
+            .as_ref()
+            .and_then(|suggestion| suggestion.selected_text())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let target = rendered_word(&self.session, &text);
+        if target != self.displayed {
+            let hook_plan = HookPlan {
+                backspaces: candidates::utf16_units(&self.displayed),
+                units: target.encode_utf16().collect(),
+                pass_to_host: false,
+            };
+            if hook_plan.replaces_text() {
+                inject(&hook_plan.commands());
+            }
+            self.displayed = target;
+        }
+        self.session.adopt_preview(&text);
+    }
+
+    fn commit_candidate(&mut self, index: Option<usize>, suffix: &str) -> bool {
+        let Some(suggestion) = self.suggestion.as_mut() else {
+            return false;
+        };
+        if let Some(index) = index {
+            if index >= suggestion.candidates().len() {
+                return false;
+            }
+            suggestion.select(index);
+        }
+        let Some(text) = suggestion.selected_text().map(str::to_owned) else {
+            return false;
+        };
+        let keys = self.session.keys().map(str::to_owned);
+        let mut insert = rendered_word(&self.session, &text);
+        insert.push_str(suffix);
+        if insert != self.displayed {
+            let hook_plan = HookPlan {
+                backspaces: candidates::utf16_units(&self.displayed),
+                units: insert.encode_utf16().collect(),
+                pass_to_host: false,
+            };
+            if hook_plan.replaces_text() {
+                inject(&hook_plan.commands());
+            }
+        }
+        if let Some(keys) = keys
+            && !keys.is_empty()
+        {
+            self.session.learn_for(&keys, &text);
+        }
+        self.session.reset();
+        self.displayed.clear();
+        self.clear_candidates();
+        true
+    }
+
+    fn refresh_candidates(&mut self, config: &AvroConfig) {
+        if !config.phonetic.show_suggestion_window
+            || !self.session.is_phonetic()
+            || !self.session.is_composing()
+        {
+            self.clear_candidates();
+            return;
+        }
+        let (suggestion, previous, previous_moved) = {
+            let tables = self.store.tables();
+            let suggestion = self.session.suggestion(&SuggestionOptions {
+                limit: 40,
+                include_emoji: true,
+                include_english: true,
+                autocorrect: Some(tables.autocorrect()),
+                picks: Some(tables.picks()),
+                ..SuggestionOptions::default()
+            });
+            (suggestion, self.suggestion.clone(), self.suggestion_moved)
+        };
+        let Some(mut suggestion) = suggestion.filter(|list| list.candidates().len() > 1) else {
+            self.clear_candidates();
+            return;
+        };
+        let mut moved = false;
+        if let Some(previous) = previous {
+            let same = previous.candidates().len() == suggestion.candidates().len()
+                && previous
+                    .candidates()
+                    .iter()
+                    .zip(suggestion.candidates())
+                    .all(|(old, new)| old.text() == new.text());
+            if same {
+                suggestion.select(previous.selected());
+                moved = previous_moved;
+            }
+        }
+        let Some(anchor) = caret_rect() else {
+            self.clear_candidates();
+            return;
+        };
+        let items: Vec<String> = suggestion
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.text().to_owned())
+            .collect();
+        let selected = suggestion.selected();
+        self.suggestion = Some(suggestion);
+        self.suggestion_moved = moved;
+        if let Some(host) = candidate_host() {
+            host.show(CandidateCard {
+                items,
+                active: selected,
+                anchor,
+                theme: card_theme(config),
+            });
+        }
+    }
+
+    fn handle_candidate_key(&mut self, vk: u32, modifiers: Modifiers) -> Option<HookOutcome> {
+        let settings = self.session.phonetic_settings();
+        let len = self
+            .suggestion
+            .as_ref()
+            .map_or(0, |list| list.candidates().len());
+        let current = self.suggestion.as_ref().map_or(0, |list| list.selected());
+        if settings.arrow_navigation && (vk == candidates::VK_UP || vk == candidates::VK_DOWN) {
+            let delta = if vk == candidates::VK_DOWN { 1 } else { -1 };
+            let next = candidates::stepped(current, delta, len);
+            self.move_in_list(next);
+            self.swallow_up = Some(vk);
+            return Some(HookOutcome::Swallow);
+        }
+        if settings.arrow_navigation && (vk == candidates::VK_PRIOR || vk == candidates::VK_NEXT) {
+            let delta = if vk == candidates::VK_NEXT { 1 } else { -1 };
+            let next = candidates::paged(current, delta, len, candidates::PAGE_SIZE);
+            self.move_in_list(next);
+            self.swallow_up = Some(vk);
+            return Some(HookOutcome::Swallow);
+        }
+        if vk == candidates::VK_RETURN {
+            if !settings.commit_on_enter {
+                return None;
+            }
+            if self.commit_candidate(None, "") {
+                return Some(HookOutcome::Pass);
+            }
+            return None;
+        }
+        if vk == candidates::VK_SPACE && self.suggestion_moved {
+            if !settings.commit_on_space {
+                return None;
+            }
+            if self.commit_candidate(None, " ") {
+                self.swallow_up = Some(vk);
+                return Some(HookOutcome::Swallow);
+            }
+            return None;
+        }
+        if settings.number_key_selection {
+            if let Some(slot) = candidates::number_slot(vk, modifiers) {
+                if let Some(row) = candidates::slot_row(current, slot, len, candidates::PAGE_SIZE) {
+                    if self.commit_candidate(Some(row), "") {
+                        self.swallow_up = Some(vk);
+                        return Some(HookOutcome::Swallow);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn handle(&mut self, hook_key: HookKey) -> HookOutcome {
@@ -153,43 +471,85 @@ impl Runtime {
         };
         let modifiers: Modifiers = state.into();
         let config = self.store.config();
+        let plain = !modifiers.ctrl && !modifiers.alt && !modifiers.win;
 
         // Hotkeys and shell shortcuts are never translated, regardless of the
         // backend mode: the Top Bar owns configured hotkeys through its hook.
         if arbitration::global_hotkey_claims(&config, hook_key.vk, &modifiers)
             || arbitration::is_modified_shortcut(modifiers)
         {
+            self.finish_composition_and_hide();
             return HookOutcome::Pass;
         }
 
         let mode = config.general.input_backend_mode;
         let env = self.environment();
         if arbitration::decide(mode, &env) != Decision::HandleInHook {
+            self.finish_composition_and_hide();
             return HookOutcome::Pass;
         }
 
         if !self.session.keyboard_mode().is_bangla() {
+            self.finish_composition_and_hide();
             return HookOutcome::Pass;
+        }
+
+        if plain
+            && hook_key.vk == candidates::VK_ESCAPE
+            && (self.suggestion.is_some() || self.session.is_composing())
+        {
+            self.session.reset();
+            self.displayed.clear();
+            self.clear_candidates();
+            self.swallow_up = Some(hook_key.vk);
+            return HookOutcome::Swallow;
+        }
+
+        if plain && self.suggestion.is_some() {
+            if let Some(outcome) = self.handle_candidate_key(hook_key.vk, modifiers) {
+                return outcome;
+            }
         }
 
         let produced = produced_char(hook_key.vk, hook_key.scan, &bytes);
         let event = key::event(hook_key, produced, modifiers);
         let edit = self.session.key(event);
         let hook_plan = plan(&edit);
-        if !hook_plan.replaces_text() {
-            if hook_plan.pass_to_host {
-                return HookOutcome::Pass;
-            }
-            self.swallow_up = Some(hook_key.vk);
-            return HookOutcome::Swallow;
+        if self.session.is_composing() {
+            candidates::apply_display_edit(&mut self.displayed, &edit);
+        } else {
+            self.displayed.clear();
         }
-        inject(&hook_plan.commands());
+        if hook_plan.replaces_text() {
+            inject(&hook_plan.commands());
+        }
+        if self.session.is_composing() {
+            self.refresh_candidates(&config);
+        } else {
+            self.clear_candidates();
+        }
         if hook_plan.pass_to_host {
             HookOutcome::Pass
         } else {
             self.swallow_up = Some(hook_key.vk);
             HookOutcome::Swallow
         }
+    }
+}
+
+fn rendered_word(session: &Session, text: &str) -> String {
+    match session.mode() {
+        OutputMode::Unicode => text.to_owned(),
+        OutputMode::Ansi => avro_core::ansi::to_ansi(text, avro_core::ansi::AnsiVariant::Bijoy2000)
+            .unwrap_or_else(|_| text.to_owned()),
+    }
+}
+
+fn card_theme(config: &AvroConfig) -> CardTheme {
+    match config.interface.candidate_theme {
+        avro_config::CandidateTheme::Auto => CardTheme::Auto,
+        avro_config::CandidateTheme::Light => CardTheme::Light,
+        avro_config::CandidateTheme::Dark => CardTheme::Dark,
     }
 }
 
@@ -606,5 +966,89 @@ fn unicode_input(unit: u16, flags: u32) -> INPUT {
                 dwExtraInfo: INJECTED_TAG,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    #[derive(Default)]
+    struct Recorded {
+        shows: Vec<CandidateCard>,
+        selected: Vec<usize>,
+        hides: usize,
+    }
+
+    struct FakeHost(Arc<StdMutex<Recorded>>);
+
+    impl CandidateHost for FakeHost {
+        fn show(&self, card: CandidateCard) {
+            self.0.lock().unwrap().shows.push(card);
+        }
+
+        fn set_selected(&self, index: usize) {
+            self.0.lock().unwrap().selected.push(index);
+        }
+
+        fn hide(&self) {
+            self.0.lock().unwrap().hides += 1;
+        }
+    }
+
+    fn type_char(runtime: &mut Runtime, ch: char) {
+        let key = HookKey {
+            vk: ch.to_ascii_uppercase() as u32,
+            scan: 0,
+            flags: 0,
+            extra_info: 0,
+        };
+        let event = key::event(key, Some(ch), Modifiers::default());
+        let edit = runtime.session.key(event);
+        if runtime.session.is_composing() {
+            candidates::apply_display_edit(&mut runtime.displayed, &edit);
+        } else {
+            runtime.displayed.clear();
+        }
+    }
+
+    #[test]
+    fn typing_a_phonetic_word_refreshes_and_commits_the_first_row() {
+        let store = Arc::new(HookStore::default());
+        store.reload_with(None);
+        let mut runtime = Runtime::new(store);
+        runtime.session.set_keyboard_mode(KeyboardMode::Bangla);
+        let recorded = Arc::new(StdMutex::new(Recorded::default()));
+        set_candidate_host(Arc::new(FakeHost(Arc::clone(&recorded))));
+
+        let config = runtime.store.config();
+        for ch in "ama".chars() {
+            type_char(&mut runtime, ch);
+            runtime.refresh_candidates(&config);
+        }
+
+        let shows = recorded.lock().unwrap().shows.clone();
+        assert_eq!(shows.len(), 3, "one candidate card per typed letter");
+        let last = shows.last().expect("last card");
+        assert!(last.items.len() > 1, "ama has several candidates");
+        assert_eq!(last.active, 0);
+        let selected = runtime
+            .suggestion
+            .as_ref()
+            .and_then(|list| list.selected_text())
+            .map(str::to_owned)
+            .expect("selected row");
+        // Only commit with no injection: the first row is the displayed word.
+        assert_eq!(
+            rendered_word(&runtime.session, &selected),
+            runtime.displayed
+        );
+        assert_eq!(runtime.displayed, "আমা");
+        let hides_before = recorded.lock().unwrap().hides;
+        assert!(runtime.commit_candidate(None, ""));
+        assert!(runtime.suggestion.is_none());
+        assert!(!runtime.session.is_composing());
+        assert_eq!(recorded.lock().unwrap().hides, hides_before + 1);
     }
 }

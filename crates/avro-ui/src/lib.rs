@@ -144,6 +144,11 @@ pub mod window_presentation;
 #[cfg(feature = "topbar")]
 pub mod splash;
 
+/// The layered candidate popup the low-level hook backend shows when the host
+/// window has no TSF text service.
+#[cfg(all(windows, feature = "topbar"))]
+pub mod hook_candidates;
+
 /// Per-window keyboard mode memory when "Keyboard Mode Switching" is per
 /// application window.
 #[cfg(any(feature = "topbar", feature = "settings-file"))]

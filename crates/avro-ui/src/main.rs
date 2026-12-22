@@ -109,7 +109,10 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     // The low-level hook is the fallback input backend (and the only backend in
     // "Low-Level Hook only" mode). It reloads the config file whenever a newer
     // version is published through IPC, so Apply in the dialog reaches it
-    // without a restart.
+    // without a restart. The hook cannot draw a window itself, so its candidate
+    // popup host is installed first; both live on the UI thread.
+    #[cfg(windows)]
+    let hook_candidates = avro_ui::hook_candidates::install();
     #[cfg(windows)]
     let hook = avro_hook::windows::install();
 
@@ -185,6 +188,8 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     drop(tray);
     #[cfg(windows)]
     drop(hook);
+    #[cfg(windows)]
+    drop(hook_candidates);
     drop(shell);
     result
 }

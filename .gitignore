@@ -29,3 +29,7 @@ assets/V*.json
 oracle/capture/converted.15.v*.tsv
 oracle/capture/edits.*.versions.v*.tsv
 tests/corpus-versions/
+
+# Build output directory
+dist/
+
