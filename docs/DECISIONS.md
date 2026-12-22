@@ -3026,3 +3026,80 @@ debug-free: the PE debug directory is zeroed and the `.pdb` sidecar deleted.
 **What would change it.** A renderer that reports a fresh surface after a hide would
 make the switch unnecessary; so would a backend that re-applied the window level
 when it recreated a window.
+
+## R-D57: Two Windows input backends, one `Session`, and an explicit no-double-typing arbitration table
+
+**Decision.** The shared, platform-neutral engine stays the only translator of
+keys (`avro-core::Session`), configured through `avro_config::AvroConfig` and
+`Session::apply_settings`. On Windows two backends can host that same engine:
+the TSF text service (`crates/avro-tsf`) and a low-level keyboard hook
+(`crates/avro-hook`). `avro_hook::arbitration::decide` makes ownership an
+explicit, table-tested choice from `InputBackendMode` and the focused window:
+
+- `ForceTsf` always yields to TSF.
+- `ForceLowLevelHook` handles in the hook whenever the hook is installed, and
+  otherwise passes the key through untouched.
+- `AutoTsfWithHookFallback` yields only when TSF is registered and loaded in
+  the foreground process; it falls back to the hook for non-TSF windows and
+  passes through when neither backend is available.
+
+The hook never handles a key in a state that also yields to TSF, so a key
+cannot be processed twice. Global hotkeys (`hotkey_matches` /
+`global_hotkey_claims`, exact modifier matching) and Ctrl/Alt/Win shortcuts are
+passed through before either backend sees them.
+
+**Why a hook instead of making TSF universal.** TSF is unavailable or inactive
+in some legacy and non-TSF hosts. The hook uses the same `Session` and `Edit`
+result, translating an edit into backspace pairs followed by UTF-16
+`KEYEVENTF_UNICODE` `SendInput` events, all tagged with a unique `dwExtraInfo`
+value. Injected (`LLKHF_INJECTED`) and own-tagged events are ignored, so the
+hook cannot re-process its own output. Its pure modules (`key`, `plan`,
+`arbitration`, `store`) are platform-neutral and tested everywhere; only the
+`windows` module is gated on `cfg(windows)`.
+
+**Evidence.** `cargo test -p avro-hook` covers the decision table exhaustively
+(including a check that no mode returns "handle and yield"), shortcut and
+hotkey matching, hook-key decoding, injected-event filtering, `Edit` → command
+planning including stateful backspace-before-insert and astral UTF-16 surrogate
+pairs.
+
+**What would change it.** A Windows host that guarantees TSF activation in every
+text field would make the hook fallback unnecessary; the arbitration table
+remains the switch that keeps both from translating the same key.
+
+## R-D58: Live cross-process settings via a versioned shared-memory slot and replace-on-save
+
+**Decision.** `settings.json` stays the source of truth and is written
+atomically. Alongside it, the UI publishes a monotonically increasing
+`config_version` into the named shared-memory slot `Local\AvroConfigSync` and
+signals `Local\AvroConfigSyncEvent` (`crates/avro-ipc`). TSF sessions and the
+hook compare their loaded store version with `avro_ipc::changed_since` when
+they next see a key; a newer version reloads the store (and applies it to the
+session) without restarting the host application.
+
+`avro_config::AvroConfig` covers all seven dialog tabs and exposes
+`apply_dialog` so a UI save updates only the fields the dialog owns while
+preserving typed-only fields such as the fixed-layout id and fonts. The first
+save bumps past the default config version rather than publishing the
+default's `1`.
+
+**Why a version and not a message payload.** Both backends already read the same
+profile folder; the shared-memory slot only needs to announce "newer
+configuration is on disk". Keeping the slot to a version avoids duplicating
+the config parser, keeps the IPC layer dependency-light, and makes a reader
+that observes a new version always find the matching file because the file is
+written before the version is published.
+
+## R-D59: Input engine mode in the settings dialog, with active backend status
+
+**Decision.** The General tab of "Customize Avro Keyboard..." gains an
+"Input engine" group with the three-way backend choice (`Auto: TSF with
+Low-Level Hook fallback`, `Windows TSF only`, `Low-Level Hook only`) and a
+status line naming the selected backend. The dialog state grows from 35 to 36
+fields, still saved under `dialog`, and Apply/Ok writes the typed `config`
+object, bumps `config_version`, publishes it through `avro-ipc`, and tells the
+running Top Bar to apply the new options.
+
+**Why in General.** The backend choice applies to the whole keyboard engine and
+is the first thing a user diagnosing input problems needs to see; keeping the
+status line next to the choice avoids a separate diagnostics dialog.

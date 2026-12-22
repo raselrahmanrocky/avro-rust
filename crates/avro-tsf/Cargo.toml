@@ -11,6 +11,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 avro-core.workspace = true
+avro-config.workspace = true
+avro-ipc.workspace = true
 avro-ffi.workspace = true
 # The candidate card is painted by `avro-ui`, which names no platform: the
 # shell only blits the bitmap it returns (docs/DECISIONS.md R-D38).

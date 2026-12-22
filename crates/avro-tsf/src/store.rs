@@ -22,6 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard};
 
+use avro_config::AvroConfig;
 use avro_core::LearnedWords;
 use avro_ui::candidate_model::ThemePreference;
 
@@ -109,6 +110,13 @@ struct Inner {
     theme: ThemePreference,
     /// The words the user has committed for prefixes (R-D44).
     learned: LearnedWords,
+    /// The typed configuration read from the settings file.
+    config: AvroConfig,
+    /// The layout JSON document the configuration selects, when it is a fixed
+    /// layout.
+    layout_json: Option<String>,
+    /// The custom ANSI mapping JSON document, when one is configured.
+    ansi_mapping_json: Option<String>,
 }
 
 /// Both tables, read-only, for as long as the value is alive.
@@ -155,14 +163,19 @@ impl Store {
     /// local one, so a single folder cannot name both; this is the form a test
     /// and a shell with its own layout use.
     pub fn reload_with(&self, dir: Option<PathBuf>, learned: Option<PathBuf>) {
-        let (autocorrect, picks, theme) = match dir.as_deref() {
-            Some(dir) => (
-                read_table(&dir.join(AUTOCORRECT_FILE)),
-                read_table(&dir.join(PICKS_FILE)),
-                read_theme(&dir.join(SETTINGS_FILE)),
-            ),
-            None => (BTreeMap::new(), BTreeMap::new(), ThemePreference::Auto),
-        };
+        let mut config = AvroConfig::default();
+        let mut autocorrect = BTreeMap::new();
+        let mut picks = BTreeMap::new();
+        let mut theme = ThemePreference::Auto;
+        if let Some(dir) = dir.as_deref() {
+            let settings = dir.join(SETTINGS_FILE);
+            config = read_config(&settings);
+            autocorrect = read_table(&dir.join(AUTOCORRECT_FILE));
+            picks = read_table(&dir.join(PICKS_FILE));
+            theme = read_theme(&settings);
+        }
+        let layout_json = config.fixed_layout_document();
+        let ansi_mapping_json = config.ansi_mapping_document();
         let learned = read_learned(learned.as_deref());
         let mut inner = self
             .inner
@@ -173,6 +186,45 @@ impl Store {
         inner.picks = picks;
         inner.theme = theme;
         inner.learned = learned;
+        inner.config = config;
+        inner.layout_json = layout_json;
+        inner.ansi_mapping_json = ansi_mapping_json;
+    }
+
+    /// The typed configuration read from the settings file.
+    #[must_use]
+    pub fn config(&self) -> AvroConfig {
+        self.inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .config
+            .clone()
+    }
+
+    /// The configuration version, used to notice a live settings change.
+    #[must_use]
+    pub fn config_version(&self) -> u64 {
+        self.inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .config
+            .config_version
+    }
+
+    /// Applies the stored configuration to a session: layout document, ANSI
+    /// mapping, style, output mode, typing flags and phonetic options.
+    ///
+    /// A refused record (a broken custom layout or mapping file) leaves the
+    /// session as it was.
+    pub fn apply_to(&self, session: &mut avro_core::Session) {
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let settings = inner.config.engine_settings();
+        let layout_json = inner.layout_json.as_deref();
+        let ansi_json = inner.ansi_mapping_json.as_deref();
+        let _ = session.apply_settings(&settings, layout_json, ansi_json);
     }
 
     /// The theme the user asked the candidate card to be drawn in.
@@ -286,6 +338,16 @@ fn read_table(path: &Path) -> BTreeMap<String, String> {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Reads the typed configuration from the settings root, migrating the flat
+/// `dialog` object when no typed config exists yet.
+fn read_config(path: &Path) -> AvroConfig {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|root| AvroConfig::from_settings_value(&root).ok())
         .unwrap_or_default()
 }
 
@@ -518,6 +580,56 @@ mod tests {
         let store = store_in(&dir);
         assert!(!store.record_pick("kemon", "কেমন"));
         assert!(!dir.join(PICKS_FILE).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stored_config_applies_a_fixed_layout_and_output_mode_to_a_session() {
+        let dir = folder("config-apply");
+        fs::create_dir_all(&dir).unwrap();
+        let root = serde_json::json!({
+            "config": {
+                "config_version": 4,
+                "fixed_layouts": { "layout_id": "Probhat", "layout_name": "Probhat", "style": "modern" },
+                "output": { "output_mode": "unicode" }
+            }
+        });
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            serde_json::to_string(&root).unwrap(),
+        )
+        .unwrap();
+        let store = store_in(&dir);
+        assert_eq!(store.config_version(), 4);
+        let phonetic = avro_core::layout::Layout::new(
+            avro_core::LayoutId::from(avro_core::dispatch::PHONETIC_LAYOUT_ID),
+            "Avro Phonetic",
+        );
+        let mut session = avro_core::Session::new(phonetic).expect("phonetic opens");
+        store.apply_to(&mut session);
+        assert_eq!(session.layout().as_str(), "Probhat");
+        assert_eq!(session.mode(), avro_core::OutputMode::Unicode);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_dialog_switch_to_ansi_reaches_the_session() {
+        let dir = folder("config-dialog");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"dialog": {"output_as_ansi": true, "fixed_typing_style": 1}}"#,
+        )
+        .unwrap();
+        let store = store_in(&dir);
+        let phonetic = avro_core::layout::Layout::new(
+            avro_core::LayoutId::from(avro_core::dispatch::PHONETIC_LAYOUT_ID),
+            "Avro Phonetic",
+        );
+        let mut session = avro_core::Session::new(phonetic).expect("phonetic opens");
+        store.apply_to(&mut session);
+        assert_eq!(session.mode(), avro_core::OutputMode::Ansi);
+        assert_eq!(session.style(), avro_core::TypingStyle::Old);
         let _ = fs::remove_dir_all(&dir);
     }
 

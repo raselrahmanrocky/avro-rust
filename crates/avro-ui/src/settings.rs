@@ -50,6 +50,7 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_auto_check_updates(options.auto_check_updates);
     settings.set_include_beta_updates(options.include_beta_updates);
     settings.set_close_button_mode(options.close_button_mode);
+    settings.set_input_backend_mode(options.input_backend_mode);
     settings.set_semi_transparent(options.semi_transparent);
     settings.set_transparency_level(options.transparency_level.round().clamp(0.0, 255.0) as i32);
     AppTheme::get(ui).set_theme_mode(options.selected_theme_idx);
@@ -102,6 +103,7 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         auto_check_updates: settings.get_auto_check_updates(),
         include_beta_updates: settings.get_include_beta_updates(),
         close_button_mode: clamp_choice(settings.get_close_button_mode(), 3),
+        input_backend_mode: clamp_choice(settings.get_input_backend_mode(), 3),
         semi_transparent: settings.get_semi_transparent(),
         transparency_level: settings.get_transparency_level().clamp(0, 255) as f32,
         selected_theme_idx: clamp_choice(AppTheme::get(ui).get_theme_mode(), 4),
@@ -214,35 +216,32 @@ pub(crate) fn apply_capture_commit<F>(
 ) where
     F: Fn(&str, &str) -> bool,
 {
-    ui.set_hotkey_preview_active(false);
-    ui.set_hotkey_preview(SharedString::from(""));
     let trimmed = text.trim();
     if trimmed.is_empty() {
         set_hotkey_field(ui, which, focus_value);
-        return;
-    }
-    if trimmed.eq_ignore_ascii_case("None") {
+    } else if trimmed.eq_ignore_ascii_case("None") {
         set_hotkey_field(ui, which, "");
-        return;
-    }
-
-    let previous = hotkey_field(ui, which);
-    let mut conflict = None;
-    for (index, name) in HOTKEY_NAMES {
-        if index != which && hotkey::settings_equal(&hotkey_field(ui, index), trimmed) {
-            conflict = Some((index, name));
-            break;
+    } else {
+        let previous = hotkey_field(ui, which);
+        let mut conflict = None;
+        for (index, name) in HOTKEY_NAMES {
+            if index != which && hotkey::settings_equal(&hotkey_field(ui, index), trimmed) {
+                conflict = Some((index, name));
+                break;
+            }
         }
-    }
-    if let Some((index, name)) = conflict {
-        if !ask_conflict(trimmed, name) {
-            set_hotkey_field(ui, which, &previous);
-            return;
+        if let Some((index, name)) = conflict {
+            if !ask_conflict(trimmed, name) {
+                set_hotkey_field(ui, which, &previous);
+                end_capture(ui);
+                return;
+            }
+            set_hotkey_field(ui, index, "");
         }
-        set_hotkey_field(ui, index, "");
+        let display = hotkey::capture_setting_display(trimmed);
+        set_hotkey_field(ui, which, &display);
     }
-    let display = hotkey::capture_setting_display(trimmed);
-    set_hotkey_field(ui, which, &display);
+    end_capture(ui);
 }
 
 /// The original's `ResolveHotkeyConflict`: a native warning box with the same
@@ -251,21 +250,14 @@ pub(crate) fn apply_capture_commit<F>(
 fn ask_conflict(new_hotkey: &str, feature_name: &str) -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn MessageBoxW(
-            window: isize,
-            text: *const u16,
-            caption: *const u16,
-            kind: u32,
-        ) -> i32;
+        fn MessageBoxW(window: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
         fn GetActiveWindow() -> isize;
     }
 
     let message = format!(
         "The hotkey \"{new_hotkey}\" conflicts with the hotkey selected for \"{feature_name}\". If you continue, the hotkey for \"{feature_name}\" will be cleared. Continue?"
     );
-    let wide = |text: &str| -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    };
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
     let text = wide(&message);
     let caption = wide("Hotkey Conflict");
     const MB_YESNOCANCEL: u32 = 0x0000_0003;
@@ -344,13 +336,32 @@ pub fn bind_settings<F>(ui: &SettingsWindow, path: Option<PathBuf>, on_applied: 
 where
     F: Fn(AvroSettingsState) + 'static,
 {
+    bind_settings_with_close(ui, path, on_applied, || {});
+}
+
+/// Like [`bind_settings`], and calls `on_closed` after Ok, Cancel or the native
+/// close button has hidden the dialog. The owner uses it to drop the window so
+/// a closed dialog leaves no resources behind.
+pub fn bind_settings_with_close<F, C>(
+    ui: &SettingsWindow,
+    path: Option<PathBuf>,
+    on_applied: F,
+    on_closed: C,
+) where
+    F: Fn(AvroSettingsState) + 'static,
+    C: Fn() + 'static,
+{
     bind_titlebar_theme(ui);
     bind_dialog_links(ui);
 
     // The capture session lives in the low-level hook. Installing it here
-    // makes capture work for the standalone dialog too; a running Top Bar
-    // installs again with its action handler.
-    let _ = crate::topbar_hotkeys::install(|_| {});
+    // makes capture work for the standalone dialog too, without replacing a
+    // running Top Bar's action handler.
+    if !crate::topbar_hotkeys::is_installed() {
+        let _ = crate::topbar_hotkeys::install(|_| {});
+    }
+
+    let on_closed: Rc<dyn Fn()> = Rc::new(on_closed);
 
     let enabled = ui.as_weak();
     ui.global::<Settings>().on_capture_stop_requested(move || {
@@ -438,28 +449,43 @@ where
 
     let enabled = ui.as_weak();
     let cancel_path = path.clone();
+    let cancel_closed = Rc::clone(&on_closed);
     ui.on_cancel_clicked(move || {
         if let Some(ui) = enabled.upgrade() {
             dismiss(&ui, cancel_path.as_deref());
+            cancel_closed();
         }
     });
 
     let enabled = ui.as_weak();
+    let ok_closed = Rc::clone(&on_closed);
     ui.on_ok_clicked(move || {
         if let Some(ui) = enabled.upgrade() {
             end_capture(&ui);
             let _ = ui.hide();
+            ok_closed();
         }
     });
 
     let enabled = ui.as_weak();
-    let close_path = path;
+    let close_path = path.clone();
+    let close_closed = Rc::clone(&on_closed);
     ui.on_close_requested(move || {
         if let Some(ui) = enabled.upgrade() {
             dismiss(&ui, close_path.as_deref());
+            close_closed();
         }
     });
 
+    let enabled = ui.as_weak();
+    let native_path = path;
+    ui.window().on_close_requested(move || {
+        if let Some(ui) = enabled.upgrade() {
+            dismiss(&ui, native_path.as_deref());
+            on_closed();
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
 }
 
 /// Shows the dialog, fading it in when it was hidden.

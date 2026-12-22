@@ -1,32 +1,72 @@
-//! The floating Top Bar, as a runnable window (`docs/DECISIONS.md` R-D46).
+//! The unified `Avro Keyboard.exe` entry point: Top Bar host, lazy Settings
+//! dialog, Layout Viewer and TSF registration helper in one binary.
 //!
 //! ```text
-//! cargo run -p avro-ui --features topbar,settings --bin avro-topbar
+//! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard
+//! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard -- --settings
+//! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard -- --layout-viewer bijoy-layout
 //! ```
 //!
-//! It needs the `topbar` feature because a shell that only blits the candidate
-//! card must not link a windowing toolkit. With the `settings` feature the
-//! Options dialog, shared settings file and global hotkeys are attached; without
-//! it the bar still runs with an in-memory copy of the same options and saves
-//! them to the shell's settings file.
+//! With no arguments the Top Bar host runs with the system tray and the lazy
+//! "Customize Avro Keyboard" dialog. `--settings [page]` opens the dialog alone,
+//! `--layout-viewer [layout]` opens the internal GDI layout preview, and
+//! `--install-tsf` / `--uninstall-tsf` register or remove the text service.
 //!
 //! `--report-menus` prints the layout menu's geometry without opening a window,
 //! which is how the numbers the `.slint` file computes can be checked on a
 //! machine with no display.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::rc::Rc;
 
+use avro_ui::settings::{self, SettingsWindow};
 use avro_ui::topbar::AvroTopBarController;
 
-fn main() -> Result<(), slint::PlatformError> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|flag| flag == "--report-menus") {
+    let first = args.first().map(String::as_str);
+    if first.is_some_and(|flag| flag == "--report-menus") {
+        attach_cli_console();
         report_menus();
         return Ok(());
     }
 
     fresh_window_surfaces();
 
+    match first {
+        Some("--settings") => {
+            let page = args
+                .get(1)
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or_default()
+                .clamp(0, 6);
+            run_settings_only(page)?;
+            return Ok(());
+        }
+        Some("--layout-viewer") => {
+            avro_ui::layout_viewer::run(args.get(1).map(String::as_str))
+                .map_err(std::io::Error::other)?;
+            return Ok(());
+        }
+        Some("--install-tsf") => {
+            attach_cli_console();
+            avro_ui::tsf_setup::install().map_err(std::io::Error::other)?;
+            return Ok(());
+        }
+        Some("--uninstall-tsf") => {
+            attach_cli_console();
+            avro_ui::tsf_setup::uninstall().map_err(std::io::Error::other)?;
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    run_host(&args).map_err(Into::into)
+}
+
+/// The Top Bar host: one bar window, tray icon, hook and lazy Settings dialog.
+fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     let controller = Rc::new(AvroTopBarController::new()?);
 
     // `AVRO_MENU=<menu>[:<submenu>]` opens a menu at startup. It is a
@@ -47,34 +87,12 @@ fn main() -> Result<(), slint::PlatformError> {
     // The saved options drive what happens at startup: the Windows Run entry,
     // the splash, the tray mode and the ANSI warning.
     let path = avro_ui::topbar::settings_file();
-    let startup = path
+    let mut startup = path
         .as_deref()
         .map(avro_ui::settings_file::load)
         .unwrap_or_default();
     avro_ui::system_settings::apply(&startup);
 
-    // `--open-settings [page]` opens the Options dialog at startup. The menu is
-    // still the real way in; this is how a demo run can be looked at without
-    // finding the bar's gear first.
-    #[cfg(feature = "settings")]
-    let open_settings = open_settings_page(&args);
-
-    // The Options dialog owns the options, and the Tools menu is a second way to
-    // change them (R-D50). The window is kept for the whole run: the menu opens
-    // it, applies it and closes it with its own buttons.
-    #[cfg(feature = "settings")]
-    let dialog = avro_ui::shell::attach(&controller, path.clone())?;
-
-    #[cfg(feature = "settings")]
-    if let Some(page) = open_settings {
-        dialog.set_active_tab(page);
-        avro_ui::settings::show(&dialog)?;
-    }
-
-    #[cfg(feature = "settings")]
-    avro_ui::shell::bind_session(&controller, &dialog, path.clone());
-
-    #[cfg(feature = "settings")]
     if startup.output_as_ansi
         && startup.show_ansi_warning
         && !avro_ui::external::confirm(
@@ -82,17 +100,33 @@ fn main() -> Result<(), slint::PlatformError> {
             avro_ui::shell_options::ANSI_WARNING_TEXT,
         )
     {
-        let mut fixed = startup.clone();
-        fixed.output_as_ansi = false;
+        startup.output_as_ansi = false;
         if let Some(path) = &path {
-            let _ = avro_ui::settings_file::save(path, &fixed);
+            let _ = avro_ui::settings_file::save(path, &startup);
         }
-        avro_ui::settings::apply(&dialog, &fixed);
-        controller.apply_options(&fixed);
     }
 
-    #[cfg(not(feature = "settings"))]
-    bind_standalone(&controller);
+    // The low-level hook is the fallback input backend (and the only backend in
+    // "Low-Level Hook only" mode). It reloads the config file whenever a newer
+    // version is published through IPC, so Apply in the dialog reaches it
+    // without a restart.
+    #[cfg(windows)]
+    let hook = avro_hook::windows::install();
+
+    // The Settings window is not created here. The shell creates it on demand
+    // when a menu or hotkey asks for it, and frees it again after closing.
+    let shell = avro_ui::shell::Shell::new(&controller, path.clone())?;
+
+    // `--open-settings [page]` opens the Settings dialog at startup.
+    if let Some(page) = open_settings_page(args) {
+        shell.open_settings(page)?;
+    }
+
+    // Reconcile the bar with the shared mode the TSF/hook backends read. With
+    // nothing published yet, start in Bangla so the bar and typing agree.
+    let initial_bangla = avro_ipc::keyboard_mode().unwrap_or(true);
+    controller.set_bangla_mode(initial_bangla);
+    avro_ipc::publish_keyboard_mode(initial_bangla);
 
     // The tray icon backs "Minimize to the System Tray", "Jump to system tray"
     // and "At startup, run as System tray icon".
@@ -149,7 +183,35 @@ fn main() -> Result<(), slint::PlatformError> {
         controller.run()
     };
     drop(tray);
+    #[cfg(windows)]
+    drop(hook);
+    drop(shell);
     result
+}
+
+/// The Settings dialog on its own, for `Avro Keyboard.exe --settings [page]`.
+fn run_settings_only(page: i32) -> Result<(), Box<dyn std::error::Error>> {
+    let window = SettingsWindow::new()?;
+    window.set_native_chrome(true);
+    let path = avro_ui::topbar::settings_file();
+    if let Some(path) = &path {
+        settings::load(&window, path);
+    }
+    window.set_active_tab(page);
+    settings::bind_settings_with_close(
+        &window,
+        path,
+        |options| {
+            avro_ui::system_settings::apply(&options);
+        },
+        || {
+            let _ = slint::quit_event_loop();
+        },
+    );
+    settings::show(&window)?;
+    slint::run_event_loop_until_quit()?;
+    drop(window);
+    Ok(())
 }
 
 /// Makes every window start its next show with a fresh drawing surface.
@@ -171,180 +233,79 @@ fn fresh_window_surfaces() {
     unsafe { std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1") };
 }
 
-/// Runs the bar without the Options dialog feature: the same menu commands
-/// update an in-memory record and the settings file, and the hotkeys work.
-#[cfg(not(feature = "settings"))]
-fn bind_standalone(controller: &Rc<AvroTopBarController>) {
-    use std::cell::RefCell;
-
-    use avro_ui::settings_file::{self, AvroSettingsState};
-    use avro_ui::shell_options::{self, Command};
-
-    let options = Rc::new(RefCell::new(AvroSettingsState::default()));
-    let path = avro_ui::topbar::settings_file();
-    if let Some(path) = &path {
-        *options.borrow_mut() = settings_file::load(path);
-        let encoding = settings_file::load_ansi_encoding(path);
-        controller
-            .window()
-            .set_ansi_encoding(i32::try_from(encoding).unwrap_or(0));
+/// Reconnects the CLI's standard streams to the parent terminal.
+///
+/// Release builds use the Windows GUI subsystem so starting the keyboard host
+/// never opens a console window. The command-line helpers still print status,
+/// so when they were not started with redirected handles they attach to their
+/// parent's console and bind `CONOUT$` as their output and error streams.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_cli_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(which: u32) -> isize;
+        fn SetStdHandle(which: u32, handle: isize) -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const core::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: isize,
+        ) -> isize;
     }
+
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_OUTPUT_HANDLE: u32 = u32::MAX - 10;
+    const STD_ERROR_HANDLE: u32 = u32::MAX - 11;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ_WRITE: u32 = 0x0000_0003;
+    const OPEN_EXISTING: u32 = 3;
+
+    let invalid = |handle: isize| handle == 0 || handle == -1;
+    if !invalid(unsafe { GetStdHandle(STD_OUTPUT_HANDLE) })
+        && !invalid(unsafe { GetStdHandle(STD_ERROR_HANDLE) })
     {
-        let mut loaded = options.borrow_mut();
-        if loaded.output_as_ansi
-            && loaded.show_ansi_warning
-            && !avro_ui::external::confirm(
-                avro_ui::shell_options::ANSI_WARNING_TITLE,
-                avro_ui::shell_options::ANSI_WARNING_TEXT,
-            )
-        {
-            loaded.output_as_ansi = false;
-            if let Some(path) = &path {
-                let _ = settings_file::save(path, &loaded);
-            }
+        return;
+    }
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
+        return;
+    }
+    let name = [
+        u16::from(b'C'),
+        u16::from(b'O'),
+        u16::from(b'N'),
+        u16::from(b'O'),
+        u16::from(b'U'),
+        u16::from(b'T'),
+        u16::from(b'$'),
+        0,
+    ];
+    let console = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            0,
+        )
+    };
+    if invalid(console) {
+        return;
+    }
+    for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        if invalid(unsafe { GetStdHandle(which) }) {
+            let _ = unsafe { SetStdHandle(which, console) };
         }
     }
-    controller.apply_options(&options.borrow());
-
-    let locale_options = Rc::clone(&options);
-    let output_bar = Rc::clone(controller);
-    controller.bind_session_callbacks(
-        move |is_bangla| {
-            println!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
-            let options = locale_options.borrow();
-            let _ = avro_ui::system_settings::switch_input_locale(
-                options.auto_change_input_locale,
-                options.bangla_locale,
-                is_bangla,
-            );
-        },
-        |layout| println!("Layout => {layout}"),
-        {
-            let options = Rc::clone(&options);
-            let path = path.clone();
-            move |unicode| {
-                println!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
-                let mut options = options.borrow_mut();
-                let was_ansi = options.output_as_ansi;
-                if !unicode
-                    && !was_ansi
-                    && options.show_ansi_warning
-                    && !avro_ui::external::confirm(
-                        avro_ui::shell_options::ANSI_WARNING_TITLE,
-                        avro_ui::shell_options::ANSI_WARNING_TEXT,
-                    )
-                {
-                    let snapshot = options.clone();
-                    drop(options);
-                    output_bar.apply_options(&snapshot);
-                    return;
-                }
-                options.output_as_ansi = !unicode;
-                if let Some(path) = &path {
-                    let _ = settings_file::save(path, &options);
-                }
-            }
-        },
-        {
-            let options = Rc::clone(&options);
-            let path = path.clone();
-            move |ignore_caps| {
-                println!("Ignore CapsLock => {ignore_caps}");
-                let mut options = options.borrow_mut();
-                options.ignore_caps_lock = ignore_caps;
-                if let Some(path) = &path {
-                    let _ = settings_file::save(path, &options);
-                }
-            }
-        },
-    );
-
-    {
-        let bar = Rc::clone(controller);
-        let options = Rc::clone(&options);
-        let path = path.clone();
-        controller.bind_menu_commands(move |label| {
-            let command = {
-                let mut options = options.borrow_mut();
-                shell_options::menu_command(&label, &mut options)
-            };
-            match command {
-                Command::Changed => {
-                    let options = options.borrow();
-                    bar.apply_options(&options);
-                    if let Some(path) = &path {
-                        let _ = settings_file::save(path, &options);
-                    }
-                }
-                Command::OpensSettings(_) => {
-                    avro_ui::external::notice(
-                        "Avro Keyboard",
-                        "The Options dialog is not included in this build. Build with --features topbar,settings.",
-                    );
-                }
-                command => {
-                    if !shell_options::run_common_command(command, &bar, path.as_deref()) {
-                        println!("Menu => {label}");
-                    }
-                }
-            }
-        });
-    }
-
-    {
-        let bar = Rc::clone(controller);
-        let path = path.clone();
-        controller.window().on_context_command(move |action, target, kind| {
-            let command = shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
-            match command {
-                Command::OpensSettings(_) => {
-                    avro_ui::external::notice(
-                        "Avro Keyboard",
-                        "The Options dialog is not included in this build. Build with --features topbar,settings.",
-                    );
-                }
-                command => {
-                    if !shell_options::run_common_command(command, &bar, path.as_deref()) {
-                        match action.as_str() {
-                            "Edit" => avro_ui::external::notice(
-                                "Edit",
-                                &format!("\"{target}\" cannot be edited in this build."),
-                            ),
-                            "Export" => avro_ui::external::notice(
-                                "Export",
-                                &format!("Exporting \"{target}\" is not included in this build."),
-                            ),
-                            "Read Description" => avro_ui::external::notice(
-                                "Read Description",
-                                &format!("{target}\n\nA Top Bar item."),
-                            ),
-                            "Delete" => avro_ui::external::notice(
-                                "Delete",
-                                &format!("Deleting \"{target}\" is not included in this build."),
-                            ),
-                            _ => println!("Context => {action}: {target}"),
-                        }
-                    }
-                }
-            }
-        });
-    }
-
-    let weak_bar = Rc::downgrade(controller);
-    let hotkey_options = Rc::clone(&options);
-    let hotkey_path = path;
-    let _ = avro_ui::topbar_hotkeys::install(move |action| {
-        let Some(bar) = weak_bar.upgrade() else {
-            return;
-        };
-        let mut options = hotkey_options.borrow_mut();
-        if avro_ui::shell_options::run_hotkey_action(action, &bar, &mut options)
-            && let Some(path) = &hotkey_path
-        {
-            let _ = settings_file::save(path, &options);
-        }
-    });
 }
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_cli_console() {}
 
 /// `--report-menus`: the layout menu's geometry, without a window.
 ///
@@ -361,7 +322,7 @@ fn report_menus() {
     let row = 22_u32;
     let groups = u32::from(!bangla.is_empty()) + u32::from(!other.is_empty());
     let rows = 3 + groups;
-    println!("avro-topbar --report-menus");
+    println!("avro-keyboard --report-menus");
     println!(
         "  layout menu: {rows} rows, height {} px, width 240 px",
         rows * row + 12,
@@ -399,7 +360,6 @@ fn report_menus() {
 ///
 /// No page means General; a page outside the seven is clamped rather than
 /// refused, because this flag only exists to open a demo window.
-#[cfg(feature = "settings")]
 fn open_settings_page(args: &[String]) -> Option<i32> {
     let at = args
         .iter()

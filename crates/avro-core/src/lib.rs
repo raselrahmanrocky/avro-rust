@@ -45,7 +45,10 @@ mod modern;
 mod old;
 mod phonetic_engine;
 mod session;
+pub mod settings;
 mod state;
+mod studio_fixed;
+mod studio_phonetic;
 pub mod suggestion;
 mod typing;
 
@@ -65,7 +68,10 @@ pub use modern::ModernEngine;
 pub use old::OldEngine;
 pub use phonetic_engine::PhoneticEngine;
 pub use session::Session;
+pub use settings::{EngineSettings, PhoneticSettings, SettingsError, SuggestionMode};
 pub use state::{DeadKey, KarState, State};
+pub use studio_fixed::StudioFixedEngine;
+pub use studio_phonetic::StudioPhoneticTranslator;
 pub use suggestion::{Candidate, Origin, Suggestion, SuggestionOptions};
 pub use typing::{AnsiMapping, TRACK_LEN, TypingSettings};
 

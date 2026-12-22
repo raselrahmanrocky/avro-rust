@@ -59,18 +59,18 @@ jobs:
       - name: cargo clippy (topbar)
         run: cargo clippy -p avro-ui --all-targets --features topbar -- -D warnings
       - name: cargo build (topbar)
-        run: cargo build -p avro-ui --features topbar --bin avro-topbar
+        run: cargo build -p avro-ui --features topbar --lib
 
       # The Settings dialog is the same kind of optional target (R-D48), and no
       # command above compiles it. The render is the test: the software renderer
       # draws every page into a PNG with no display, so the job proves the
       # `.slint` file still compiles *and* still draws on all three platforms.
       - name: cargo clippy (settings)
-        run: cargo clippy -p avro-ui --all-targets --features skin,settings,settings-shot -- -D warnings
+        run: cargo clippy -p avro-ui --all-targets --features settings,settings-shot -- -D warnings
       # The options' file format is feature-gated too, so the workspace test run
       # above never compiles it.
       - name: cargo test (settings options)
-        run: cargo test -p avro-ui --features skin,settings,settings-shot --lib
+        run: cargo test -p avro-ui --features settings,settings-shot --lib
       - name: cargo run (settings render)
         run: cargo run -q -p avro-ui --features settings-shot --example settings_shot -- --out target/settings-shot/ci.png --tab all
 
@@ -81,7 +81,7 @@ jobs:
       - name: cargo test (topbar + settings)
         run: cargo test -p avro-ui --features topbar,settings,settings-shot --lib
       - name: cargo build (topbar + settings)
-        run: cargo build -p avro-ui --features topbar,settings --bin avro-topbar
+        run: cargo build -p avro-ui --features topbar,settings --bin avro-keyboard
 
   corpus:
     name: parity gate (corpus vs Delphi captures)

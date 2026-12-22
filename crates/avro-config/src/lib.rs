@@ -1,0 +1,1642 @@
+//! The strongly typed Avro settings schema shared across the workspace.
+//!
+//! One [`AvroConfig`] holds every option the "Customize Avro Keyboard" dialog
+//! shows, grouped into the seven sections of that dialog. The crate is pure
+//! data: no files, no registry, no windowing toolkit, so the TSF service, the
+//! low-level hook and the UI all link the same schema and cannot drift.
+//!
+//! The legacy settings file (`%APPDATA%\Avro\settings.json`) stored the dialog
+//! as a flat `dialog` object of numeric indices. [`AvroConfig::from_settings_value`]
+//! reads that shape when no typed `config` object is present yet, and
+//! [`AvroConfig::to_dialog_value`] keeps the old shape in sync so a running
+//! older shell still understands the file.
+
+use std::collections::BTreeMap;
+
+use avro_core::{EngineSettings, LayoutId, PhoneticSettings, TypingSettings, TypingStyle};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// The current typed configuration version.
+pub const CONFIG_VERSION: u64 = 1;
+
+fn default_config_version() -> u64 {
+    CONFIG_VERSION
+}
+
+/// How the Top Bar's close button behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAction {
+    /// Hide the bar into the system tray.
+    MinimizeToTray,
+    /// Exit the application.
+    CloseApp,
+    /// Ask the user every time.
+    #[default]
+    AskBoth,
+}
+
+/// What appears when the application starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupUiMode {
+    /// Show the floating Top Bar.
+    TopBar,
+    /// Start in the system tray only.
+    SystemTray,
+    /// Whatever was used last time.
+    #[default]
+    LastUsed,
+}
+
+/// Which Windows input backend drives typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InputBackendMode {
+    /// TSF when it is available and focused, low-level hook otherwise.
+    #[default]
+    AutoTsfWithHookFallback,
+    /// Only the Windows TSF text service.
+    ForceTsf,
+    /// Only the low-level keyboard hook.
+    ForceLowLevelHook,
+}
+
+/// How committed text is encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputMode {
+    /// Logical-order Unicode Bengali.
+    #[default]
+    Unicode,
+    /// Legacy visual-order ANSI/Bijoy.
+    Ansi,
+}
+
+impl From<OutputMode> for avro_core::OutputMode {
+    fn from(mode: OutputMode) -> Self {
+        match mode {
+            OutputMode::Unicode => Self::Unicode,
+            OutputMode::Ansi => Self::Ansi,
+        }
+    }
+}
+
+impl From<avro_core::OutputMode> for OutputMode {
+    fn from(mode: avro_core::OutputMode) -> Self {
+        match mode {
+            avro_core::OutputMode::Unicode => Self::Unicode,
+            avro_core::OutputMode::Ansi => Self::Ansi,
+        }
+    }
+}
+
+/// The Top Bar and dialog theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceTheme {
+    /// The original Avro look.
+    #[default]
+    Default,
+    /// The Windows 10 style bar.
+    Windows10,
+    /// Light colours.
+    Light,
+    /// Dark colours.
+    Dark,
+}
+
+/// The candidate popup's colour scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateTheme {
+    /// Follow the system.
+    #[default]
+    Auto,
+    /// Light palette.
+    Light,
+    /// Dark palette.
+    Dark,
+}
+
+/// Where the candidate popup is placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidatePosition {
+    /// Under the text caret.
+    #[default]
+    FollowCaret,
+    /// Near the mouse pointer.
+    NearMouse,
+}
+
+/// The phonetic candidate source mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionMode {
+    /// Dictionary, autocorrect and learned candidates plus the transliteration.
+    #[default]
+    Dictionary,
+    /// Transliteration, raw keys and emoji only (character-based path).
+    Character,
+    /// Transliteration only (classic path).
+    ClassicOnly,
+}
+
+impl From<SuggestionMode> for avro_core::SuggestionMode {
+    fn from(mode: SuggestionMode) -> Self {
+        match mode {
+            SuggestionMode::Dictionary => Self::Dictionary,
+            SuggestionMode::Character => Self::Character,
+            SuggestionMode::ClassicOnly => Self::ClassicOnly,
+        }
+    }
+}
+
+impl From<avro_core::SuggestionMode> for SuggestionMode {
+    fn from(mode: avro_core::SuggestionMode) -> Self {
+        match mode {
+            avro_core::SuggestionMode::Dictionary => Self::Dictionary,
+            avro_core::SuggestionMode::Character => Self::Character,
+            avro_core::SuggestionMode::ClassicOnly => Self::ClassicOnly,
+        }
+    }
+}
+
+/// The fixed layout's typing engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FixedTypingStyle {
+    /// `ModernEngine`.
+    #[default]
+    Modern,
+    /// `OldEngine` (classic / full-old-style).
+    Old,
+}
+
+impl From<FixedTypingStyle> for TypingStyle {
+    fn from(style: FixedTypingStyle) -> Self {
+        match style {
+            FixedTypingStyle::Modern => Self::Modern,
+            FixedTypingStyle::Old => Self::Old,
+        }
+    }
+}
+
+impl From<TypingStyle> for FixedTypingStyle {
+    fn from(style: TypingStyle) -> Self {
+        match style {
+            TypingStyle::Modern => Self::Modern,
+            TypingStyle::Old => Self::Old,
+        }
+    }
+}
+
+/// Which Bangla locale the TIP / layout switch targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BanglaLocale {
+    /// India (Bengali India).
+    India,
+    /// Bangladesh.
+    #[default]
+    Bangladesh,
+    /// Assam (Assamese).
+    Assamese,
+}
+
+/// Whether keyboard mode is remembered globally or per application window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeSwitchScope {
+    /// One global Bangla/English state.
+    #[default]
+    Global,
+    /// Each foreground application remembers its own state.
+    PerApplication,
+}
+
+/// The Windows locale state the TIP starts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InputLocaleBehavior {
+    /// System default (English) until the toggle turns Bangla on.
+    #[default]
+    SysDefault,
+    /// Start with Bangla active.
+    Bangla,
+}
+
+/// Which ANSI mapping profile is active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnsiMappingProfile {
+    /// The compiled-in Bijoy 2000 table.
+    #[default]
+    BuiltIn,
+    /// A custom mapping JSON document read by the shell.
+    Custom {
+        /// Path to the mapping JSON file.
+        path: String,
+    },
+}
+
+/// The `General` page options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Launch Avro Keyboard when Windows starts.
+    pub start_with_windows: bool,
+    /// Show the splash screen at startup.
+    pub show_splash_at_startup: bool,
+    /// Which interface appears at startup.
+    pub startup_ui_mode: StartupUiMode,
+    /// Check for updates weekly.
+    pub auto_check_updates_weekly: bool,
+    /// Include beta updates in the update check.
+    pub include_beta_updates: bool,
+    /// What the Top Bar close button does.
+    pub top_bar_close_action: CloseAction,
+    /// Which input backend drives typing.
+    pub input_backend_mode: InputBackendMode,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            start_with_windows: true,
+            show_splash_at_startup: true,
+            startup_ui_mode: StartupUiMode::LastUsed,
+            auto_check_updates_weekly: true,
+            include_beta_updates: false,
+            top_bar_close_action: CloseAction::AskBoth,
+            input_backend_mode: InputBackendMode::AutoTsfWithHookFallback,
+        }
+    }
+}
+
+/// The `Interface` page options.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfaceConfig {
+    /// The Top Bar and dialog theme.
+    pub theme: InterfaceTheme,
+    /// Whether the inactive Top Bar is semi-transparent.
+    pub semi_transparent: bool,
+    /// Transparency percentage (0 to 100).
+    pub transparency_level: f32,
+    /// Whether the Top Bar is shown.
+    pub top_bar_visible: bool,
+    /// Candidate window font family; empty means the default.
+    pub candidate_font_family: String,
+    /// Candidate window font size in points; zero means automatic.
+    pub candidate_font_size: f32,
+    /// Candidate window colour scheme.
+    pub candidate_theme: CandidateTheme,
+    /// Preview window font family; empty means the default.
+    pub preview_font_family: String,
+    /// Preview window font size in points; zero means automatic.
+    pub preview_font_size: f32,
+    /// Where the candidate window is placed.
+    pub candidate_position: CandidatePosition,
+    /// Show hotkeys on the Top Bar menu.
+    pub show_hotkeys_on_menu: bool,
+}
+
+impl Default for InterfaceConfig {
+    fn default() -> Self {
+        Self {
+            theme: InterfaceTheme::Default,
+            semi_transparent: true,
+            transparency_level: 80.0,
+            top_bar_visible: true,
+            candidate_font_family: String::new(),
+            candidate_font_size: 0.0,
+            candidate_theme: CandidateTheme::Auto,
+            preview_font_family: String::new(),
+            preview_font_size: 0.0,
+            candidate_position: CandidatePosition::FollowCaret,
+            show_hotkeys_on_menu: false,
+        }
+    }
+}
+
+/// The `Global Hotkeys` page options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    /// Toggle Bangla/English keyboard mode.
+    pub toggle_keyboard_mode: String,
+    /// Switch to the next fixed layout.
+    pub switch_layout_next: String,
+    /// Switch to the previous fixed layout.
+    pub switch_layout_previous: String,
+    /// Toggle Unicode/ANSI output.
+    pub toggle_output_mode: String,
+    /// Show or hide the Top Bar.
+    pub show_hide_top_bar: String,
+    /// Open the settings dialog.
+    pub open_settings: String,
+    /// Spell checker hotkey.
+    pub spell_checker: String,
+    /// Text converter hotkey.
+    pub text_converter: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            toggle_keyboard_mode: "F9".to_owned(),
+            switch_layout_next: "CTRL+ALT+L".to_owned(),
+            switch_layout_previous: String::new(),
+            toggle_output_mode: "F8".to_owned(),
+            show_hide_top_bar: String::new(),
+            open_settings: String::new(),
+            spell_checker: "F7".to_owned(),
+            text_converter: "CTRL+ALT+T".to_owned(),
+        }
+    }
+}
+
+/// The `Locale/Language` page options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocaleConfig {
+    /// Follow the active keyboard mode with the Windows input locale.
+    pub auto_change_input_locale: bool,
+    /// Which Bangla locale to switch to.
+    pub bangla_locale: BanglaLocale,
+    /// Global or per-application keyboard mode memory.
+    pub mode_switch_scope: ModeSwitchScope,
+    /// Switch mode automatically when focus changes between windows.
+    pub auto_switch_on_focus: bool,
+    /// The locale state the TIP starts in.
+    pub initial_locale_behavior: InputLocaleBehavior,
+}
+
+impl Default for LocaleConfig {
+    fn default() -> Self {
+        Self {
+            auto_change_input_locale: false,
+            bangla_locale: BanglaLocale::Bangladesh,
+            mode_switch_scope: ModeSwitchScope::Global,
+            auto_switch_on_focus: false,
+            initial_locale_behavior: InputLocaleBehavior::SysDefault,
+        }
+    }
+}
+
+/// The `Avro Phonetic` page options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneticConfig {
+    /// Which candidate sources are used.
+    pub suggestion_mode: SuggestionMode,
+    /// Show the suggestion/candidate popup window.
+    pub show_suggestion_window: bool,
+    /// Read dictionary suggestions.
+    pub include_dictionary: bool,
+    /// Read the autocorrect table.
+    pub auto_correct: bool,
+    /// Path to a custom autocorrect table; empty means the default table.
+    pub autocorrect_table_path: Option<String>,
+    /// Offer emoji/emoticon candidates.
+    pub include_emoji: bool,
+    /// Offer the literal English keys as a candidate.
+    pub include_english: bool,
+    /// Remember the last chosen candidate per prefix.
+    pub remember_choice: bool,
+    /// Number keys select a candidate row.
+    pub number_key_selection: bool,
+    /// Arrow keys move the candidate highlight.
+    pub arrow_navigation: bool,
+    /// Tab browses the candidate list.
+    pub use_tab_to_browse: bool,
+    /// Space commits the highlighted candidate.
+    pub commit_on_space: bool,
+    /// Enter commits the highlighted candidate.
+    pub commit_on_enter: bool,
+    /// Tab commits the highlighted candidate.
+    pub commit_on_tab: bool,
+}
+
+impl Default for PhoneticConfig {
+    fn default() -> Self {
+        Self {
+            suggestion_mode: SuggestionMode::Dictionary,
+            show_suggestion_window: true,
+            include_dictionary: true,
+            auto_correct: true,
+            autocorrect_table_path: None,
+            include_emoji: true,
+            include_english: true,
+            remember_choice: true,
+            number_key_selection: true,
+            arrow_navigation: true,
+            use_tab_to_browse: true,
+            commit_on_space: true,
+            commit_on_enter: true,
+            commit_on_tab: true,
+        }
+    }
+}
+
+/// The `Fixed Layouts` page options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FixedLayoutsConfig {
+    /// The active fixed layout id.
+    pub layout_id: String,
+    /// The active fixed layout's display name.
+    pub layout_name: String,
+    /// Path to a custom layout JSON document; `None` uses the built-in layout.
+    pub custom_layout_path: Option<String>,
+    /// Modern or Old typing engine.
+    pub style: FixedTypingStyle,
+    /// Old-style reph placement.
+    pub old_style_reph: bool,
+    /// Form independent vowels from a bare kar.
+    pub auto_vowel_forming: bool,
+    /// Keep the chandrabindu after the kar.
+    pub fix_chandra_position: bool,
+    /// The numpad produces Bengali digits.
+    pub numpad_bangla: bool,
+    /// Caps Lock does not shift the layout.
+    pub ignore_caps_lock: bool,
+    /// Shift+J types a jo-nukta.
+    pub jo_nukta_shift_j: bool,
+    /// Shift+backslash types a dot with a pipe.
+    pub dot_with_pipe: bool,
+}
+
+impl Default for FixedLayoutsConfig {
+    fn default() -> Self {
+        Self {
+            layout_id: "avrophonetic*".to_owned(),
+            layout_name: "Avro Phonetic".to_owned(),
+            custom_layout_path: None,
+            style: FixedTypingStyle::Modern,
+            old_style_reph: true,
+            auto_vowel_forming: true,
+            fix_chandra_position: true,
+            numpad_bangla: true,
+            ignore_caps_lock: true,
+            jo_nukta_shift_j: true,
+            dot_with_pipe: false,
+        }
+    }
+}
+
+/// The `Global Output` page options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    /// Unicode or ANSI output.
+    pub output_mode: OutputMode,
+    /// The ANSI mapping profile.
+    pub ansi_mapping: AnsiMappingProfile,
+    /// Index of the shipped ANSI mapping version (0 = built-in).
+    pub ansi_encoding_index: u32,
+    /// Warn before switching to ANSI output.
+    pub warn_on_ansi_switch: bool,
+    /// Ctrl+Alt+V converts the selection to Unicode.
+    pub ctrl_alt_v_unicode: bool,
+    /// Ctrl+Alt+B converts the selection to ANSI.
+    pub ctrl_alt_b_ansi: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            output_mode: OutputMode::Unicode,
+            ansi_mapping: AnsiMappingProfile::BuiltIn,
+            ansi_encoding_index: 0,
+            warn_on_ansi_switch: false,
+            ctrl_alt_v_unicode: true,
+            ctrl_alt_b_ansi: false,
+        }
+    }
+}
+
+/// The complete typed settings record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AvroConfig {
+    /// Monotonic configuration version, bumped on every Apply/Ok.
+    #[serde(default = "default_config_version")]
+    pub config_version: u64,
+    /// The `General` page.
+    pub general: GeneralConfig,
+    /// The `Interface` page.
+    pub interface: InterfaceConfig,
+    /// The `Global Hotkeys` page.
+    pub hotkeys: HotkeyConfig,
+    /// The `Locale/Language` page.
+    pub locale: LocaleConfig,
+    /// The `Avro Phonetic` page.
+    pub phonetic: PhoneticConfig,
+    /// The `Fixed Layouts` page.
+    pub fixed_layouts: FixedLayoutsConfig,
+    /// The `Global Output` page.
+    pub output: OutputConfig,
+}
+
+impl Default for AvroConfig {
+    fn default() -> Self {
+        Self {
+            config_version: CONFIG_VERSION,
+            general: GeneralConfig::default(),
+            interface: InterfaceConfig::default(),
+            hotkeys: HotkeyConfig::default(),
+            locale: LocaleConfig::default(),
+            phonetic: PhoneticConfig::default(),
+            fixed_layouts: FixedLayoutsConfig::default(),
+            output: OutputConfig::default(),
+        }
+    }
+}
+
+/// One validation problem, naming the field that caused it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigIssue {
+    /// The dotted field path (for example `hotkeys.toggle_keyboard_mode`).
+    pub field: &'static str,
+    /// What is wrong with it.
+    pub message: String,
+}
+
+/// All validation problems of a settings record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    /// The problems found, in validation order.
+    pub issues: Vec<ConfigIssue>,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, issue) in self.issues.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("; ")?;
+            }
+            write!(formatter, "{}: {}", issue.field, issue.message)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Why a hotkey binding could not be parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyError {
+    /// The binding is empty.
+    Empty,
+    /// A `+` with nothing on one side of it.
+    EmptyPart,
+    /// A modifier name this parser does not know.
+    UnknownModifier(String),
+    /// The same modifier appears twice.
+    DuplicateModifier(String),
+    /// There is no key after the modifiers.
+    MissingKey,
+}
+
+impl std::fmt::Display for HotkeyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("hotkey is empty"),
+            Self::EmptyPart => formatter.write_str("hotkey has an empty part"),
+            Self::UnknownModifier(name) => write!(formatter, "unknown modifier `{name}`"),
+            Self::DuplicateModifier(name) => write!(formatter, "modifier `{name}` repeated"),
+            Self::MissingKey => formatter.write_str("hotkey has no key"),
+        }
+    }
+}
+
+/// A parsed hotkey: modifiers as sorted prefixes and the key name in caps.
+/// Returns the shipped layout document for an id or display name.
+///
+/// Both the legacy fixtures and the prototype-layout-studio presets are
+/// embedded at compile time. Studio presets are matched by their schema id or
+/// display name; a legacy id wins when it names a different document, so
+/// existing profiles keep resolving to the layout they were saved with.
+#[must_use]
+pub fn shipped_layout_document(id: &str) -> Option<&'static str> {
+    let trimmed = id.trim();
+    if trimmed == "bijoy-layout" {
+        return Some(include_str!(
+            "../../../tests/fixtures/studio/bijoy-layout.json"
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("Bijoy Layout") {
+        return Some(include_str!(
+            "../../../tests/fixtures/bijoy-layout.layout.json"
+        ));
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "avro easy" | "avro-easy" => Some(include_str!(
+            "../../../tests/fixtures/avro-easy.layout.json"
+        )),
+        "bornona" => Some(include_str!("../../../tests/fixtures/bornona.layout.json")),
+        "kyo arabic easy (arabic phonetic)" | "kyo-arabic" => Some(include_str!(
+            "../../../tests/fixtures/kyo-arabic.layout.json"
+        )),
+        "munir optima (uni)" | "munir-optima" => Some(include_str!(
+            "../../../tests/fixtures/munir-optima.layout.json"
+        )),
+        "national (jatiya)" | "national-jatiya" | "avro-jatiyo" => Some(include_str!(
+            "../../../tests/fixtures/national-jatiya.layout.json"
+        )),
+        "probhat" => Some(include_str!("../../../tests/fixtures/probhat.layout.json")),
+
+        "avro-easy-modern" | "avro_easy" => Some(include_str!(
+            "../../../tests/fixtures/studio/avro-easy.json"
+        )),
+        "borno-fixed-modern" | "borno" => {
+            Some(include_str!("../../../tests/fixtures/studio/borno.json"))
+        }
+        "jatiya-modern" | "jatiya" => {
+            Some(include_str!("../../../tests/fixtures/studio/jatiya.json"))
+        }
+        "munir-optima-modern" | "munir optima" | "munir_optima" => Some(include_str!(
+            "../../../tests/fixtures/studio/munir-optima.json"
+        )),
+        "probhat-modern" => Some(include_str!("../../../tests/fixtures/studio/probhat.json")),
+        "unibijoy-modern" | "unibijoy" => {
+            Some(include_str!("../../../tests/fixtures/studio/unibijoy.json"))
+        }
+        "avro-phonetic-official" | "avro phonetic (official)" | "avro phonetic (avro-rust)" => {
+            Some(include_str!(
+                "../../../tests/fixtures/studio/avro-phonetic-official.json"
+            ))
+        }
+        "avro-phonetic-kontho" | "avro phonetic (kontho)" => Some(include_str!(
+            "../../../tests/fixtures/studio/avro-phonetic-kontho.json"
+        )),
+        _ => None,
+    }
+}
+
+fn parse_hotkey(binding: &str) -> Result<String, HotkeyError> {
+    let trimmed = binding.trim();
+    if trimmed.is_empty() {
+        return Err(HotkeyError::Empty);
+    }
+    let parts: Vec<&str> = trimmed.split('+').collect();
+    let mut modifiers: Vec<&'static str> = Vec::new();
+    let mut key: Option<String> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(HotkeyError::EmptyPart);
+        }
+        let is_last = index + 1 == parts.len();
+        let upper = token.to_ascii_uppercase();
+        let modifier = match upper.as_str() {
+            "CTRL" | "CONTROL" => Some("CTRL"),
+            "ALT" => Some("ALT"),
+            "SHIFT" => Some("SHIFT"),
+            "WIN" | "WINDOWS" => Some("WIN"),
+            _ => None,
+        };
+        if let Some(modifier) = modifier
+            && !is_last
+        {
+            if modifiers.contains(&modifier) {
+                return Err(HotkeyError::DuplicateModifier(modifier.to_owned()));
+            }
+            modifiers.push(modifier);
+            continue;
+        }
+        if !is_last {
+            return Err(HotkeyError::UnknownModifier(token.to_owned()));
+        }
+        key = Some(upper);
+    }
+    let Some(key) = key else {
+        return Err(HotkeyError::MissingKey);
+    };
+    // A stable order makes two spellings of the same chord compare equal.
+    modifiers.sort_unstable_by_key(|modifier| match *modifier {
+        "CTRL" => 0,
+        "ALT" => 1,
+        "SHIFT" => 2,
+        _ => 3,
+    });
+    let mut parts_out: Vec<String> = modifiers.iter().map(|m| (*m).to_owned()).collect();
+    parts_out.push(key);
+    Ok(parts_out.join("+"))
+}
+
+/// Canonicalizes a hotkey binding (`ctrl+alt+l` → `CTRL+ALT+L`).
+///
+/// # Errors
+///
+/// [`HotkeyError`] when the binding is empty or malformed.
+pub fn canonical_hotkey(binding: &str) -> Result<String, HotkeyError> {
+    parse_hotkey(binding)
+}
+
+fn push_issue(issues: &mut Vec<ConfigIssue>, field: &'static str, message: impl Into<String>) {
+    issues.push(ConfigIssue {
+        field,
+        message: message.into(),
+    });
+}
+
+impl AvroConfig {
+    /// Parses a JSON configuration document.
+    ///
+    /// # Errors
+    ///
+    /// The `serde_json` error when the text is not a valid configuration.
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    /// Serializes the configuration as pretty JSON.
+    ///
+    /// # Errors
+    ///
+    /// The `serde_json` error when the value cannot be serialized.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    /// Validates ranges, paths and hotkey conflicts.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] listing every problem found.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let mut issues = Vec::new();
+        if !self.interface.transparency_level.is_finite()
+            || !(0.0..=100.0).contains(&self.interface.transparency_level)
+        {
+            push_issue(
+                &mut issues,
+                "interface.transparency_level",
+                "must be between 0 and 100",
+            );
+        }
+        if !self.interface.candidate_font_size.is_finite()
+            || !(0.0..=200.0).contains(&self.interface.candidate_font_size)
+        {
+            push_issue(
+                &mut issues,
+                "interface.candidate_font_size",
+                "must be between 0 and 200",
+            );
+        }
+        if !self.interface.preview_font_size.is_finite()
+            || !(0.0..=200.0).contains(&self.interface.preview_font_size)
+        {
+            push_issue(
+                &mut issues,
+                "interface.preview_font_size",
+                "must be between 0 and 200",
+            );
+        }
+        if self.fixed_layouts.layout_id.trim().is_empty() {
+            push_issue(&mut issues, "fixed_layouts.layout_id", "must not be empty");
+        }
+        for (field, path) in [
+            (
+                "fixed_layouts.custom_layout_path",
+                &self.fixed_layouts.custom_layout_path,
+            ),
+            (
+                "phonetic.autocorrect_table_path",
+                &self.phonetic.autocorrect_table_path,
+            ),
+        ] {
+            if let Some(path) = path
+                && path.trim().is_empty()
+            {
+                push_issue(&mut issues, field, "must not be empty when set");
+            }
+        }
+        if let AnsiMappingProfile::Custom { path } = &self.output.ansi_mapping
+            && path.trim().is_empty()
+        {
+            push_issue(
+                &mut issues,
+                "output.ansi_mapping.path",
+                "custom mapping needs a path",
+            );
+        }
+        let bindings: [(&'static str, &str); 8] = [
+            (
+                "hotkeys.toggle_keyboard_mode",
+                &self.hotkeys.toggle_keyboard_mode,
+            ),
+            (
+                "hotkeys.switch_layout_next",
+                &self.hotkeys.switch_layout_next,
+            ),
+            (
+                "hotkeys.switch_layout_previous",
+                &self.hotkeys.switch_layout_previous,
+            ),
+            (
+                "hotkeys.toggle_output_mode",
+                &self.hotkeys.toggle_output_mode,
+            ),
+            ("hotkeys.show_hide_top_bar", &self.hotkeys.show_hide_top_bar),
+            ("hotkeys.open_settings", &self.hotkeys.open_settings),
+            ("hotkeys.spell_checker", &self.hotkeys.spell_checker),
+            ("hotkeys.text_converter", &self.hotkeys.text_converter),
+        ];
+        let mut seen: BTreeMap<String, &'static str> = BTreeMap::new();
+        for (field, binding) in bindings {
+            if binding.trim().is_empty() {
+                continue;
+            }
+            match parse_hotkey(binding) {
+                Ok(canonical) => {
+                    if let Some(previous) = seen.insert(canonical.clone(), field) {
+                        push_issue(
+                            &mut issues,
+                            field,
+                            format!("`{canonical}` is already bound to {previous}"),
+                        );
+                    }
+                }
+                Err(error) => push_issue(&mut issues, field, error.to_string()),
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(ConfigError { issues })
+        }
+    }
+
+    /// Maps the record onto the core's [`EngineSettings`].
+    #[must_use]
+    pub fn engine_settings(&self) -> EngineSettings {
+        EngineSettings {
+            layout_id: LayoutId::from(self.fixed_layouts.layout_id.as_str()),
+            layout_name: self.fixed_layouts.layout_name.clone(),
+            style: self.fixed_layouts.style.into(),
+            output_mode: self.output.output_mode.into(),
+            typing: TypingSettings {
+                vowel_formatting: self.fixed_layouts.auto_vowel_forming,
+                fix_chandra: self.fixed_layouts.fix_chandra_position,
+                old_style_reph: self.fixed_layouts.old_style_reph,
+                numpad_bangla: self.fixed_layouts.numpad_bangla,
+                ignore_caps_lock: self.fixed_layouts.ignore_caps_lock,
+            },
+            phonetic: PhoneticSettings {
+                suggestion_mode: self.phonetic.suggestion_mode.into(),
+                show_suggestion_window: self.phonetic.show_suggestion_window,
+                include_english: self.phonetic.include_english,
+                include_emoji: self.phonetic.include_emoji,
+                auto_correct: self.phonetic.auto_correct,
+                remember_choice: self.phonetic.remember_choice,
+                number_key_selection: self.phonetic.number_key_selection,
+                arrow_navigation: self.phonetic.arrow_navigation,
+                use_tab_to_browse: self.phonetic.use_tab_to_browse,
+                commit_on_space: self.phonetic.commit_on_space,
+                commit_on_enter: self.phonetic.commit_on_enter,
+                commit_on_tab: self.phonetic.commit_on_tab,
+            },
+        }
+    }
+
+    /// The fixed-layout JSON document selected by the configuration.
+    ///
+    /// A custom path wins when set and readable; otherwise a shipped layout is
+    /// returned from the documents embedded in this crate. `None` means the
+    /// selected id is not a shipped layout or its custom file could not be
+    /// read, in which case the session keeps its current table.
+    #[must_use]
+    pub fn fixed_layout_document(&self) -> Option<String> {
+        let layouts = &self.fixed_layouts;
+        if let Some(path) = &layouts.custom_layout_path
+            && !path.trim().is_empty()
+        {
+            return std::fs::read_to_string(path).ok();
+        }
+        shipped_layout_document(&layouts.layout_id).map(str::to_owned)
+    }
+
+    /// The custom ANSI mapping document when one is configured and readable.
+    ///
+    /// `None` means the built-in mapping is selected (or a custom file could
+    /// not be read, which leaves the built-in mapping in place).
+    #[must_use]
+    pub fn ansi_mapping_document(&self) -> Option<String> {
+        match &self.output.ansi_mapping {
+            AnsiMappingProfile::Custom { path } => std::fs::read_to_string(path).ok(),
+            AnsiMappingProfile::BuiltIn => None,
+        }
+    }
+
+    /// Updates the fields the settings dialog edits, keeping typed fields the
+    /// dialog does not expose.
+    ///
+    /// The dialog has no layout chooser, font controls, custom ANSI mapping
+    /// path or extra hotkey bindings, so a save from the dialog must not reset
+    /// them to defaults. Only fields present in the dialog object are changed.
+    pub fn apply_dialog(&mut self, dialog: &Value) {
+        let mapped = Self::from_dialog_value(dialog);
+        let interface = InterfaceConfig {
+            theme: mapped.interface.theme,
+            semi_transparent: mapped.interface.semi_transparent,
+            transparency_level: mapped.interface.transparency_level,
+            show_hotkeys_on_menu: mapped.interface.show_hotkeys_on_menu,
+            ..self.interface.clone()
+        };
+        let hotkeys = HotkeyConfig {
+            toggle_keyboard_mode: mapped.hotkeys.toggle_keyboard_mode,
+            switch_layout_next: mapped.hotkeys.switch_layout_next,
+            toggle_output_mode: mapped.hotkeys.toggle_output_mode,
+            spell_checker: mapped.hotkeys.spell_checker,
+            text_converter: mapped.hotkeys.text_converter,
+            ..self.hotkeys.clone()
+        };
+        let locale = LocaleConfig {
+            auto_change_input_locale: mapped.locale.auto_change_input_locale,
+            bangla_locale: mapped.locale.bangla_locale,
+            mode_switch_scope: mapped.locale.mode_switch_scope,
+            ..self.locale.clone()
+        };
+        let phonetic = PhoneticConfig {
+            suggestion_mode: mapped.phonetic.suggestion_mode,
+            show_suggestion_window: mapped.phonetic.show_suggestion_window,
+            auto_correct: mapped.phonetic.auto_correct,
+            remember_choice: mapped.phonetic.remember_choice,
+            use_tab_to_browse: mapped.phonetic.use_tab_to_browse,
+            ..self.phonetic.clone()
+        };
+        let fixed_layouts = FixedLayoutsConfig {
+            style: mapped.fixed_layouts.style,
+            old_style_reph: mapped.fixed_layouts.old_style_reph,
+            auto_vowel_forming: mapped.fixed_layouts.auto_vowel_forming,
+            fix_chandra_position: mapped.fixed_layouts.fix_chandra_position,
+            numpad_bangla: mapped.fixed_layouts.numpad_bangla,
+            ignore_caps_lock: mapped.fixed_layouts.ignore_caps_lock,
+            jo_nukta_shift_j: mapped.fixed_layouts.jo_nukta_shift_j,
+            dot_with_pipe: mapped.fixed_layouts.dot_with_pipe,
+            ..self.fixed_layouts.clone()
+        };
+        let output = OutputConfig {
+            output_mode: mapped.output.output_mode,
+            warn_on_ansi_switch: mapped.output.warn_on_ansi_switch,
+            ctrl_alt_v_unicode: mapped.output.ctrl_alt_v_unicode,
+            ctrl_alt_b_ansi: mapped.output.ctrl_alt_b_ansi,
+            ..self.output.clone()
+        };
+        self.general = mapped.general;
+        self.interface = interface;
+        self.hotkeys = hotkeys;
+        self.locale = locale;
+        self.phonetic = phonetic;
+        self.fixed_layouts = fixed_layouts;
+        self.output = output;
+    }
+
+    /// Reads a typed `config` object from a settings root, or migrates the
+    /// legacy flat `dialog` object when there is no typed one yet.
+    ///
+    /// # Errors
+    ///
+    /// The `serde_json` error when a present `config` object is malformed.
+    pub fn from_settings_value(root: &Value) -> Result<Self, serde_json::Error> {
+        if let Some(config) = root.get("config")
+            && !config.is_null()
+        {
+            return serde_json::from_value(config.clone());
+        }
+        let dialog = root.get("dialog").unwrap_or(&Value::Null);
+        Ok(Self::from_dialog_value(dialog))
+    }
+
+    /// Builds a configuration from the legacy flat `dialog` object.
+    #[must_use]
+    pub fn from_dialog_value(dialog: &Value) -> Self {
+        let defaults = Self::default();
+        let boolean = |key: &str, fallback: bool| {
+            dialog.get(key).and_then(Value::as_bool).unwrap_or(fallback)
+        };
+        let index =
+            |key: &str, fallback: i64| dialog.get(key).and_then(Value::as_i64).unwrap_or(fallback);
+        let number = |key: &str, fallback: f32| {
+            dialog
+                .get(key)
+                .and_then(Value::as_f64)
+                .map_or(fallback, |value| value as f32)
+        };
+        let text = |key: &str, fallback: &str| {
+            dialog
+                .get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| fallback.to_owned(), str::to_owned)
+        };
+        Self {
+            config_version: CONFIG_VERSION,
+            general: GeneralConfig {
+                start_with_windows: boolean(
+                    "start_with_windows",
+                    defaults.general.start_with_windows,
+                ),
+                show_splash_at_startup: boolean(
+                    "show_splash_at_startup",
+                    defaults.general.show_splash_at_startup,
+                ),
+                startup_ui_mode: match index("startup_run_mode", 2) {
+                    0 => StartupUiMode::TopBar,
+                    1 => StartupUiMode::SystemTray,
+                    _ => StartupUiMode::LastUsed,
+                },
+                auto_check_updates_weekly: boolean(
+                    "auto_check_updates",
+                    defaults.general.auto_check_updates_weekly,
+                ),
+                include_beta_updates: boolean(
+                    "include_beta_updates",
+                    defaults.general.include_beta_updates,
+                ),
+                top_bar_close_action: match index("close_button_mode", 2) {
+                    0 => CloseAction::MinimizeToTray,
+                    1 => CloseAction::CloseApp,
+                    _ => CloseAction::AskBoth,
+                },
+                input_backend_mode: match index("input_backend_mode", 0) {
+                    1 => InputBackendMode::ForceTsf,
+                    2 => InputBackendMode::ForceLowLevelHook,
+                    _ => InputBackendMode::AutoTsfWithHookFallback,
+                },
+            },
+            interface: InterfaceConfig {
+                theme: match index("selected_theme_idx", 0) {
+                    1 => InterfaceTheme::Windows10,
+                    2 => InterfaceTheme::Light,
+                    3 => InterfaceTheme::Dark,
+                    _ => InterfaceTheme::Default,
+                },
+                semi_transparent: boolean("semi_transparent", defaults.interface.semi_transparent),
+                transparency_level: number(
+                    "transparency_level",
+                    defaults.interface.transparency_level,
+                ),
+                top_bar_visible: defaults.interface.top_bar_visible,
+                candidate_font_family: defaults.interface.candidate_font_family.clone(),
+                candidate_font_size: defaults.interface.candidate_font_size,
+                candidate_theme: defaults.interface.candidate_theme,
+                preview_font_family: defaults.interface.preview_font_family.clone(),
+                preview_font_size: defaults.interface.preview_font_size,
+                candidate_position: defaults.interface.candidate_position,
+                show_hotkeys_on_menu: boolean(
+                    "show_hotkeys_on_menu",
+                    defaults.interface.show_hotkeys_on_menu,
+                ),
+            },
+            hotkeys: HotkeyConfig {
+                toggle_keyboard_mode: text(
+                    "hotkey_mode_switch",
+                    &defaults.hotkeys.toggle_keyboard_mode,
+                ),
+                switch_layout_next: text(
+                    "hotkey_layout_switcher",
+                    &defaults.hotkeys.switch_layout_next,
+                ),
+                switch_layout_previous: defaults.hotkeys.switch_layout_previous.clone(),
+                toggle_output_mode: text(
+                    "hotkey_output_toggle",
+                    &defaults.hotkeys.toggle_output_mode,
+                ),
+                show_hide_top_bar: defaults.hotkeys.show_hide_top_bar.clone(),
+                open_settings: defaults.hotkeys.open_settings.clone(),
+                spell_checker: text("hotkey_spell_checker", &defaults.hotkeys.spell_checker),
+                text_converter: text("hotkey_text_converter", &defaults.hotkeys.text_converter),
+            },
+            locale: LocaleConfig {
+                auto_change_input_locale: boolean(
+                    "auto_change_input_locale",
+                    defaults.locale.auto_change_input_locale,
+                ),
+                bangla_locale: match index("bangla_locale", 1) {
+                    0 => BanglaLocale::India,
+                    2 => BanglaLocale::Assamese,
+                    _ => BanglaLocale::Bangladesh,
+                },
+                mode_switch_scope: match index("mode_switch_scope_idx", 0) {
+                    1 => ModeSwitchScope::PerApplication,
+                    _ => ModeSwitchScope::Global,
+                },
+                auto_switch_on_focus: defaults.locale.auto_switch_on_focus,
+                initial_locale_behavior: defaults.locale.initial_locale_behavior,
+            },
+            phonetic: PhoneticConfig {
+                suggestion_mode: match index("phonetic_suggestion_mode", 0) {
+                    1 => SuggestionMode::Character,
+                    2 => SuggestionMode::ClassicOnly,
+                    _ => SuggestionMode::Dictionary,
+                },
+                show_suggestion_window: boolean(
+                    "show_preview_window",
+                    defaults.phonetic.show_suggestion_window,
+                ),
+                include_dictionary: defaults.phonetic.include_dictionary,
+                auto_correct: boolean("enable_auto_correct", defaults.phonetic.auto_correct),
+                autocorrect_table_path: defaults.phonetic.autocorrect_table_path.clone(),
+                include_emoji: defaults.phonetic.include_emoji,
+                include_english: defaults.phonetic.include_english,
+                remember_choice: boolean("remember_choice", defaults.phonetic.remember_choice),
+                number_key_selection: defaults.phonetic.number_key_selection,
+                arrow_navigation: defaults.phonetic.arrow_navigation,
+                use_tab_to_browse: boolean(
+                    "use_tab_to_browse",
+                    defaults.phonetic.use_tab_to_browse,
+                ),
+                commit_on_space: defaults.phonetic.commit_on_space,
+                commit_on_enter: defaults.phonetic.commit_on_enter,
+                commit_on_tab: defaults.phonetic.commit_on_tab,
+            },
+            fixed_layouts: FixedLayoutsConfig {
+                layout_id: defaults.fixed_layouts.layout_id.clone(),
+                layout_name: defaults.fixed_layouts.layout_name.clone(),
+                custom_layout_path: defaults.fixed_layouts.custom_layout_path.clone(),
+                style: match index("fixed_typing_style", 0) {
+                    1 => FixedTypingStyle::Old,
+                    _ => FixedTypingStyle::Modern,
+                },
+                old_style_reph: boolean(
+                    "enable_old_style_reph",
+                    defaults.fixed_layouts.old_style_reph,
+                ),
+                auto_vowel_forming: boolean(
+                    "enable_auto_vowel_forming",
+                    defaults.fixed_layouts.auto_vowel_forming,
+                ),
+                fix_chandra_position: boolean(
+                    "auto_fix_chandra_position",
+                    defaults.fixed_layouts.fix_chandra_position,
+                ),
+                numpad_bangla: boolean(
+                    "enable_bangla_in_numpad",
+                    defaults.fixed_layouts.numpad_bangla,
+                ),
+                ignore_caps_lock: boolean(
+                    "ignore_caps_lock",
+                    defaults.fixed_layouts.ignore_caps_lock,
+                ),
+                jo_nukta_shift_j: boolean(
+                    "type_jo_nukta_shift_j",
+                    defaults.fixed_layouts.jo_nukta_shift_j,
+                ),
+                dot_with_pipe: boolean("type_dot_with_pipe", defaults.fixed_layouts.dot_with_pipe),
+            },
+            output: OutputConfig {
+                output_mode: if boolean("output_as_ansi", false) {
+                    OutputMode::Ansi
+                } else {
+                    OutputMode::Unicode
+                },
+                ansi_mapping: AnsiMappingProfile::BuiltIn,
+                ansi_encoding_index: 0,
+                warn_on_ansi_switch: boolean(
+                    "show_ansi_warning",
+                    defaults.output.warn_on_ansi_switch,
+                ),
+                ctrl_alt_v_unicode: boolean(
+                    "enable_ctrl_alt_v_unicode",
+                    defaults.output.ctrl_alt_v_unicode,
+                ),
+                ctrl_alt_b_ansi: boolean("enable_ctrl_alt_b_ansi", defaults.output.ctrl_alt_b_ansi),
+            },
+        }
+    }
+
+    /// Writes the legacy flat `dialog` object for the settings file.
+    ///
+    /// The object has every field the dialog's own settings file uses, plus
+    /// `input_backend_mode`, so an older shell and the new dialog read the same
+    /// values.
+    #[must_use]
+    pub fn to_dialog_value(&self) -> Value {
+        let mut dialog = Map::new();
+        dialog.insert(
+            "start_with_windows".into(),
+            json!(self.general.start_with_windows),
+        );
+        dialog.insert(
+            "show_splash_at_startup".into(),
+            json!(self.general.show_splash_at_startup),
+        );
+        dialog.insert(
+            "startup_run_mode".into(),
+            json!(match self.general.startup_ui_mode {
+                StartupUiMode::TopBar => 0,
+                StartupUiMode::SystemTray => 1,
+                StartupUiMode::LastUsed => 2,
+            }),
+        );
+        dialog.insert(
+            "auto_check_updates".into(),
+            json!(self.general.auto_check_updates_weekly),
+        );
+        dialog.insert(
+            "include_beta_updates".into(),
+            json!(self.general.include_beta_updates),
+        );
+        dialog.insert(
+            "close_button_mode".into(),
+            json!(match self.general.top_bar_close_action {
+                CloseAction::MinimizeToTray => 0,
+                CloseAction::CloseApp => 1,
+                CloseAction::AskBoth => 2,
+            }),
+        );
+        dialog.insert(
+            "input_backend_mode".into(),
+            json!(match self.general.input_backend_mode {
+                InputBackendMode::AutoTsfWithHookFallback => 0,
+                InputBackendMode::ForceTsf => 1,
+                InputBackendMode::ForceLowLevelHook => 2,
+            }),
+        );
+        dialog.insert(
+            "selected_theme_idx".into(),
+            json!(match self.interface.theme {
+                InterfaceTheme::Default => 0,
+                InterfaceTheme::Windows10 => 1,
+                InterfaceTheme::Light => 2,
+                InterfaceTheme::Dark => 3,
+            }),
+        );
+        dialog.insert(
+            "semi_transparent".into(),
+            json!(self.interface.semi_transparent),
+        );
+        dialog.insert(
+            "transparency_level".into(),
+            json!(self.interface.transparency_level),
+        );
+        dialog.insert(
+            "hotkey_mode_switch".into(),
+            json!(self.hotkeys.toggle_keyboard_mode),
+        );
+        dialog.insert(
+            "hotkey_output_toggle".into(),
+            json!(self.hotkeys.toggle_output_mode),
+        );
+        dialog.insert(
+            "hotkey_spell_checker".into(),
+            json!(self.hotkeys.spell_checker),
+        );
+        dialog.insert(
+            "hotkey_text_converter".into(),
+            json!(self.hotkeys.text_converter),
+        );
+        dialog.insert(
+            "hotkey_layout_switcher".into(),
+            json!(self.hotkeys.switch_layout_next),
+        );
+        dialog.insert(
+            "auto_change_input_locale".into(),
+            json!(self.locale.auto_change_input_locale),
+        );
+        dialog.insert(
+            "bangla_locale".into(),
+            json!(match self.locale.bangla_locale {
+                BanglaLocale::India => 0,
+                BanglaLocale::Bangladesh => 1,
+                BanglaLocale::Assamese => 2,
+            }),
+        );
+        dialog.insert(
+            "show_preview_window".into(),
+            json!(self.phonetic.show_suggestion_window),
+        );
+        dialog.insert(
+            "phonetic_suggestion_mode".into(),
+            json!(match self.phonetic.suggestion_mode {
+                SuggestionMode::Dictionary => 0,
+                SuggestionMode::Character => 1,
+                SuggestionMode::ClassicOnly => 2,
+            }),
+        );
+        dialog.insert(
+            "use_tab_to_browse".into(),
+            json!(self.phonetic.use_tab_to_browse),
+        );
+        dialog.insert(
+            "remember_choice".into(),
+            json!(self.phonetic.remember_choice),
+        );
+        dialog.insert(
+            "enable_auto_correct".into(),
+            json!(self.phonetic.auto_correct),
+        );
+        dialog.insert(
+            "type_jo_nukta_shift_j".into(),
+            json!(self.fixed_layouts.jo_nukta_shift_j),
+        );
+        dialog.insert(
+            "type_dot_with_pipe".into(),
+            json!(self.fixed_layouts.dot_with_pipe),
+        );
+        dialog.insert(
+            "fixed_typing_style".into(),
+            json!(match self.fixed_layouts.style {
+                FixedTypingStyle::Modern => 0,
+                FixedTypingStyle::Old => 1,
+            }),
+        );
+        dialog.insert(
+            "enable_old_style_reph".into(),
+            json!(self.fixed_layouts.old_style_reph),
+        );
+        dialog.insert(
+            "enable_auto_vowel_forming".into(),
+            json!(self.fixed_layouts.auto_vowel_forming),
+        );
+        dialog.insert(
+            "auto_fix_chandra_position".into(),
+            json!(self.fixed_layouts.fix_chandra_position),
+        );
+        dialog.insert(
+            "enable_bangla_in_numpad".into(),
+            json!(self.fixed_layouts.numpad_bangla),
+        );
+        dialog.insert(
+            "output_as_ansi".into(),
+            json!(self.output.output_mode == OutputMode::Ansi),
+        );
+        dialog.insert(
+            "mode_switch_scope_idx".into(),
+            json!(match self.locale.mode_switch_scope {
+                ModeSwitchScope::Global => 0,
+                ModeSwitchScope::PerApplication => 1,
+            }),
+        );
+        dialog.insert(
+            "show_hotkeys_on_menu".into(),
+            json!(self.interface.show_hotkeys_on_menu),
+        );
+        dialog.insert(
+            "show_ansi_warning".into(),
+            json!(self.output.warn_on_ansi_switch),
+        );
+        dialog.insert(
+            "enable_ctrl_alt_v_unicode".into(),
+            json!(self.output.ctrl_alt_v_unicode),
+        );
+        dialog.insert(
+            "enable_ctrl_alt_b_ansi".into(),
+            json!(self.output.ctrl_alt_b_ansi),
+        );
+        dialog.insert(
+            "ignore_caps_lock".into(),
+            json!(self.fixed_layouts.ignore_caps_lock),
+        );
+        Value::Object(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_valid_and_round_trip() {
+        let config = AvroConfig::default();
+        assert_eq!(config.config_version, CONFIG_VERSION);
+        config.validate().expect("the defaults validate");
+        let json = config.to_json().expect("serializes");
+        let parsed = AvroConfig::from_json(&json).expect("parses");
+        assert_eq!(parsed, config);
+        assert_eq!(parsed.engine_settings(), config.engine_settings());
+    }
+
+    #[test]
+    fn a_missing_config_version_defaults_to_the_current_one() {
+        let parsed: AvroConfig = serde_json::from_str("{}").expect("empty object parses");
+        assert_eq!(parsed.config_version, CONFIG_VERSION);
+        assert_eq!(parsed, AvroConfig::default());
+    }
+
+    #[test]
+    fn serde_round_trip_preserves_non_default_values() {
+        let mut config = AvroConfig {
+            config_version: 7,
+            ..AvroConfig::default()
+        };
+        config.general.input_backend_mode = InputBackendMode::ForceLowLevelHook;
+        config.general.startup_ui_mode = StartupUiMode::SystemTray;
+        config.interface.transparency_level = 42.5;
+        config.interface.candidate_font_size = 16.0;
+        config.interface.theme = InterfaceTheme::Dark;
+        config.output.output_mode = OutputMode::Ansi;
+        config.output.ansi_mapping = AnsiMappingProfile::Custom {
+            path: r"C:\maps\v2.json".to_owned(),
+        };
+        config.fixed_layouts.style = FixedTypingStyle::Old;
+        config.fixed_layouts.custom_layout_path = Some(r"C:\layouts\mine.json".to_owned());
+        config.phonetic.suggestion_mode = SuggestionMode::ClassicOnly;
+        config.locale.mode_switch_scope = ModeSwitchScope::PerApplication;
+        let json = config.to_json().expect("serializes");
+        assert_eq!(AvroConfig::from_json(&json).expect("parses"), config);
+        config.validate().expect("valid");
+    }
+
+    #[test]
+    fn out_of_range_values_are_reported() {
+        let mut config = AvroConfig::default();
+        config.interface.transparency_level = 150.0;
+        config.interface.candidate_font_size = f32::NAN;
+        config.fixed_layouts.layout_id = "  ".to_owned();
+        config.fixed_layouts.custom_layout_path = Some(String::new());
+        config.output.ansi_mapping = AnsiMappingProfile::Custom {
+            path: " ".to_owned(),
+        };
+        let issues = config.validate().expect_err("invalid");
+        let fields: Vec<&str> = issues.issues.iter().map(|issue| issue.field).collect();
+        assert!(fields.contains(&"interface.transparency_level"));
+        assert!(fields.contains(&"interface.candidate_font_size"));
+        assert!(fields.contains(&"fixed_layouts.layout_id"));
+        assert!(fields.contains(&"fixed_layouts.custom_layout_path"));
+        assert!(fields.contains(&"output.ansi_mapping.path"));
+    }
+
+    #[test]
+    fn a_duplicate_hotkey_is_a_conflict() {
+        let mut config = AvroConfig::default();
+        config.hotkeys.switch_layout_previous = "f9".to_owned();
+        let error = config.validate().expect_err("duplicate");
+        assert!(
+            error.issues.iter().any(|issue| {
+                issue.field == "hotkeys.switch_layout_previous"
+                    && issue.message.contains("F9")
+                    && issue.message.contains("hotkeys.toggle_keyboard_mode")
+            }),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_hotkey_is_reported() {
+        for bad in ["CTRL++K", "HYPER+K", "CTRL+SHIFT+"] {
+            let mut config = AvroConfig::default();
+            config.hotkeys.open_settings = bad.to_owned();
+            let error = config.validate().expect_err(bad);
+            assert!(
+                error
+                    .issues
+                    .iter()
+                    .any(|issue| issue.field == "hotkeys.open_settings"),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn hotkeys_canonicalize_order_and_case() {
+        assert_eq!(
+            canonical_hotkey("shift+ctrl+a").expect("valid"),
+            "CTRL+SHIFT+A"
+        );
+        assert_eq!(
+            canonical_hotkey("control+alt+F9").expect("valid"),
+            "CTRL+ALT+F9"
+        );
+        assert_eq!(canonical_hotkey("").expect_err("empty"), HotkeyError::Empty);
+    }
+
+    #[test]
+    fn engine_settings_maps_every_section() {
+        let mut config = AvroConfig::default();
+        config.output.output_mode = OutputMode::Ansi;
+        config.fixed_layouts.style = FixedTypingStyle::Old;
+        config.fixed_layouts.layout_id = "avro-jatiyo".to_owned();
+        config.fixed_layouts.layout_name = "National".to_owned();
+        config.fixed_layouts.old_style_reph = false;
+        config.fixed_layouts.numpad_bangla = false;
+        config.phonetic.suggestion_mode = SuggestionMode::Character;
+        config.phonetic.include_english = false;
+        config.phonetic.auto_correct = false;
+        let engine = config.engine_settings();
+        assert_eq!(engine.layout_id.as_str(), "avro-jatiyo");
+        assert_eq!(engine.layout_name, "National");
+        assert_eq!(engine.style, TypingStyle::Old);
+        assert_eq!(engine.output_mode, avro_core::OutputMode::Ansi);
+        assert!(!engine.typing.old_style_reph);
+        assert!(!engine.typing.numpad_bangla);
+        assert_eq!(
+            engine.phonetic.suggestion_mode,
+            avro_core::SuggestionMode::Character
+        );
+        assert!(!engine.phonetic.include_english);
+        assert!(!engine.phonetic.auto_correct);
+    }
+
+    #[test]
+    fn the_dialog_object_has_the_current_field_count_and_round_trips() {
+        let config = AvroConfig::default();
+        let dialog = config.to_dialog_value();
+        let object = dialog.as_object().expect("an object");
+        assert_eq!(object.len(), 36, "35 legacy fields plus input_backend_mode");
+        assert_eq!(object["input_backend_mode"], json!(0));
+        assert_eq!(object["hotkey_mode_switch"], json!("F9"));
+        assert_eq!(object["fixed_typing_style"], json!(0));
+        let back = AvroConfig::from_dialog_value(&dialog);
+        assert_eq!(back, config);
+        // Every dialog field survives a changed config too.
+        let mut changed = config;
+        changed.general.input_backend_mode = InputBackendMode::ForceTsf;
+        changed.general.startup_ui_mode = StartupUiMode::TopBar;
+        changed.general.top_bar_close_action = CloseAction::CloseApp;
+        changed.interface.theme = InterfaceTheme::Light;
+        changed.interface.transparency_level = 55.0;
+        changed.hotkeys.toggle_keyboard_mode = "CTRL+SHIFT+B".to_owned();
+        changed.locale.bangla_locale = BanglaLocale::India;
+        changed.locale.mode_switch_scope = ModeSwitchScope::PerApplication;
+        changed.phonetic.suggestion_mode = SuggestionMode::ClassicOnly;
+        changed.phonetic.show_suggestion_window = false;
+        changed.phonetic.auto_correct = false;
+        changed.fixed_layouts.style = FixedTypingStyle::Old;
+        changed.fixed_layouts.jo_nukta_shift_j = false;
+        changed.output.output_mode = OutputMode::Ansi;
+        changed.output.warn_on_ansi_switch = true;
+        changed.output.ctrl_alt_b_ansi = true;
+        let back = AvroConfig::from_dialog_value(&changed.to_dialog_value());
+        assert_eq!(back, changed);
+    }
+
+    #[test]
+    fn a_settings_root_with_only_a_dialog_migrates() {
+        let root = json!({
+            "theme": "dark",
+            "dialog": {
+                "input_backend_mode": 2,
+                "output_as_ansi": true,
+                "fixed_typing_style": 1,
+                "hotkey_mode_switch": "CTRL+SPACE",
+                "transparency_level": 60.0
+            }
+        });
+        let config = AvroConfig::from_settings_value(&root).expect("migrates");
+        assert_eq!(
+            config.general.input_backend_mode,
+            InputBackendMode::ForceLowLevelHook
+        );
+        assert_eq!(config.output.output_mode, OutputMode::Ansi);
+        assert_eq!(config.fixed_layouts.style, FixedTypingStyle::Old);
+        assert_eq!(config.hotkeys.toggle_keyboard_mode, "CTRL+SPACE");
+        assert_eq!(config.interface.transparency_level, 60.0);
+    }
+
+    #[test]
+    fn a_typed_config_object_wins_over_the_dialog_object() {
+        let mut config = AvroConfig::default();
+        config.general.input_backend_mode = InputBackendMode::ForceTsf;
+        config.config_version = 9;
+        let root = json!({
+            "dialog": { "input_backend_mode": 2 },
+            "config": config
+        });
+        let parsed = AvroConfig::from_settings_value(&root).expect("reads config");
+        assert_eq!(parsed, config);
+    }
+
+    #[test]
+    fn studio_presets_are_shipped_and_parse() {
+        let fixed = [
+            ("avro-easy-modern", "avro-easy-modern"),
+            ("bijoy-layout", "bijoy-layout"),
+            ("borno-fixed-modern", "borno-fixed-modern"),
+            ("jatiya-modern", "jatiya-modern"),
+            ("munir-optima-modern", "munir-optima-modern"),
+            ("probhat-modern", "probhat-modern"),
+            ("unibijoy-modern", "unibijoy-modern"),
+        ];
+        for (lookup, expected_id) in fixed {
+            let document = shipped_layout_document(lookup).expect(lookup);
+            let layout =
+                avro_core::layout::load_json(document.as_bytes()).expect("studio fixed parses");
+            assert_eq!(layout.id.as_str(), expected_id);
+            assert_eq!(
+                layout.studio_engine(),
+                Some(avro_core::layout::StudioEngine::Fixed)
+            );
+        }
+        for lookup in ["avro-phonetic-official", "avro-phonetic-kontho"] {
+            let document = shipped_layout_document(lookup).expect(lookup);
+            let layout =
+                avro_core::layout::load_json(document.as_bytes()).expect("studio phonetic parses");
+            assert_eq!(
+                layout.studio_engine(),
+                Some(avro_core::layout::StudioEngine::Phonetic)
+            );
+        }
+        // Existing profiles using the legacy display name keep the legacy file.
+        let legacy = shipped_layout_document("Bijoy Layout").expect("legacy");
+        let layout = avro_core::layout::load_json(legacy.as_bytes()).expect("legacy parses");
+        assert_eq!(layout.id.as_str(), "Bijoy Layout");
+        assert!(layout.studio.is_none());
+    }
+}

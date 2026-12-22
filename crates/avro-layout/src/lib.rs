@@ -19,11 +19,27 @@
 
 mod json;
 pub mod keymap;
+pub mod studio;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use keymap::{KeyState, Suffix};
+pub use studio::{
+    StudioBehaviors, StudioKeyLayer, StudioKeyMapping, StudioLayout, StudioPhonetic,
+    StudioPhoneticRule, StudioSequence, StudioTriggerKeys,
+};
+
+/// Which translation engine a studio layout was built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioEngine {
+    /// Fixed layout.
+    #[default]
+    Fixed,
+    /// Phonetic layout.
+    Phonetic,
+}
 
 /// Identifier of the layout Avro ships as its default: Avro Phonetic.
 pub const AVRO_PHONETIC: &str = "avro-phonetic";
@@ -120,6 +136,8 @@ pub struct Layout {
     pub styles: Vec<TypingStyle>,
     /// Virtual key and modifier state to output string.
     pub keys: BTreeMap<(u32, Suffix), String>,
+    /// Studio metadata when the layout was built with prototype-layout-studio.
+    pub studio: Option<StudioLayout>,
 }
 
 impl Layout {
@@ -131,7 +149,20 @@ impl Layout {
             name: name.into(),
             styles: vec![TypingStyle::Modern],
             keys: BTreeMap::new(),
+            studio: None,
         }
+    }
+
+    /// Whether this layout carries studio metadata.
+    #[must_use]
+    pub fn is_studio(&self) -> bool {
+        self.studio.is_some()
+    }
+
+    /// The studio engine when this is a studio layout.
+    #[must_use]
+    pub fn studio_engine(&self) -> Option<StudioEngine> {
+        self.studio.as_ref().map(|studio| studio.engine)
     }
 
     /// Adds one key entry from its legacy name, replacing any entry in the same
@@ -190,7 +221,11 @@ impl std::error::Error for LayoutError {}
 
 /// Loads a layout from the JSON schema in [`json`] (R-D29).
 pub fn load_json(document: &[u8]) -> Result<Layout, LayoutError> {
-    json::load(document)
+    if studio::is_studio_document(document) {
+        studio::load(document)
+    } else {
+        json::load(document)
+    }
 }
 
 #[cfg(test)]

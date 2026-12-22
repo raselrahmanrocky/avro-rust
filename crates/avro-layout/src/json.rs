@@ -106,6 +106,7 @@ pub fn load(document: &[u8]) -> Result<Layout, LayoutError> {
         name,
         styles,
         keys: BTreeMap::new(),
+        studio: None,
     };
     for (name, output) in document.keys {
         layout

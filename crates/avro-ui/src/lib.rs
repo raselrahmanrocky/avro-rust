@@ -82,6 +82,23 @@ pub mod topbar_hotkeys;
 #[cfg(feature = "topbar")]
 pub mod topbar_transparency;
 
+/// The built-in keyboard layout preview window.
+///
+/// It is opened on demand from the Top Bar or `--layout-viewer`, draws with
+/// Win32 GDI on Windows, and holds no resources in the background host while
+/// closed.
+#[cfg(feature = "topbar")]
+pub mod layout_viewer;
+
+/// The self-contained TSF registration helper behind `--install-tsf` and
+/// `--uninstall-tsf`.
+///
+/// It copies the DLLs that sit beside `Avro Keyboard.exe`, registers them with
+/// `regsvr32`, updates the `bn-BD` language profile and elevates itself through
+/// UAC when needed.
+#[cfg(all(feature = "topbar", feature = "settings"))]
+pub mod tsf_setup;
+
 /// The "Customize Avro Keyboard" dialog's options, in the shell's settings file
 /// (`docs/DECISIONS.md` R-D48, R-D49).
 ///
@@ -98,6 +115,11 @@ pub mod settings_file;
 /// except the bar it pushes them into, which is behind `topbar`.
 #[cfg(feature = "settings-file")]
 pub mod shell_options;
+
+/// Windows input-language switching and observation between the Top Bar and
+/// the operating system's active keyboard profile.
+#[cfg(feature = "settings-file")]
+pub mod locale_sync;
 
 /// Applies the Settings dialog's options to Windows where the option lives
 /// outside a window: the autostart entry and the input-language switch.
@@ -120,9 +142,8 @@ pub mod splash;
 
 /// Per-window keyboard mode memory when "Keyboard Mode Switching" is per
 /// application window.
-#[cfg(feature = "topbar")]
+#[cfg(any(feature = "topbar", feature = "settings-file"))]
 pub mod window_mode;
-
 
 /// A running Top Bar with the Options dialog attached (`docs/DECISIONS.md`
 /// R-D50).

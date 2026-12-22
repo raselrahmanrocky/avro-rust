@@ -1,0 +1,4068 @@
+{
+  "schema_version": 2,
+  "engine": "phonetic",
+  "meta": {
+    "id": "avro-phonetic-official",
+    "name": "Avro Phonetic (Official)",
+    "version": "1.0.0",
+    "developer": "Mehdi Hasan Khan (OmicronLab) — rules match avro-rust phonetic engine",
+    "comment": "Ordinary grammar compiled from rupantor AvroPhonetic.json; overlay handled by avro_rust compatibility profile."
+  },
+  "behaviors": {
+    "link_key": "KeyG",
+    "pre_base_vowel_reordering": true,
+    "compound_vowels": true,
+    "vowel_composition": true,
+    "reph_rule": true,
+    "chandrabindu_fix": true
+  },
+  "trigger_keys": {
+    "e_kaar": "",
+    "i_kaar": "",
+    "oi_kaar": "",
+    "aa_kaar": "",
+    "au_kaar": "",
+    "reph": "",
+    "hasanta": ""
+  },
+  "keymap": {},
+  "sequences": [],
+  "phonetic": {
+    "single_pass": false,
+    "macro_translate": false,
+    "ignore_chars": [],
+    "non_joiner_chars": [],
+    "blocked_keys": [],
+    "dictionary_id": "",
+    "reverse_map_id": "",
+    "compat": "avro_rust",
+    "rules": [
+      {
+        "pattern": "A",
+        "replacement": "a",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "B",
+        "replacement": "b",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "C",
+        "replacement": "c",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "E",
+        "replacement": "e",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "F",
+        "replacement": "f",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "H",
+        "replacement": "h",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "K",
+        "replacement": "k",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "L",
+        "replacement": "l",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "M",
+        "replacement": "m",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "P",
+        "replacement": "p",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "Q",
+        "replacement": "q",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "V",
+        "replacement": "v",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "W",
+        "replacement": "w",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "X",
+        "replacement": "x",
+        "comment": "CorrectCase: lowercase",
+        "enabled": true
+      },
+      {
+        "pattern": "(NgkSh|Ngkkh|NGch|NGjh|Nggh|Ngkh|Ngkx|ShTh|Shph|kShN|kShm|kkhN|kkhm|ngOI|ngOU|rri`|shch|\\.\\.\\.|Gdh|Ghn|NDh|NGc|NGj|NGr|NTh|Ngg|Ngk|Ngm|Ngr|Ngx|OI`|OU`|Sch|ShN|ShT|Shf|Shk|Shm|Shp|bdh|bhl|cNG|cch|dbh|ddh|dgh|dhm|dhn|ee`|gdh|ghn|jNG|jjh|kSh|kkh|ksh|kxN|kxm|lbh|ldh|lgh|lkh|lph|mbh|mph|mpl|mth|nTh|nch|ndh|ngI|ngO|ngU|nga|nge|ngh|ngi|ngo|ngr|ngu|njh|nkh|nsh|nth|oo`|phl|psh|rrZ|rri|rry|shc|shl|shm|shn|sht|skh|skl|sph|spl|sth|t``|tth|,,|\\.\\.|\\.`|:`|AZ|A`|DD|Dh|GG|GN|Gg|Gh|Gl|Gm|Gn|I`|ND|NG|NN|NT|Ng|Nm|Nn|OI|OU|O`|Rg|Rh|Sc|Sh|Sl|Sm|Sn|St|TT|Th|Tm|U`|\\^`|aZ|a`|bb|bd|bh|bj|bl|cc|ch|dd|dg|dh|dm|dv|e`|ee|fl|gG|gN|gg|gh|gl|gm|gn|hN|hl|hm|hn|i`|jh|jj|kT|kh|kk|kl|ks|kt|kx|lD|lT|lb|lg|lk|ll|lm|lp|lv|mb|mf|ml|mm|mn|mp|mv|nD|nT|nc|nd|ng|nj|nk|nm|nn|ns|nt|oZ|o`|oo|pT|ph|pl|pn|pp|ps|pt|rZ|rr|ry|sT|sf|sh|sk|sl|sm|sn|sp|st|th|tm|tn|tt|u`|vl|\\$|,|\\.|0|1|2|3|4|5|6|7|8|9|:|D|G|I|J|N|O|R|S|T|U|Y|Z|\\^|`|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z)",
+        "replacement": "$1",
+        "comment": "tokenize: leftmost-longest",
+        "enabled": true
+      },
+      {
+        "pattern": "NgkSh",
+        "replacement": "",
+        "comment": "map literal 'NgkSh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngkkh",
+        "replacement": "",
+        "comment": "map literal 'Ngkkh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NGch",
+        "replacement": "",
+        "comment": "map literal 'NGch' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NGjh",
+        "replacement": "",
+        "comment": "map literal 'NGjh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Nggh",
+        "replacement": "",
+        "comment": "map literal 'Nggh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngkh",
+        "replacement": "",
+        "comment": "map literal 'Ngkh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngkx",
+        "replacement": "",
+        "comment": "map literal 'Ngkx' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ShTh",
+        "replacement": "",
+        "comment": "map literal 'ShTh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Shph",
+        "replacement": "",
+        "comment": "map literal 'Shph' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kShN",
+        "replacement": "",
+        "comment": "map literal 'kShN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kShm",
+        "replacement": "",
+        "comment": "map literal 'kShm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kkhN",
+        "replacement": "",
+        "comment": "map literal 'kkhN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kkhm",
+        "replacement": "",
+        "comment": "map literal 'kkhm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngOI",
+        "replacement": "",
+        "comment": "map literal 'ngOI' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngOU",
+        "replacement": "",
+        "comment": "map literal 'ngOU' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "rri`",
+        "replacement": "",
+        "comment": "map literal 'rri`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "shch",
+        "replacement": "",
+        "comment": "map literal 'shch' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\.\\.\\.",
+        "replacement": "",
+        "comment": "map literal '...' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Gdh",
+        "replacement": "",
+        "comment": "map literal 'Gdh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ghn",
+        "replacement": "",
+        "comment": "map literal 'Ghn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NDh",
+        "replacement": "",
+        "comment": "map literal 'NDh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NGc",
+        "replacement": "",
+        "comment": "map literal 'NGc' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NGj",
+        "replacement": "",
+        "comment": "map literal 'NGj' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NGr",
+        "replacement": "",
+        "comment": "map literal 'NGr' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NTh",
+        "replacement": "",
+        "comment": "map literal 'NTh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngg",
+        "replacement": "",
+        "comment": "map literal 'Ngg' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngk",
+        "replacement": "",
+        "comment": "map literal 'Ngk' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngm",
+        "replacement": "",
+        "comment": "map literal 'Ngm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngr",
+        "replacement": "",
+        "comment": "map literal 'Ngr' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngx",
+        "replacement": "",
+        "comment": "map literal 'Ngx' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "OI`",
+        "replacement": "",
+        "comment": "map literal 'OI`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "OU`",
+        "replacement": "",
+        "comment": "map literal 'OU`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Sch",
+        "replacement": "",
+        "comment": "map literal 'Sch' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ShN",
+        "replacement": "",
+        "comment": "map literal 'ShN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ShT",
+        "replacement": "",
+        "comment": "map literal 'ShT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Shf",
+        "replacement": "",
+        "comment": "map literal 'Shf' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Shk",
+        "replacement": "",
+        "comment": "map literal 'Shk' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Shm",
+        "replacement": "",
+        "comment": "map literal 'Shm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Shp",
+        "replacement": "",
+        "comment": "map literal 'Shp' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bdh",
+        "replacement": "",
+        "comment": "map literal 'bdh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bhl",
+        "replacement": "",
+        "comment": "map literal 'bhl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "cNG",
+        "replacement": "",
+        "comment": "map literal 'cNG' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "cch",
+        "replacement": "",
+        "comment": "map literal 'cch' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dbh",
+        "replacement": "",
+        "comment": "map literal 'dbh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ddh",
+        "replacement": "",
+        "comment": "map literal 'ddh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dgh",
+        "replacement": "",
+        "comment": "map literal 'dgh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dhm",
+        "replacement": "",
+        "comment": "map literal 'dhm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dhn",
+        "replacement": "",
+        "comment": "map literal 'dhn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ee`",
+        "replacement": "",
+        "comment": "map literal 'ee`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gdh",
+        "replacement": "",
+        "comment": "map literal 'gdh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ghn",
+        "replacement": "",
+        "comment": "map literal 'ghn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "jNG",
+        "replacement": "",
+        "comment": "map literal 'jNG' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "jjh",
+        "replacement": "",
+        "comment": "map literal 'jjh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kSh",
+        "replacement": "",
+        "comment": "map literal 'kSh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kkh",
+        "replacement": "",
+        "comment": "map literal 'kkh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ksh",
+        "replacement": "",
+        "comment": "map literal 'ksh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kxN",
+        "replacement": "",
+        "comment": "map literal 'kxN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kxm",
+        "replacement": "",
+        "comment": "map literal 'kxm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lbh",
+        "replacement": "",
+        "comment": "map literal 'lbh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ldh",
+        "replacement": "",
+        "comment": "map literal 'ldh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lgh",
+        "replacement": "",
+        "comment": "map literal 'lgh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lkh",
+        "replacement": "",
+        "comment": "map literal 'lkh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lph",
+        "replacement": "",
+        "comment": "map literal 'lph' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mbh",
+        "replacement": "",
+        "comment": "map literal 'mbh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mph",
+        "replacement": "",
+        "comment": "map literal 'mph' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mpl",
+        "replacement": "",
+        "comment": "map literal 'mpl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mth",
+        "replacement": "",
+        "comment": "map literal 'mth' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nTh",
+        "replacement": "",
+        "comment": "map literal 'nTh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nch",
+        "replacement": "",
+        "comment": "map literal 'nch' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ndh",
+        "replacement": "",
+        "comment": "map literal 'ndh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngI",
+        "replacement": "",
+        "comment": "map literal 'ngI' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngO",
+        "replacement": "",
+        "comment": "map literal 'ngO' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngU",
+        "replacement": "",
+        "comment": "map literal 'ngU' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nga",
+        "replacement": "",
+        "comment": "map literal 'nga' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nge",
+        "replacement": "",
+        "comment": "map literal 'nge' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngh",
+        "replacement": "",
+        "comment": "map literal 'ngh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngi",
+        "replacement": "",
+        "comment": "map literal 'ngi' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngo",
+        "replacement": "",
+        "comment": "map literal 'ngo' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngr",
+        "replacement": "",
+        "comment": "map literal 'ngr' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ngu",
+        "replacement": "",
+        "comment": "map literal 'ngu' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "njh",
+        "replacement": "",
+        "comment": "map literal 'njh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nkh",
+        "replacement": "",
+        "comment": "map literal 'nkh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nsh",
+        "replacement": "",
+        "comment": "map literal 'nsh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nth",
+        "replacement": "",
+        "comment": "map literal 'nth' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "oo`",
+        "replacement": "",
+        "comment": "map literal 'oo`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "phl",
+        "replacement": "",
+        "comment": "map literal 'phl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "psh",
+        "replacement": "",
+        "comment": "map literal 'psh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "rrZ",
+        "replacement": "",
+        "comment": "map literal 'rrZ' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "rri",
+        "replacement": "",
+        "comment": "map literal 'rri' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "rry",
+        "replacement": "",
+        "comment": "map literal 'rry' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "shc",
+        "replacement": "",
+        "comment": "map literal 'shc' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "shl",
+        "replacement": "",
+        "comment": "map literal 'shl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "shm",
+        "replacement": "",
+        "comment": "map literal 'shm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "shn",
+        "replacement": "",
+        "comment": "map literal 'shn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sht",
+        "replacement": "",
+        "comment": "map literal 'sht' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "skh",
+        "replacement": "",
+        "comment": "map literal 'skh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "skl",
+        "replacement": "",
+        "comment": "map literal 'skl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sph",
+        "replacement": "",
+        "comment": "map literal 'sph' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "spl",
+        "replacement": "",
+        "comment": "map literal 'spl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sth",
+        "replacement": "",
+        "comment": "map literal 'sth' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "t``",
+        "replacement": "",
+        "comment": "map literal 't``' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "tth",
+        "replacement": "",
+        "comment": "map literal 'tth' to token",
+        "enabled": true
+      },
+      {
+        "pattern": ",,",
+        "replacement": "",
+        "comment": "map literal ',,' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\.\\.",
+        "replacement": "",
+        "comment": "map literal '..' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\.`",
+        "replacement": "",
+        "comment": "map literal '.`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": ":`",
+        "replacement": "",
+        "comment": "map literal ':`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "AZ",
+        "replacement": "",
+        "comment": "map literal 'AZ' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "A`",
+        "replacement": "",
+        "comment": "map literal 'A`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "DD",
+        "replacement": "",
+        "comment": "map literal 'DD' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Dh",
+        "replacement": "",
+        "comment": "map literal 'Dh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "GG",
+        "replacement": "",
+        "comment": "map literal 'GG' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "GN",
+        "replacement": "",
+        "comment": "map literal 'GN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Gg",
+        "replacement": "",
+        "comment": "map literal 'Gg' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Gh",
+        "replacement": "",
+        "comment": "map literal 'Gh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Gl",
+        "replacement": "",
+        "comment": "map literal 'Gl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Gm",
+        "replacement": "",
+        "comment": "map literal 'Gm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Gn",
+        "replacement": "",
+        "comment": "map literal 'Gn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "I`",
+        "replacement": "",
+        "comment": "map literal 'I`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ND",
+        "replacement": "",
+        "comment": "map literal 'ND' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NG",
+        "replacement": "",
+        "comment": "map literal 'NG' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NN",
+        "replacement": "",
+        "comment": "map literal 'NN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "NT",
+        "replacement": "",
+        "comment": "map literal 'NT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Ng",
+        "replacement": "",
+        "comment": "map literal 'Ng' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Nm",
+        "replacement": "",
+        "comment": "map literal 'Nm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Nn",
+        "replacement": "",
+        "comment": "map literal 'Nn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "OI",
+        "replacement": "",
+        "comment": "map literal 'OI' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "OU",
+        "replacement": "",
+        "comment": "map literal 'OU' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "O`",
+        "replacement": "",
+        "comment": "map literal 'O`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Rg",
+        "replacement": "",
+        "comment": "map literal 'Rg' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Rh",
+        "replacement": "",
+        "comment": "map literal 'Rh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Sc",
+        "replacement": "",
+        "comment": "map literal 'Sc' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Sh",
+        "replacement": "",
+        "comment": "map literal 'Sh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Sl",
+        "replacement": "",
+        "comment": "map literal 'Sl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Sm",
+        "replacement": "",
+        "comment": "map literal 'Sm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Sn",
+        "replacement": "",
+        "comment": "map literal 'Sn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "St",
+        "replacement": "",
+        "comment": "map literal 'St' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "TT",
+        "replacement": "",
+        "comment": "map literal 'TT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Th",
+        "replacement": "",
+        "comment": "map literal 'Th' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Tm",
+        "replacement": "",
+        "comment": "map literal 'Tm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "U`",
+        "replacement": "",
+        "comment": "map literal 'U`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\^`",
+        "replacement": "",
+        "comment": "map literal '^`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "aZ",
+        "replacement": "",
+        "comment": "map literal 'aZ' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "a`",
+        "replacement": "",
+        "comment": "map literal 'a`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bb",
+        "replacement": "",
+        "comment": "map literal 'bb' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bd",
+        "replacement": "",
+        "comment": "map literal 'bd' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bh",
+        "replacement": "",
+        "comment": "map literal 'bh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bj",
+        "replacement": "",
+        "comment": "map literal 'bj' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "bl",
+        "replacement": "",
+        "comment": "map literal 'bl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "cc",
+        "replacement": "",
+        "comment": "map literal 'cc' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ch",
+        "replacement": "",
+        "comment": "map literal 'ch' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dd",
+        "replacement": "",
+        "comment": "map literal 'dd' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dg",
+        "replacement": "",
+        "comment": "map literal 'dg' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dh",
+        "replacement": "",
+        "comment": "map literal 'dh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dm",
+        "replacement": "",
+        "comment": "map literal 'dm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "dv",
+        "replacement": "",
+        "comment": "map literal 'dv' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "e`",
+        "replacement": "",
+        "comment": "map literal 'e`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ee",
+        "replacement": "",
+        "comment": "map literal 'ee' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "fl",
+        "replacement": "",
+        "comment": "map literal 'fl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gG",
+        "replacement": "",
+        "comment": "map literal 'gG' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gN",
+        "replacement": "",
+        "comment": "map literal 'gN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gg",
+        "replacement": "",
+        "comment": "map literal 'gg' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gh",
+        "replacement": "",
+        "comment": "map literal 'gh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gl",
+        "replacement": "",
+        "comment": "map literal 'gl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gm",
+        "replacement": "",
+        "comment": "map literal 'gm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "gn",
+        "replacement": "",
+        "comment": "map literal 'gn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "hN",
+        "replacement": "",
+        "comment": "map literal 'hN' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "hl",
+        "replacement": "",
+        "comment": "map literal 'hl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "hm",
+        "replacement": "",
+        "comment": "map literal 'hm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "hn",
+        "replacement": "",
+        "comment": "map literal 'hn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "i`",
+        "replacement": "",
+        "comment": "map literal 'i`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "jh",
+        "replacement": "",
+        "comment": "map literal 'jh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "jj",
+        "replacement": "",
+        "comment": "map literal 'jj' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kT",
+        "replacement": "",
+        "comment": "map literal 'kT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kh",
+        "replacement": "",
+        "comment": "map literal 'kh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kk",
+        "replacement": "",
+        "comment": "map literal 'kk' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kl",
+        "replacement": "",
+        "comment": "map literal 'kl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ks",
+        "replacement": "",
+        "comment": "map literal 'ks' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kt",
+        "replacement": "",
+        "comment": "map literal 'kt' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "kx",
+        "replacement": "",
+        "comment": "map literal 'kx' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lD",
+        "replacement": "",
+        "comment": "map literal 'lD' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lT",
+        "replacement": "",
+        "comment": "map literal 'lT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lb",
+        "replacement": "",
+        "comment": "map literal 'lb' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lg",
+        "replacement": "",
+        "comment": "map literal 'lg' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lk",
+        "replacement": "",
+        "comment": "map literal 'lk' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ll",
+        "replacement": "",
+        "comment": "map literal 'll' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lm",
+        "replacement": "",
+        "comment": "map literal 'lm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lp",
+        "replacement": "",
+        "comment": "map literal 'lp' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "lv",
+        "replacement": "",
+        "comment": "map literal 'lv' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mb",
+        "replacement": "",
+        "comment": "map literal 'mb' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mf",
+        "replacement": "",
+        "comment": "map literal 'mf' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ml",
+        "replacement": "",
+        "comment": "map literal 'ml' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mm",
+        "replacement": "",
+        "comment": "map literal 'mm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mn",
+        "replacement": "",
+        "comment": "map literal 'mn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mp",
+        "replacement": "",
+        "comment": "map literal 'mp' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "mv",
+        "replacement": "",
+        "comment": "map literal 'mv' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nD",
+        "replacement": "",
+        "comment": "map literal 'nD' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nT",
+        "replacement": "",
+        "comment": "map literal 'nT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nc",
+        "replacement": "",
+        "comment": "map literal 'nc' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nd",
+        "replacement": "",
+        "comment": "map literal 'nd' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ng",
+        "replacement": "",
+        "comment": "map literal 'ng' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nj",
+        "replacement": "",
+        "comment": "map literal 'nj' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nk",
+        "replacement": "",
+        "comment": "map literal 'nk' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nm",
+        "replacement": "",
+        "comment": "map literal 'nm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nn",
+        "replacement": "",
+        "comment": "map literal 'nn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ns",
+        "replacement": "",
+        "comment": "map literal 'ns' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "nt",
+        "replacement": "",
+        "comment": "map literal 'nt' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "oZ",
+        "replacement": "",
+        "comment": "map literal 'oZ' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "o`",
+        "replacement": "",
+        "comment": "map literal 'o`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "oo",
+        "replacement": "",
+        "comment": "map literal 'oo' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "pT",
+        "replacement": "",
+        "comment": "map literal 'pT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ph",
+        "replacement": "",
+        "comment": "map literal 'ph' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "pl",
+        "replacement": "",
+        "comment": "map literal 'pl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "pn",
+        "replacement": "",
+        "comment": "map literal 'pn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "pp",
+        "replacement": "",
+        "comment": "map literal 'pp' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ps",
+        "replacement": "",
+        "comment": "map literal 'ps' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "pt",
+        "replacement": "",
+        "comment": "map literal 'pt' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "rZ",
+        "replacement": "",
+        "comment": "map literal 'rZ' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "rr",
+        "replacement": "",
+        "comment": "map literal 'rr' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "ry",
+        "replacement": "",
+        "comment": "map literal 'ry' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sT",
+        "replacement": "",
+        "comment": "map literal 'sT' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sf",
+        "replacement": "",
+        "comment": "map literal 'sf' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sh",
+        "replacement": "",
+        "comment": "map literal 'sh' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sk",
+        "replacement": "",
+        "comment": "map literal 'sk' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sl",
+        "replacement": "",
+        "comment": "map literal 'sl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sm",
+        "replacement": "",
+        "comment": "map literal 'sm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sn",
+        "replacement": "",
+        "comment": "map literal 'sn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "sp",
+        "replacement": "",
+        "comment": "map literal 'sp' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "st",
+        "replacement": "",
+        "comment": "map literal 'st' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "th",
+        "replacement": "",
+        "comment": "map literal 'th' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "tm",
+        "replacement": "",
+        "comment": "map literal 'tm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "tn",
+        "replacement": "",
+        "comment": "map literal 'tn' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "tt",
+        "replacement": "",
+        "comment": "map literal 'tt' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "u`",
+        "replacement": "",
+        "comment": "map literal 'u`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "vl",
+        "replacement": "",
+        "comment": "map literal 'vl' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\$",
+        "replacement": "",
+        "comment": "map literal '$' to token",
+        "enabled": true
+      },
+      {
+        "pattern": ",",
+        "replacement": "",
+        "comment": "map literal ',' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\.",
+        "replacement": "",
+        "comment": "map literal '.' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "0",
+        "replacement": "",
+        "comment": "map literal '0' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "1",
+        "replacement": "",
+        "comment": "map literal '1' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "2",
+        "replacement": "",
+        "comment": "map literal '2' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "3",
+        "replacement": "",
+        "comment": "map literal '3' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "4",
+        "replacement": "",
+        "comment": "map literal '4' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "5",
+        "replacement": "",
+        "comment": "map literal '5' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "6",
+        "replacement": "",
+        "comment": "map literal '6' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "7",
+        "replacement": "",
+        "comment": "map literal '7' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "8",
+        "replacement": "",
+        "comment": "map literal '8' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "9",
+        "replacement": "",
+        "comment": "map literal '9' to token",
+        "enabled": true
+      },
+      {
+        "pattern": ":",
+        "replacement": "",
+        "comment": "map literal ':' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "D",
+        "replacement": "",
+        "comment": "map literal 'D' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "G",
+        "replacement": "",
+        "comment": "map literal 'G' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "I",
+        "replacement": "",
+        "comment": "map literal 'I' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "J",
+        "replacement": "",
+        "comment": "map literal 'J' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "N",
+        "replacement": "",
+        "comment": "map literal 'N' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "O",
+        "replacement": "",
+        "comment": "map literal 'O' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "R",
+        "replacement": "",
+        "comment": "map literal 'R' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "S",
+        "replacement": "",
+        "comment": "map literal 'S' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "T",
+        "replacement": "",
+        "comment": "map literal 'T' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "U",
+        "replacement": "",
+        "comment": "map literal 'U' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Y",
+        "replacement": "",
+        "comment": "map literal 'Y' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "Z",
+        "replacement": "",
+        "comment": "map literal 'Z' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "\\^",
+        "replacement": "",
+        "comment": "map literal '^' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "`",
+        "replacement": "",
+        "comment": "map literal '`' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "a",
+        "replacement": "",
+        "comment": "map literal 'a' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "b",
+        "replacement": "",
+        "comment": "map literal 'b' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "c",
+        "replacement": "",
+        "comment": "map literal 'c' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "d",
+        "replacement": "",
+        "comment": "map literal 'd' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "e",
+        "replacement": "",
+        "comment": "map literal 'e' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "f",
+        "replacement": "",
+        "comment": "map literal 'f' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "g",
+        "replacement": "",
+        "comment": "map literal 'g' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "h",
+        "replacement": "",
+        "comment": "map literal 'h' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "i",
+        "replacement": "",
+        "comment": "map literal 'i' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "j",
+        "replacement": "",
+        "comment": "map literal 'j' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "k",
+        "replacement": "",
+        "comment": "map literal 'k' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "l",
+        "replacement": "",
+        "comment": "map literal 'l' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "m",
+        "replacement": "",
+        "comment": "map literal 'm' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "n",
+        "replacement": "",
+        "comment": "map literal 'n' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "o",
+        "replacement": "",
+        "comment": "map literal 'o' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "p",
+        "replacement": "",
+        "comment": "map literal 'p' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "q",
+        "replacement": "",
+        "comment": "map literal 'q' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "r",
+        "replacement": "",
+        "comment": "map literal 'r' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "s",
+        "replacement": "",
+        "comment": "map literal 's' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "t",
+        "replacement": "",
+        "comment": "map literal 't' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "u",
+        "replacement": "",
+        "comment": "map literal 'u' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "v",
+        "replacement": "",
+        "comment": "map literal 'v' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "w",
+        "replacement": "",
+        "comment": "map literal 'w' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "x",
+        "replacement": "",
+        "comment": "map literal 'x' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "y",
+        "replacement": "",
+        "comment": "map literal 'y' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "z",
+        "replacement": "",
+        "comment": "map literal 'z' to token",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'rri'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'rri'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'OI'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'OI'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'OU'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'OU'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'ee'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'ee'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'oo'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'oo'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?<![\\x72])(?<![\\x79])(?<![\\x77])(?<![\\x78])",
+        "replacement": "",
+        "comment": "context 'rZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?![\\x41\\x45\\x49\\x4f\\x55\\x61\\x65\\x69\\x6f\\x75])(?!(?:(?=[])|(?=[\\x72][\\s\\S])))(?=[\\x41\\x42\\x43\\x44\\x45\\x46\\x47\\x48\\x49\\x4a\\x4b\\x4c\\x4d\\x4e\\x4f\\x50\\x51\\x52\\x53\\x54\\x55\\x56\\x57\\x58\\x59\\x5a\\x61\\x62\\x63\\x64\\x65\\x66\\x67\\x68\\x69\\x6a\\x6b\\x6c\\x6d\\x6e\\x6f\\x70\\x71\\x72\\x73\\x74\\x75\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'rr'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?<![\\x72])",
+        "replacement": "",
+        "comment": "context 'rr'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?<![\\x72])(?<![\\x79])(?<![\\x77])(?<![\\x78])",
+        "replacement": "",
+        "comment": "context 'ry'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?=[\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39])",
+        "replacement": "",
+        "comment": "context '.'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?=[\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39])",
+        "replacement": "",
+        "comment": "context ':'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'I'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'I'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'O'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'O'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'U'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'U'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?<![\\x61])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x61])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'e'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'e'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'i'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'i'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x41\\x45\\x49\\x4f\\x55\\x61\\x65\\x69\\x6f\\x75])(?<![\\x6f])",
+        "replacement": "",
+        "comment": "context 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x41\\x45\\x49\\x4f\\x55\\x61\\x65\\x69\\x6f\\x75])(?<=[\\x6f])",
+        "replacement": "",
+        "comment": "context 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?<![\\x72])(?<![\\x79])(?<![\\x77])(?<![\\x78])(?<![\\x5a])",
+        "replacement": "",
+        "comment": "context 'r'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'u'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?!(?:(?=[\\x60][\\s\\S])))",
+        "replacement": "",
+        "comment": "context 'u'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))(?=[\\x41\\x45\\x49\\x4f\\x55\\x61\\x65\\x69\\x6f\\x75])",
+        "replacement": "",
+        "comment": "context 'w'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<=[\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'w'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'x'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?<![\\x42\\x43\\x44\\x46\\x47\\x48\\x4a\\x4b\\x4c\\x4d\\x4e\\x50\\x51\\x52\\x53\\x54\\x56\\x57\\x58\\x59\\x5a\\x62\\x63\\x64\\x66\\x67\\x68\\x6a\\x6b\\x6c\\x6d\\x6e\\x70\\x71\\x72\\x73\\x74\\x76\\x77\\x78\\x79\\x7a])(?<=[\\x41\\x42\\x43\\x44\\x45\\x46\\x47\\x48\\x49\\x4a\\x4b\\x4c\\x4d\\x4e\\x4f\\x50\\x51\\x52\\x53\\x54\\x55\\x56\\x57\\x58\\x59\\x5a\\x61\\x62\\x63\\x64\\x65\\x66\\x67\\x68\\x69\\x6a\\x6b\\x6c\\x6d\\x6e\\x6f\\x70\\x71\\x72\\x73\\x74\\x75\\x76\\x77\\x78\\x79\\x7a])",
+        "replacement": "",
+        "comment": "context 'y'",
+        "enabled": true
+      },
+      {
+        "pattern": "(?:(?<=[\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09\\x0a\\x0b\\x0c\\x0d\\x0e\\x0f\\x10\\x11\\x12\\x13\\x14\\x15\\x16\\x17\\x18\\x19\\x1a\\x1b\\x1c\\x1d\\x1e\\x1f\\x20\\x21\\x22\\x23\\x24\\x25\\x26\\x27\\x28\\x29\\x2a\\x2b\\x2c\\x2d\\x2e\\x2f\\x30\\x31\\x32\\x33\\x34\\x35\\x36\\x37\\x38\\x39\\x3a\\x3b\\x3c\\x3d\\x3e\\x3f\\x40\\x5b\\x5c\\x5d\\x5e\\x5f\\x60\\x7b\\x7c\\x7d\\x7e\\x7f])|(?<![\\s\\S]))",
+        "replacement": "",
+        "comment": "context 'y'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ক্ষ",
+        "comment": "emit default 'NgkSh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ক্ষ",
+        "comment": "emit default 'Ngkkh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্ছ",
+        "comment": "emit default 'NGch'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্ঝ",
+        "comment": "emit default 'NGjh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ঘ",
+        "comment": "emit default 'Nggh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্খ",
+        "comment": "emit default 'Ngkh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ক্ষ",
+        "comment": "emit default 'Ngkx'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ঠ",
+        "comment": "emit default 'ShTh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ফ",
+        "comment": "emit default 'Shph'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ্ণ",
+        "comment": "emit default 'kShN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ্ম",
+        "comment": "emit default 'kShm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ্ণ",
+        "comment": "emit default 'kkhN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ্ম",
+        "comment": "emit default 'kkhm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গৈ",
+        "comment": "emit default 'ngOI'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গৌ",
+        "comment": "emit default 'ngOU'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৃ",
+        "comment": "emit default 'rri`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ছ",
+        "comment": "emit default 'shch'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "...",
+        "comment": "emit default '...'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ধ",
+        "comment": "emit default 'Gdh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঘ্ন",
+        "comment": "emit default 'Ghn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ঢ",
+        "comment": "emit default 'NDh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্চ",
+        "comment": "emit default 'NGc'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্জ",
+        "comment": "emit default 'NGj'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞর",
+        "comment": "emit default 'NGr'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ঠ",
+        "comment": "emit default 'NTh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গ",
+        "comment": "emit default 'Ngg'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ক",
+        "comment": "emit default 'Ngk'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ম",
+        "comment": "emit default 'Ngm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙর",
+        "comment": "emit default 'Ngr'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ষ",
+        "comment": "emit default 'Ngx'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৈ",
+        "comment": "emit default 'OI`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৌ",
+        "comment": "emit default 'OU`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ছ",
+        "comment": "emit default 'Sch'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ণ",
+        "comment": "emit default 'ShN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ট",
+        "comment": "emit default 'ShT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ফ",
+        "comment": "emit default 'Shf'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ক",
+        "comment": "emit default 'Shk'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্ম",
+        "comment": "emit default 'Shm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ্প",
+        "comment": "emit default 'Shp'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ব্ধ",
+        "comment": "emit default 'bdh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ভ্ল",
+        "comment": "emit default 'bhl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "চ্ঞ",
+        "comment": "emit default 'cNG'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "চ্ছ",
+        "comment": "emit default 'cch'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্ভ",
+        "comment": "emit default 'dbh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্ধ",
+        "comment": "emit default 'ddh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্ঘ",
+        "comment": "emit default 'dgh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ধ্ম",
+        "comment": "emit default 'dhm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ধ্ন",
+        "comment": "emit default 'dhn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ী",
+        "comment": "emit default 'ee`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ধ",
+        "comment": "emit default 'gdh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঘ্ন",
+        "comment": "emit default 'ghn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্ঞ",
+        "comment": "emit default 'jNG'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্ঝ",
+        "comment": "emit default 'jjh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ",
+        "comment": "emit default 'kSh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ",
+        "comment": "emit default 'kkh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "কশ",
+        "comment": "emit default 'ksh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ্ণ",
+        "comment": "emit default 'kxN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ্ম",
+        "comment": "emit default 'kxm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ভ",
+        "comment": "emit default 'lbh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ধ",
+        "comment": "emit default 'ldh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "লঘ",
+        "comment": "emit default 'lgh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "লখ",
+        "comment": "emit default 'lkh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "লফ",
+        "comment": "emit default 'lph'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ভ",
+        "comment": "emit default 'mbh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ফ",
+        "comment": "emit default 'mph'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "মপ্ল",
+        "comment": "emit default 'mpl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্থ",
+        "comment": "emit default 'mth'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ঠ",
+        "comment": "emit default 'nTh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্ছ",
+        "comment": "emit default 'nch'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ধ",
+        "comment": "emit default 'ndh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গী",
+        "comment": "emit default 'ngI'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গো",
+        "comment": "emit default 'ngO'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গূ",
+        "comment": "emit default 'ngU'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গা",
+        "comment": "emit default 'nga'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গে",
+        "comment": "emit default 'nge'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ঘ",
+        "comment": "emit default 'ngh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গি",
+        "comment": "emit default 'ngi'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গ",
+        "comment": "emit default 'ngo'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ংর",
+        "comment": "emit default 'ngr'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্গু",
+        "comment": "emit default 'ngu'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্ঝ",
+        "comment": "emit default 'njh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্খ",
+        "comment": "emit default 'nkh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "নশ",
+        "comment": "emit default 'nsh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্থ",
+        "comment": "emit default 'nth'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ু",
+        "comment": "emit default 'oo`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ফ্ল",
+        "comment": "emit default 'phl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "পশ",
+        "comment": "emit default 'psh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "রর‍্য",
+        "comment": "emit default 'rrZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৃ",
+        "comment": "emit default 'rri'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঋ",
+        "comment": "emit context 'rri'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঋ",
+        "comment": "emit context 'rri'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "রর‍্য",
+        "comment": "emit default 'rry'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্চ",
+        "comment": "emit default 'shc'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ল",
+        "comment": "emit default 'shl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ম",
+        "comment": "emit default 'shm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ন",
+        "comment": "emit default 'shn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ত",
+        "comment": "emit default 'sht'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্খ",
+        "comment": "emit default 'skh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ক্ল",
+        "comment": "emit default 'skl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ফ",
+        "comment": "emit default 'sph'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্প্ল",
+        "comment": "emit default 'spl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্থ",
+        "comment": "emit default 'sth'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৎ",
+        "comment": "emit default 't``'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ত্থ",
+        "comment": "emit default 'tth'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্‌",
+        "comment": "emit default ',,'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "।।",
+        "comment": "emit default '..'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": ".",
+        "comment": "emit default '.`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": ":",
+        "comment": "emit default ':`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "অ্যা",
+        "comment": "emit default 'AZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "া",
+        "comment": "emit default 'A`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ড্ড",
+        "comment": "emit default 'DD'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঢ",
+        "comment": "emit default 'Dh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্ঞ",
+        "comment": "emit default 'GG'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ণ",
+        "comment": "emit default 'GN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্ঞ",
+        "comment": "emit default 'Gg'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঘ",
+        "comment": "emit default 'Gh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ল",
+        "comment": "emit default 'Gl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ম",
+        "comment": "emit default 'Gm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ন",
+        "comment": "emit default 'Gn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ী",
+        "comment": "emit default 'I`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ড",
+        "comment": "emit default 'ND'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ",
+        "comment": "emit default 'NG'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ণ",
+        "comment": "emit default 'NN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ট",
+        "comment": "emit default 'NT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ",
+        "comment": "emit default 'Ng'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ম",
+        "comment": "emit default 'Nm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ্ন",
+        "comment": "emit default 'Nn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৈ",
+        "comment": "emit default 'OI'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঐ",
+        "comment": "emit context 'OI'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঐ",
+        "comment": "emit context 'OI'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ৌ",
+        "comment": "emit default 'OU'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঔ",
+        "comment": "emit context 'OU'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঔ",
+        "comment": "emit context 'OU'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ো",
+        "comment": "emit default 'O`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ড়্গ",
+        "comment": "emit default 'Rg'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঢ়",
+        "comment": "emit default 'Rh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্চ",
+        "comment": "emit default 'Sc'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ষ",
+        "comment": "emit default 'Sh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ল",
+        "comment": "emit default 'Sl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ম",
+        "comment": "emit default 'Sm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ন",
+        "comment": "emit default 'Sn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ্ত",
+        "comment": "emit default 'St'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ট্ট",
+        "comment": "emit default 'TT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঠ",
+        "comment": "emit default 'Th'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ট্ম",
+        "comment": "emit default 'Tm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ূ",
+        "comment": "emit default 'U`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "^",
+        "comment": "emit default '^`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "অ্যা",
+        "comment": "emit default 'aZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "া",
+        "comment": "emit default 'a`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ব্ব",
+        "comment": "emit default 'bb'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ব্দ",
+        "comment": "emit default 'bd'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ভ",
+        "comment": "emit default 'bh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ব্জ",
+        "comment": "emit default 'bj'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ব্ল",
+        "comment": "emit default 'bl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "চ্চ",
+        "comment": "emit default 'cc'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ছ",
+        "comment": "emit default 'ch'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্দ",
+        "comment": "emit default 'dd'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্গ",
+        "comment": "emit default 'dg'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ধ",
+        "comment": "emit default 'dh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্ম",
+        "comment": "emit default 'dm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ্ভ",
+        "comment": "emit default 'dv'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ে",
+        "comment": "emit default 'e`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ী",
+        "comment": "emit default 'ee'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঈ",
+        "comment": "emit context 'ee'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঈ",
+        "comment": "emit context 'ee'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ফ্ল",
+        "comment": "emit default 'fl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্ঞ",
+        "comment": "emit default 'gG'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ণ",
+        "comment": "emit default 'gN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্ঞ",
+        "comment": "emit default 'gg'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঘ",
+        "comment": "emit default 'gh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ল",
+        "comment": "emit default 'gl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ম",
+        "comment": "emit default 'gm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ্ন",
+        "comment": "emit default 'gn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "হ্ণ",
+        "comment": "emit default 'hN'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "হ্ল",
+        "comment": "emit default 'hl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "হ্ম",
+        "comment": "emit default 'hm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "হ্ন",
+        "comment": "emit default 'hn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ি",
+        "comment": "emit default 'i`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঝ",
+        "comment": "emit default 'jh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ্জ",
+        "comment": "emit default 'jj'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ট",
+        "comment": "emit default 'kT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "খ",
+        "comment": "emit default 'kh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ক",
+        "comment": "emit default 'kk'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ল",
+        "comment": "emit default 'kl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্স",
+        "comment": "emit default 'ks'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ত",
+        "comment": "emit default 'kt'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্ষ",
+        "comment": "emit default 'kx'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ড",
+        "comment": "emit default 'lD'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ট",
+        "comment": "emit default 'lT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ব",
+        "comment": "emit default 'lb'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্গ",
+        "comment": "emit default 'lg'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ক",
+        "comment": "emit default 'lk'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ল",
+        "comment": "emit default 'll'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ম",
+        "comment": "emit default 'lm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্প",
+        "comment": "emit default 'lp'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল্ভ",
+        "comment": "emit default 'lv'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ব",
+        "comment": "emit default 'mb'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ফ",
+        "comment": "emit default 'mf'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ল",
+        "comment": "emit default 'ml'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ম",
+        "comment": "emit default 'mm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ন",
+        "comment": "emit default 'mn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্প",
+        "comment": "emit default 'mp'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম্ভ",
+        "comment": "emit default 'mv'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ড",
+        "comment": "emit default 'nD'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ট",
+        "comment": "emit default 'nT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্চ",
+        "comment": "emit default 'nc'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্দ",
+        "comment": "emit default 'nd'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ং",
+        "comment": "emit default 'ng'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঞ্জ",
+        "comment": "emit default 'nj'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঙ্ক",
+        "comment": "emit default 'nk'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ম",
+        "comment": "emit default 'nm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ন",
+        "comment": "emit default 'nn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্স",
+        "comment": "emit default 'ns'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন্ত",
+        "comment": "emit default 'nt'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "অ্য",
+        "comment": "emit default 'oZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "",
+        "comment": "emit default 'o`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ু",
+        "comment": "emit default 'oo'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "উ",
+        "comment": "emit context 'oo'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "উ",
+        "comment": "emit context 'oo'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প্ট",
+        "comment": "emit default 'pT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ফ",
+        "comment": "emit default 'ph'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প্ল",
+        "comment": "emit default 'pl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প্ন",
+        "comment": "emit default 'pn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প্প",
+        "comment": "emit default 'pp'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প্স",
+        "comment": "emit default 'ps'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প্ত",
+        "comment": "emit default 'pt'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "র‍্য",
+        "comment": "emit default 'rZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্র্য",
+        "comment": "emit context 'rZ'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "রর",
+        "comment": "emit default 'rr'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "র্",
+        "comment": "emit context 'rr'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্রর",
+        "comment": "emit context 'rr'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "র‍্য",
+        "comment": "emit default 'ry'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্র্য",
+        "comment": "emit context 'ry'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ট",
+        "comment": "emit default 'sT'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ফ",
+        "comment": "emit default 'sf'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ",
+        "comment": "emit default 'sh'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ক",
+        "comment": "emit default 'sk'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ল",
+        "comment": "emit default 'sl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ম",
+        "comment": "emit default 'sm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ন",
+        "comment": "emit default 'sn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্প",
+        "comment": "emit default 'sp'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স্ত",
+        "comment": "emit default 'st'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "থ",
+        "comment": "emit default 'th'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ত্ম",
+        "comment": "emit default 'tm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ত্ন",
+        "comment": "emit default 'tn'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ত্ত",
+        "comment": "emit default 'tt'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ু",
+        "comment": "emit default 'u`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ভ্ল",
+        "comment": "emit default 'vl'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৳",
+        "comment": "emit default '$'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": ",",
+        "comment": "emit default ','",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "।",
+        "comment": "emit default '.'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": ".",
+        "comment": "emit context '.'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "০",
+        "comment": "emit default '0'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "১",
+        "comment": "emit default '1'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "২",
+        "comment": "emit default '2'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৩",
+        "comment": "emit default '3'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৪",
+        "comment": "emit default '4'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৫",
+        "comment": "emit default '5'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৬",
+        "comment": "emit default '6'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৭",
+        "comment": "emit default '7'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৮",
+        "comment": "emit default '8'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "৯",
+        "comment": "emit default '9'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঃ",
+        "comment": "emit default ':'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": ":",
+        "comment": "emit context ':'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ড",
+        "comment": "emit default 'D'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ",
+        "comment": "emit default 'G'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ী",
+        "comment": "emit default 'I'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঈ",
+        "comment": "emit context 'I'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঈ",
+        "comment": "emit context 'I'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ",
+        "comment": "emit default 'J'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ণ",
+        "comment": "emit default 'N'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ো",
+        "comment": "emit default 'O'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ও",
+        "comment": "emit context 'O'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ও",
+        "comment": "emit context 'O'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ড়",
+        "comment": "emit default 'R'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "শ",
+        "comment": "emit default 'S'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ট",
+        "comment": "emit default 'T'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ূ",
+        "comment": "emit default 'U'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঊ",
+        "comment": "emit context 'U'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঊ",
+        "comment": "emit context 'U'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "য়",
+        "comment": "emit default 'Y'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্য",
+        "comment": "emit default 'Z'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ঁ",
+        "comment": "emit default '^'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "",
+        "comment": "emit default '`'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "া",
+        "comment": "emit default 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "আ",
+        "comment": "emit context 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "য়া",
+        "comment": "emit context 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "আ",
+        "comment": "emit context 'a'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ব",
+        "comment": "emit default 'b'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "চ",
+        "comment": "emit default 'c'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "দ",
+        "comment": "emit default 'd'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ে",
+        "comment": "emit default 'e'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "এ",
+        "comment": "emit context 'e'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "এ",
+        "comment": "emit context 'e'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ফ",
+        "comment": "emit default 'f'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "গ",
+        "comment": "emit default 'g'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "হ",
+        "comment": "emit default 'h'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ি",
+        "comment": "emit default 'i'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ই",
+        "comment": "emit context 'i'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ই",
+        "comment": "emit context 'i'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "জ",
+        "comment": "emit default 'j'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক",
+        "comment": "emit default 'k'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ল",
+        "comment": "emit default 'l'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ম",
+        "comment": "emit default 'm'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ন",
+        "comment": "emit default 'n'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "",
+        "comment": "emit default 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ও",
+        "comment": "emit context 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "অ",
+        "comment": "emit context 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "অ",
+        "comment": "emit context 'o'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "প",
+        "comment": "emit default 'p'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক",
+        "comment": "emit default 'q'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "র",
+        "comment": "emit default 'r'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্র",
+        "comment": "emit context 'r'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "স",
+        "comment": "emit default 's'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ত",
+        "comment": "emit default 't'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ু",
+        "comment": "emit default 'u'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "উ",
+        "comment": "emit context 'u'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "উ",
+        "comment": "emit context 'u'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ভ",
+        "comment": "emit default 'v'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ও",
+        "comment": "emit default 'w'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ওয়",
+        "comment": "emit context 'w'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্ব",
+        "comment": "emit context 'w'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ক্স",
+        "comment": "emit default 'x'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "এক্স",
+        "comment": "emit context 'x'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "্য",
+        "comment": "emit default 'y'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "য়",
+        "comment": "emit context 'y'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "ইয়",
+        "comment": "emit context 'y'",
+        "enabled": true
+      },
+      {
+        "pattern": "",
+        "replacement": "য",
+        "comment": "emit default 'z'",
+        "enabled": true
+      }
+    ]
+  }
+}

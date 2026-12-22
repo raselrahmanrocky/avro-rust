@@ -40,7 +40,7 @@ pub struct Hotkey {
 #[must_use]
 pub fn virtual_key_to_str(vk: u16) -> String {
     let vk = vk as u8;
-    let name = match vk {
+    match vk {
         0x08 => "Backspace".to_owned(),
         0x14 => "CapsLock".to_owned(),
         0x20 => "Space".to_owned(),
@@ -91,8 +91,7 @@ pub fn virtual_key_to_str(vk: u16) -> String {
         0xDD => "]".to_owned(),
         0xDE => "'".to_owned(),
         _ => format!("VK{vk}"),
-    };
-    name
+    }
 }
 
 /// Parses one key name into its virtual-key code, using the original
@@ -538,14 +537,8 @@ mod tests {
         assert_eq!(parse_setting(""), None);
         assert_eq!(parse_setting("None"), None);
         assert_eq!(normalize_setting("None").as_deref(), Some(""));
-        assert_eq!(
-            normalize_setting("Set Shortcut").as_deref(),
-            Some("")
-        );
-        assert_eq!(
-            normalize_setting("Press any key...").as_deref(),
-            Some("")
-        );
+        assert_eq!(normalize_setting("Set Shortcut").as_deref(), Some(""));
+        assert_eq!(normalize_setting("Press any key...").as_deref(), Some(""));
         assert_eq!(display_setting(""), "None");
         assert_eq!(menu_shortcut(""), "");
     }
@@ -592,10 +585,7 @@ mod tests {
 
     #[test]
     fn live_modifier_preview_uses_the_original_order() {
-        assert_eq!(
-            modifier_prefix(MOD_CTRL | MOD_ALT),
-            "Ctrl + Alt + "
-        );
+        assert_eq!(modifier_prefix(MOD_CTRL | MOD_ALT), "Ctrl + Alt + ");
         assert_eq!(
             modifier_prefix(MOD_WIN | MOD_ALT | MOD_SHIFT | MOD_CTRL),
             "Ctrl + Shift + Alt + Win + "

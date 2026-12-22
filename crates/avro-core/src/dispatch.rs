@@ -14,7 +14,7 @@
 //! otherwise                             -> fixed layout, modern style
 //! ```
 
-use avro_layout::{LayoutId, TypingStyle};
+use avro_layout::{Layout, LayoutId, StudioEngine, TypingStyle};
 
 /// The layout id the Delphi app treats as the phonetic engine.
 ///
@@ -33,6 +33,8 @@ pub enum EngineRoute {
         /// The style the fixed layout is typed in.
         style: TypingStyle,
     },
+    /// A studio-built fixed layout with its own sequence and regex rules.
+    StudioFixed,
 }
 
 /// Routes a layout id the way `TLayout.ProcessVKeyDown` does.
@@ -51,6 +53,16 @@ pub fn route(layout: &LayoutId, full_old_style: bool) -> EngineRoute {
         } else {
             TypingStyle::Modern
         },
+    }
+}
+
+/// Routes a parsed layout, honouring studio metadata before the legacy id rule.
+#[must_use]
+pub fn route_layout(layout: &Layout, full_old_style: bool) -> EngineRoute {
+    match layout.studio_engine() {
+        Some(StudioEngine::Phonetic) => EngineRoute::Phonetic,
+        Some(StudioEngine::Fixed) => EngineRoute::StudioFixed,
+        None => route(&layout.id, full_old_style),
     }
 }
 

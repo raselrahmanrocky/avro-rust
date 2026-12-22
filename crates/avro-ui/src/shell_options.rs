@@ -358,10 +358,12 @@ pub fn run_hotkey_action(
                 HotkeyAction::UnicodeMode => {
                     options.output_as_ansi = false;
                     bar.set_bangla_mode(true);
+                    avro_ipc::publish_keyboard_mode(true);
                 }
                 HotkeyAction::AnsiMode => {
                     options.output_as_ansi = true;
                     bar.set_bangla_mode(true);
+                    avro_ipc::publish_keyboard_mode(true);
                 }
                 _ => {}
             }

@@ -84,36 +84,83 @@ const KEEP_LIMIT: usize = 512;
 /// How many table words one call returns.
 const WORD_LIMIT: usize = 128;
 
-/// One row of the compiled word list.
-struct Word {
-    /// The roman search key, lower case and without `h`.
-    key: &'static str,
-    /// The Bengali word.
-    text: &'static str,
-    /// How common the exporting keyboard thought the word is; higher first.
-    weight: u16,
+/// The compiled word table, kept as one static string.
+const WORD_DATA: &str = include_str!("../data/bangla-words.tsv");
+
+/// One row is packed into 64 bits: a 32-bit byte offset into [`WORD_DATA`], the
+/// key's byte length, and the 16-bit weight. The key and text are slices of the
+/// static table, so the parsed index stays about 2 MB instead of a `Vec` of fat
+/// pointers to the same bytes.
+fn pack_row(start: u32, key_len: u8, weight: u16) -> u64 {
+    u64::from(start) | (u64::from(key_len) << 32) | (u64::from(weight) << 40)
 }
 
-/// The compiled word list, parsed once per process.
-fn words() -> &'static [Word] {
-    static WORDS: OnceLock<Vec<Word>> = OnceLock::new();
+fn row_start(row: u64) -> usize {
+    (row & 0xFFFF_FFFF) as usize
+}
+
+fn row_key_len(row: u64) -> usize {
+    ((row >> 32) & 0xFF) as usize
+}
+
+fn row_weight(row: u64) -> u16 {
+    ((row >> 40) & 0xFFFF) as u16
+}
+
+/// The line beginning at `start`, without its line ending.
+fn line_at(start: usize) -> &'static str {
+    let rest = &WORD_DATA[start..];
+    let end = rest.find('\n').unwrap_or(rest.len());
+    let line = &rest[..end];
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// The roman search key of a packed row: lower case and without `h`.
+fn row_key(row: u64) -> &'static str {
+    let line = line_at(row_start(row));
+    line.get(..row_key_len(row)).unwrap_or("")
+}
+
+/// The Bengali word of a packed row.
+fn row_text(row: u64) -> &'static str {
+    let line = line_at(row_start(row));
+    let rest = line.get(row_key_len(row) + 1..).unwrap_or("");
+    let end = rest.find('\t').unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn parse_row_fields(line: &str) -> Option<(u8, u16)> {
+    let mut parts = line.split('\t');
+    let key = parts.next()?;
+    let _text = parts.next()?;
+    let weight = parts.next()?.parse::<u16>().ok()?;
+    let key_len = u8::try_from(key.len()).ok()?;
+    Some((key_len, weight))
+}
+
+/// The compiled word index, built once per process.
+fn words() -> &'static [u64] {
+    static WORDS: OnceLock<Vec<u64>> = OnceLock::new();
     WORDS.get_or_init(|| {
-        let mut rows: Vec<Word> = include_str!("../data/bangla-words.tsv")
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split('\t');
-                Some(Word {
-                    key: parts.next()?,
-                    text: parts.next()?,
-                    weight: parts.next()?.parse().ok()?,
-                })
-            })
-            .collect();
-        rows.sort_unstable_by(|left, right| {
-            left.key
-                .cmp(right.key)
-                .then(right.weight.cmp(&left.weight))
-                .then(left.text.cmp(right.text))
+        let mut rows = Vec::with_capacity(WORD_DATA.len() / 33 + 1);
+        let mut offset = 0usize;
+        for chunk in WORD_DATA.split_inclusive('\n') {
+            let start = offset;
+            offset += chunk.len();
+            let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let Ok(start) = u32::try_from(start) else {
+                continue;
+            };
+            if let Some((key_len, weight)) = parse_row_fields(line) {
+                rows.push(pack_row(start, key_len, weight));
+            }
+        }
+        rows.sort_unstable_by(|&left, &right| {
+            row_key(left)
+                .cmp(row_key(right))
+                .then_with(|| row_weight(right).cmp(&row_weight(left)))
+                .then_with(|| row_text(left).cmp(row_text(right)))
         });
         rows
     })
@@ -148,15 +195,16 @@ pub fn suggest(prefix: &str) -> Vec<String> {
     let key = search_key(prefix);
     if !key.is_empty() {
         let rows = words();
-        let start = rows.partition_point(|row| row.key < key.as_str());
+        let start = rows.partition_point(|&row| row_key(row) < key.as_str());
         // A row whose key is exactly what the user typed is the word they
         // asked for; a common word that only shares the prefix comes after it.
         // Without this `kotha` would list `কোথায়` first because the export
         // ranks it and leaves `কথা` unranked.
-        let rank = |row: &&Word| (row.key != key, Reverse(row.weight));
-        let mut hits: Vec<&Word> = rows[start..]
+        let rank = |row: &u64| (row_key(*row) != key, Reverse(row_weight(*row)));
+        let mut hits: Vec<u64> = rows[start..]
             .iter()
-            .take_while(|row| row.key.starts_with(&key))
+            .take_while(|&&row| row_key(row).starts_with(&key))
+            .copied()
             .collect();
         if hits.len() > KEEP_LIMIT {
             hits.select_nth_unstable_by_key(KEEP_LIMIT, rank);
@@ -167,8 +215,9 @@ pub fn suggest(prefix: &str) -> Vec<String> {
             if found.len() >= WORD_LIMIT {
                 break;
             }
-            if seen.insert(row.text) {
-                found.push(row.text);
+            let text = row_text(row);
+            if seen.insert(text) {
+                found.push(text);
             }
         }
     }

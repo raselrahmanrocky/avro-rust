@@ -17,6 +17,8 @@ avro-ansi.workspace = true
 avro-dict.workspace = true
 avro-layout.workspace = true
 avro-phonetic.workspace = true
+fancy-regex.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 
 [lints]

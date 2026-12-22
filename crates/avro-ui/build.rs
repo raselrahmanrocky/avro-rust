@@ -32,9 +32,12 @@ fn main() {
         let out =
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
                 .join("splash.rs");
-        let dependencies =
-            slint_build::compile_with_output_path(manifest.join("ui/splash.slint"), &out, splash_config)
-                .expect("the splash .slint file compiles");
+        let dependencies = slint_build::compile_with_output_path(
+            manifest.join("ui/splash.slint"),
+            &out,
+            splash_config,
+        )
+        .expect("the splash .slint file compiles");
         for dependency in dependencies {
             println!("cargo:rerun-if-changed={}", dependency.display());
         }

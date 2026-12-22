@@ -40,14 +40,34 @@ impl WindowModes {
         if self.scope == 0 {
             return None;
         }
-        if self.current != 0 {
-            self.modes.insert(self.current, current_mode);
+        if self.current == 0 {
+            if foreground != 0 {
+                self.current = foreground;
+                self.modes.insert(foreground, current_mode);
+            }
+            return None;
         }
+        self.modes.insert(self.current, current_mode);
         if foreground == 0 || foreground == self.current {
             return None;
         }
         self.current = foreground;
-        Some(self.modes.get(&foreground).copied().unwrap_or(false))
+        Some(self.modes.get(&foreground).copied().unwrap_or(current_mode))
+    }
+
+    /// Updates the remembered mode for the foreground window after the input
+    /// language was changed outside the Top Bar (Win+Space or the taskbar
+    /// flyout), so leaving and returning to the window keeps the new mode.
+    pub fn remember(&mut self, foreground: isize, mode: bool) {
+        if self.scope == 0 || foreground == 0 {
+            return;
+        }
+        if self.current == 0 {
+            self.current = foreground;
+        }
+        if self.current == foreground {
+            self.modes.insert(foreground, mode);
+        }
     }
 }
 
@@ -58,13 +78,32 @@ pub fn foreground_app_window() -> isize {
     imp::foreground_app_window()
 }
 
+/// Records the foreground app window, if another application is in front.
+///
+/// The Top Bar polls this so a mode toggle from a click on the bar itself can
+/// still target the app that was in front before the click.
+pub fn observe_foreground() {
+    let _ = imp::foreground_app_window();
+}
+
+/// The last recorded foreground app window that still exists, or `0`.
+#[must_use]
+pub fn last_app_window() -> isize {
+    imp::last_app_window()
+}
+
 #[cfg(windows)]
 mod imp {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    static LAST_APP_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> isize;
         fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
         fn GetClassNameW(window: isize, buffer: *mut u16, length: i32) -> i32;
+        fn IsWindow(window: isize) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -88,23 +127,44 @@ mod imp {
         let mut buffer = [0_u16; 64];
         // SAFETY: the buffer is 64 wide and the length passed is its width.
         let length = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), 64) };
-        let Ok(length) = usize::try_from(length) else {
-            return window;
-        };
-        let class = String::from_utf16_lossy(&buffer[..length]);
-        if matches!(
-            class.as_str(),
-            "Shell_TrayWnd" | "TrayNotifyWnd" | "#32768" | "ComboLBox" | "PSDocDragFeedback"
-        ) {
-            return 0;
+        if let Ok(length) = usize::try_from(length) {
+            let class = String::from_utf16_lossy(&buffer[..length]);
+            if matches!(
+                class.as_str(),
+                "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "TrayNotifyWnd"
+                    | "Progman"
+                    | "WorkerW"
+                    | "#32768"
+                    | "ComboLBox"
+                    | "PSDocDragFeedback"
+            ) {
+                return 0;
+            }
         }
+        LAST_APP_WINDOW.store(window, Ordering::Release);
         window
+    }
+
+    pub(super) fn last_app_window() -> isize {
+        let window = LAST_APP_WINDOW.load(Ordering::Acquire);
+        // SAFETY: `IsWindow` accepts any handle and only reads it.
+        if window != 0 && unsafe { IsWindow(window) } != 0 {
+            window
+        } else {
+            0
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
     pub(super) fn foreground_app_window() -> isize {
+        0
+    }
+
+    pub(super) fn last_app_window() -> isize {
         0
     }
 }
@@ -126,23 +186,54 @@ mod tests {
         let mut modes = WindowModes::default();
         modes.set_scope(1);
         assert!(modes.is_per_window());
-        assert_eq!(modes.sync(10, false), Some(false));
-        assert_eq!(modes.sync(10, true), None, "same window");
-        // New window starts in English, like the original's default record.
-        assert_eq!(modes.sync(20, true), Some(false));
-        // Coming back restores Bangla, then switching to 20 keeps English.
+        // The first foreground window keeps the mode the bar already shows.
+        assert_eq!(modes.sync(10, true), None);
+        assert_eq!(modes.sync(10, true), None);
+        // A new window inherits the mode the bar was showing.
+        assert_eq!(modes.sync(20, true), Some(true));
+        // Toggling in 20 gives it its own English mode, while 10 stays Bangla.
+        assert_eq!(modes.sync(20, false), None);
         assert_eq!(modes.sync(10, false), Some(true));
         assert_eq!(modes.sync(20, true), Some(false));
+    }
+
+    #[test]
+    fn startup_keeps_the_shared_mode_for_the_first_window() {
+        let mut modes = WindowModes::default();
+        modes.set_scope(1);
+        assert_eq!(modes.sync(10, true), None);
+        assert_eq!(modes.sync(10, true), None);
     }
 
     #[test]
     fn switching_back_to_global_drops_the_table() {
         let mut modes = WindowModes::default();
         modes.set_scope(1);
-        assert_eq!(modes.sync(10, false), Some(false));
+        assert_eq!(modes.sync(10, false), None);
         modes.sync(10, true);
         modes.set_scope(0);
         modes.set_scope(1);
+        assert_eq!(modes.sync(10, false), None);
+        assert_eq!(modes.sync(20, true), Some(true));
+    }
+
+    #[test]
+    fn an_external_language_change_updates_the_current_window() {
+        let mut modes = WindowModes::default();
+        modes.set_scope(1);
+        assert_eq!(modes.sync(10, true), None);
+        modes.remember(10, false);
+        // A second window inherits the mode the bar now shows.
+        assert_eq!(modes.sync(20, false), Some(false));
+        modes.remember(20, true);
         assert_eq!(modes.sync(10, true), Some(false));
+        assert_eq!(modes.sync(20, false), Some(true));
+    }
+
+    #[test]
+    fn global_scope_ignores_external_language_changes() {
+        let mut modes = WindowModes::default();
+        modes.remember(10, true);
+        assert_eq!(modes.sync(20, false), None);
     }
 }

@@ -359,11 +359,16 @@ export component AvroTopBar inherits Window {
     pure function layout-description(label: string) -> string {
         return label == "Avro Phonetic (English to Bangla)"
             ? "Avro Phonetic types Bangla from English letters. Type phonetically and pick a suggestion from the preview window."
+            : label == "Avro Phonetic (Official)" ? "Avro Phonetic (Official) types Bangla with the official Avro Phonetic rules and suggestions."
+            : label == "Avro Phonetic (Kontho)" ? "Avro Phonetic (Kontho) types Bangla with the Kontho phonetic rules and suggestions."
             : label == "Avro Easy" ? "Avro Easy is a fixed Bangla keyboard layout included in the engine."
-            : label == "Bornona" ? "Bornona is a fixed Bangla keyboard layout included in the engine."
+            : label == "Bijoy Layout" ? "Bijoy Layout is a fixed Bangla keyboard layout included in the engine."
+            : label == "Borno" ? "Borno is a fixed Bangla keyboard layout included in the engine."
+            : label == "Kyo Arabic Easy (Arabic Phonetic)" ? "Kyo Arabic Easy types Arabic phonetically."
             : label == "Munir Optima" ? "Munir Optima is a fixed Bangla keyboard layout included in the engine."
             : label == "National (Jatiya)" ? "National (Jatiya) is the standard Bangla keyboard layout included in the engine."
             : label == "Probhat" ? "Probhat is a popular fixed Bangla keyboard layout included in the engine."
+            : label == "UniBijoy" ? "UniBijoy is a fixed Bangla keyboard layout included in the engine."
             : "A compiled-in keyboard layout.";
     }
 
@@ -585,11 +590,16 @@ export component AvroTopBar inherits Window {
     /// fixed layouts the engine compiles in.
     in property <[string]> layouts: [
         "Avro Phonetic (English to Bangla)",
+        "Avro Phonetic (Official)",
+        "Avro Phonetic (Kontho)",
         "Avro Easy",
-        "Bornona",
+        "Bijoy Layout",
+        "Borno",
+        "Kyo Arabic Easy (Arabic Phonetic)",
         "Munir Optima",
         "National (Jatiya)",
         "Probhat",
+        "UniBijoy",
     ];
     /// The fixed layouts split into the two submenus: Bangla names in one,
     /// anything that names another script (Arabic, English) in the other. The

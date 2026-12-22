@@ -1,12 +1,15 @@
-//! A running Top Bar with the Options dialog attached.
+//! A running Top Bar with an on-demand Options dialog.
 //!
-//! The dialog owns the options, the bar is a view of them, and the Tools menu is
-//! a second way to change them. Nothing polls: Apply writes the file and pushes
-//! the state into the bar, and a Tools menu switch changes the same state. The
-//! global hotkeys change the same record through one small action handler.
+//! The bar and the Tools menu change one in-memory options record and write it
+//! to the settings file; the 7-tab Settings dialog is created only when the
+//! user opens it and dropped again after it closes. Nothing polls: Apply
+//! writes the file and pushes the state into the bar, and a Tools menu switch
+//! or global hotkey changes the same record.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use slint::ComponentHandle as _;
 
@@ -16,236 +19,420 @@ use crate::shell_options::{self, Command};
 use crate::topbar::AvroTopBarController;
 use crate::topbar_hotkeys;
 
-/// Creates the dialog, loads the options into it and into the bar, wires the
-/// menu, the dialog links and the global hotkeys to it.
-///
-/// # Errors
-///
-/// When the dialog cannot be created.
-pub fn attach(
-    controller: &Rc<AvroTopBarController>,
-    path: Option<PathBuf>,
-) -> Result<SettingsWindow, slint::PlatformError> {
-    attach_inner(controller, path, true)
+macro_rules! trace {
+    ($($arg:tt)*) => {{
+        if std::env::var_os("AVRO_TRACE").is_some() {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), $($arg)*);
+        }
+    }};
 }
 
-/// The same binding, with `desktop` false for a headless test so it never
-/// writes the Windows `Run` entry.
-fn attach_inner(
-    controller: &Rc<AvroTopBarController>,
+/// The Top Bar host, its shared options state and the lazy Settings dialog.
+pub struct Shell {
+    bar: Rc<AvroTopBarController>,
     path: Option<PathBuf>,
     desktop: bool,
-) -> Result<SettingsWindow, slint::PlatformError> {
-    let dialog = SettingsWindow::new()?;
-    dialog.set_native_chrome(true);
-    if let Some(path) = &path {
-        settings::load(&dialog, path);
-    }
-    controller.apply_options(&settings::collect(&dialog));
-    if let Some(path) = &path {
-        let encoding = settings_file::load_ansi_encoding(path);
-        controller
-            .window()
-            .set_ansi_encoding(i32::try_from(encoding).unwrap_or(0));
-    }
+    options: RefCell<AvroSettingsState>,
+    dialog: RefCell<Option<SettingsWindow>>,
+}
 
-    let bar = Rc::clone(controller);
-    let apply_dialog = dialog.as_weak();
-    let apply_path = path.clone();
-    settings::bind_settings(&dialog, path.clone(), move |mut options| {
-        // Switching from Unicode to ANSI asks first when the warning is on.
-        if bar.window().get_output_unicode()
-            && options.output_as_ansi
-            && !shell_options::confirm_ansi_switch(&options)
-        {
-            options.output_as_ansi = false;
-            if let Some(ui) = apply_dialog.upgrade() {
-                settings::apply(&ui, &options);
-                save(apply_path.as_deref(), &options);
-            }
-        }
-        if desktop {
-            crate::system_settings::apply(&options);
-        }
-        bar.apply_options(&options);
-    });
-
-    let enabled = dialog.as_weak();
-    let bar = Rc::clone(controller);
-    let menu_path = path.clone();
-    controller.bind_menu_commands(move |label| {
-        let Some(ui) = enabled.upgrade() else {
+/// Waits until `target` is the foreground application, then applies the bar's
+/// mode to it; background language requests are reverted when Windows later
+/// activates the window.
+fn wait_locale_target(weak: std::rc::Weak<Shell>, target: isize, remaining: u8) {
+    if remaining == 0 {
+        return;
+    }
+    let next = weak.clone();
+    slint::Timer::single_shot(Duration::from_millis(100), move || {
+        let Some(shell) = weak.upgrade() else {
             return;
         };
-        let mut options = settings::collect(&ui);
-        let was_ansi = options.output_as_ansi;
-        match shell_options::menu_command(&label, &mut options) {
-            Command::OpensSettings(page) => {
-                ui.set_active_tab(page);
-                let _ = settings::show(&ui);
+        let options = shell.options();
+        if !options.auto_change_input_locale {
+            return;
+        }
+        if crate::window_mode::foreground_app_window() == target {
+            let is_bangla = shell.bar.window().get_is_bangla();
+            if crate::locale_sync::active_windows_bangla() != Some(is_bangla) {
+                shell.bar.note_locale_switch();
+                let _ = crate::system_settings::switch_input_locale(
+                    true,
+                    options.bangla_locale,
+                    is_bangla,
+                );
             }
-            Command::Changed => {
-                if !was_ansi
+            return;
+        }
+        wait_locale_target(next, target, remaining - 1);
+    });
+}
+
+impl Shell {
+    /// Creates the shared state, wires the bar menus, context menu, global
+    /// hotkeys and session callbacks, and applies the saved options.
+    ///
+    /// The Settings window itself is not created until
+    /// [`Shell::open_settings`].
+    ///
+    /// # Errors
+    ///
+    /// When the bar cannot be configured.
+    pub fn new(
+        controller: &Rc<AvroTopBarController>,
+        path: Option<PathBuf>,
+    ) -> Result<Rc<Self>, slint::PlatformError> {
+        Self::new_inner(controller, path, true)
+    }
+
+    /// The same host, with `desktop` false for a headless test so it never
+    /// writes the Windows `Run` entry.
+    fn new_inner(
+        controller: &Rc<AvroTopBarController>,
+        path: Option<PathBuf>,
+        desktop: bool,
+    ) -> Result<Rc<Self>, slint::PlatformError> {
+        let options = path.as_deref().map(settings_file::load).unwrap_or_default();
+        controller.apply_options(&options);
+        if let Some(path) = &path {
+            let encoding = settings_file::load_ansi_encoding(path);
+            controller
+                .window()
+                .set_ansi_encoding(i32::try_from(encoding).unwrap_or(0));
+            let layout = settings_file::load_layout(path);
+            controller.sync_layout(&layout.id, &layout.name);
+        }
+
+        let shell = Rc::new(Self {
+            bar: Rc::clone(controller),
+            path,
+            desktop,
+            options: RefCell::new(options),
+            dialog: RefCell::new(None),
+        });
+        shell.bind_shell_callbacks();
+        shell.bind_session_callbacks();
+        Ok(shell)
+    }
+
+    /// The current options record.
+    #[must_use]
+    pub fn options(&self) -> AvroSettingsState {
+        self.options.borrow().clone()
+    }
+
+    /// Whether the Settings window is currently alive.
+    #[must_use]
+    pub fn is_settings_open(&self) -> bool {
+        self.dialog.borrow().is_some()
+    }
+
+    /// Runs `f` with the live Settings window, if it is open.
+    pub fn with_settings<R>(&self, f: impl FnOnce(&SettingsWindow) -> R) -> Option<R> {
+        let ui = self.dialog_handle()?;
+        Some(f(&ui))
+    }
+
+    /// Upgrades the live dialog through a weak handle, so no borrow of the
+    /// dialog cell is held while a Slint callback may close it.
+    fn dialog_handle(&self) -> Option<SettingsWindow> {
+        let weak = self.dialog.borrow().as_ref().map(|ui| ui.as_weak());
+        weak.and_then(|ui| ui.upgrade())
+    }
+
+    /// Shows the Settings window, creating it on first use.
+    ///
+    /// # Errors
+    ///
+    /// When the dialog window cannot be created or shown.
+    pub fn open_settings(self: &Rc<Self>, page: i32) -> Result<(), slint::PlatformError> {
+        if let Some(ui) = self.dialog_handle() {
+            ui.set_active_tab(page);
+            return settings::show(&ui);
+        }
+        crate::window_mode::observe_foreground();
+
+        let ui = SettingsWindow::new()?;
+        ui.set_native_chrome(true);
+        let options = self.options.borrow().clone();
+        settings::apply(&ui, &options);
+        ui.set_active_tab(page);
+
+        let applied = Rc::downgrade(self);
+        let closed = Rc::downgrade(self);
+        settings::bind_settings_with_close(
+            &ui,
+            self.path.clone(),
+            move |mut options| {
+                let Some(shell) = applied.upgrade() else {
+                    return;
+                };
+                let mut reverted = false;
+                if shell.bar.window().get_output_unicode()
+                    && options.output_as_ansi
+                    && !shell_options::confirm_ansi_switch(&options)
+                {
+                    options.output_as_ansi = false;
+                    reverted = true;
+                }
+                if shell.desktop {
+                    crate::system_settings::apply(&options);
+                }
+                shell.apply_options_state(&options);
+                if shell.desktop && options.auto_change_input_locale {
+                    shell.bar.note_locale_switch();
+                    let is_bangla = shell.bar.window().get_is_bangla();
+                    if crate::locale_sync::active_windows_bangla() != Some(is_bangla) {
+                        let _ = crate::system_settings::switch_input_locale(
+                            true,
+                            options.bangla_locale,
+                            is_bangla,
+                        );
+                    }
+                }
+                if reverted {
+                    save(shell.path.as_deref(), &options);
+                }
+            },
+            move || {
+                if let Some(shell) = closed.upgrade() {
+                    shell.close_dialog();
+                    shell.sync_locale_after_dialog();
+                }
+            },
+        );
+        self.dialog.replace(Some(ui));
+        let Some(dialog) = self.dialog_handle() else {
+            return Ok(());
+        };
+        settings::show(&dialog)
+    }
+
+    /// Applies the bar's mode to the application that had the foreground when
+    /// the Settings dialog was open, once that window is in front again.
+    fn sync_locale_after_dialog(self: &Rc<Self>) {
+        if !self.desktop || !self.options().auto_change_input_locale {
+            return;
+        }
+        let target = crate::window_mode::last_app_window();
+        if target == 0 {
+            return;
+        }
+        wait_locale_target(Rc::downgrade(self), target, 20);
+    }
+
+    /// Hides and schedules the Settings window to be freed after its own
+    /// callback has returned.
+    fn close_dialog(&self) {
+        if let Some(ui) = self.dialog.borrow_mut().take() {
+            slint::Timer::single_shot(Duration::ZERO, move || drop(ui));
+        }
+    }
+
+    /// Copies options into the shell record and the open dialog, if any.
+    fn apply_options_state(&self, options: &AvroSettingsState) {
+        self.options.replace(options.clone());
+        let ui = self.dialog_handle();
+        if let Some(ui) = ui.as_ref() {
+            settings::apply(ui, options);
+        }
+        self.bar.apply_options(options);
+    }
+
+    /// Applies and persists options changed outside the dialog.
+    fn commit_options(&self, options: AvroSettingsState) {
+        self.apply_options_state(&options);
+        save(self.path.as_deref(), &options);
+    }
+
+    /// Wires the Top Bar menus, context menu and global hotkeys.
+    fn bind_shell_callbacks(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let bar = Rc::clone(&self.bar);
+        let path = self.path.clone();
+        self.bar.bind_menu_commands(move |label| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let mut options = shell.options();
+            let was_ansi = options.output_as_ansi;
+            match shell_options::menu_command(&label, &mut options) {
+                Command::OpensSettings(page) => {
+                    if let Err(error) = shell.open_settings(page) {
+                        eprintln!("Settings dialog could not open: {error}");
+                    }
+                }
+                Command::Changed => {
+                    if !was_ansi
+                        && options.output_as_ansi
+                        && !shell_options::confirm_ansi_switch(&options)
+                    {
+                        options.output_as_ansi = false;
+                    }
+                    shell.commit_options(options);
+                }
+                command => {
+                    if !shell_options::run_common_command(command, &bar, path.as_deref()) {
+                        trace!("Menu => {label}");
+                    }
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        let bar = Rc::clone(&self.bar);
+        let path = self.path.clone();
+        self.bar
+            .window()
+            .on_context_command(move |action, target, kind| {
+                let Some(shell) = weak.upgrade() else {
+                    return;
+                };
+                let command =
+                    shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
+                match command {
+                    Command::OpensSettings(page) => {
+                        if let Err(error) = shell.open_settings(page) {
+                            eprintln!("Settings dialog could not open: {error}");
+                        }
+                    }
+                    command => {
+                        if !shell_options::run_common_command(command, &bar, path.as_deref()) {
+                            match action.as_str() {
+                                "Edit" => crate::external::notice(
+                                    "Edit",
+                                    &format!("\"{target}\" cannot be edited in this build."),
+                                ),
+                                "Export" => crate::external::notice(
+                                    "Export",
+                                    &format!(
+                                        "Exporting \"{target}\" is not included in this build."
+                                    ),
+                                ),
+                                "Read Description" => crate::external::notice(
+                                    "Read Description",
+                                    &format!(
+                                        "{target}\n\n{}",
+                                        if kind.as_str() == "layout" {
+                                            "A compiled-in keyboard layout."
+                                        } else {
+                                            "A Top Bar setting."
+                                        }
+                                    ),
+                                ),
+                                "Delete" => crate::external::notice(
+                                    "Delete",
+                                    &format!(
+                                        "Deleting \"{target}\" is not included in this build."
+                                    ),
+                                ),
+                                _ => trace!("Context => {action}: {target}"),
+                            }
+                        }
+                    }
+                }
+            });
+
+        let weak = Rc::downgrade(self);
+        let bar = Rc::clone(&self.bar);
+        let _ = topbar_hotkeys::install(move |action| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let before = shell.options();
+            let mut options = before.clone();
+            if shell_options::run_hotkey_action(action, &bar, &mut options) {
+                if !before.output_as_ansi
                     && options.output_as_ansi
                     && !shell_options::confirm_ansi_switch(&options)
                 {
                     options.output_as_ansi = false;
                 }
-                settings::apply(&ui, &options);
-                bar.apply_options(&options);
-                save(menu_path.as_deref(), &options);
+                shell.commit_options(options);
             }
-            command => {
-                if !shell_options::run_common_command(command, &bar, menu_path.as_deref()) {
-                    println!("Menu => {label}");
+        });
+    }
+
+    /// Connects the Top Bar's session callbacks to the shared options record.
+    fn bind_session_callbacks(self: &Rc<Self>) {
+        let mode_shell = Rc::downgrade(self);
+        let output_shell = Rc::downgrade(self);
+        let caps_shell = Rc::downgrade(self);
+        let path = self.path.clone();
+        let layout_path = path.clone();
+        let output_path = path.clone();
+        self.bar.bind_session_callbacks(
+            move |is_bangla| {
+                trace!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
+                let Some(shell) = mode_shell.upgrade() else {
+                    return;
+                };
+                let options = shell.options();
+                if !options.auto_change_input_locale {
+                    return;
                 }
-            }
-        }
-    });
-
-    let context_dialog = dialog.as_weak();
-    let context_bar = Rc::clone(controller);
-    let context_path = path.clone();
-    controller.window().on_context_command(move |action, target, kind| {
-        let Some(ui) = context_dialog.upgrade() else {
-            return;
-        };
-        let command = shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
-        match command {
-            Command::OpensSettings(page) => {
-                ui.set_active_tab(page);
-                let _ = settings::show(&ui);
-            }
-            command => {
-                if !shell_options::run_common_command(command, &context_bar, context_path.as_deref()) {
-                    match action.as_str() {
-                        "Edit" => crate::external::notice(
-                            "Edit",
-                            &format!("\"{target}\" cannot be edited in this build."),
-                        ),
-                        "Export" => crate::external::notice(
-                            "Export",
-                            &format!("Exporting \"{target}\" is not included in this build."),
-                        ),
-                        "Read Description" => crate::external::notice(
-                            "Read Description",
-                            &format!(
-                                "{target}\n\n{}",
-                                if kind.as_str() == "layout" {
-                                    "A compiled-in keyboard layout."
-                                } else {
-                                    "A Top Bar setting."
-                                }
-                            ),
-                        ),
-                        "Delete" => crate::external::notice(
-                            "Delete",
-                            &format!("Deleting \"{target}\" is not included in this build."),
-                        ),
-                        _ => println!("Context => {action}: {target}"),
-                    }
+                shell.bar.note_locale_switch();
+                // An external change (Win+Space, the taskbar flyout) already
+                // moved Windows to this language; echoing it back would fight
+                // the foreground thread.
+                if crate::locale_sync::active_windows_bangla() == Some(is_bangla) {
+                    return;
                 }
-            }
-        }
-    });
-
-    bind_global_hotkeys(controller, &dialog, path);
-
-    Ok(dialog)
-}
-
-/// Connects the Options dialog's capture state and the running bar to the
-/// global keyboard hook.
-///
-/// The hook pauses while a hotkey field is recording so the key combination
-/// reaches the dialog instead of firing the old action.
-fn bind_global_hotkeys(
-    controller: &Rc<AvroTopBarController>,
-    dialog: &SettingsWindow,
-    path: Option<PathBuf>,
-) {
-    let weak_dialog = dialog.as_weak();
-    let weak_bar = Rc::downgrade(controller);
-    let hotkey_path = path;
-    let _ = topbar_hotkeys::install(move |action| {
-        let (Some(bar), Some(ui)) = (weak_bar.upgrade(), weak_dialog.upgrade()) else {
-            return;
-        };
-        let before = settings::collect(&ui);
-        let mut options = before.clone();
-        if shell_options::run_hotkey_action(action, &bar, &mut options) {
-            if !before.output_as_ansi
-                && options.output_as_ansi
-                && !shell_options::confirm_ansi_switch(&options)
-            {
-                options.output_as_ansi = false;
-                bar.apply_options(&options);
-            }
-            settings::apply(&ui, &options);
-            save(hotkey_path.as_deref(), &options);
-        }
-    });
-}
-
-/// Prints what the bar reports, and writes the two events that are options.
-pub fn bind_session(
-    controller: &Rc<AvroTopBarController>,
-    dialog: &SettingsWindow,
-    path: Option<PathBuf>,
-) {
-    let mode_dialog = dialog.as_weak();
-    let enabled = dialog.as_weak();
-    let output_bar = Rc::clone(controller);
-    controller.bind_session_callbacks(
-        move |is_bangla| {
-            println!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
-            if let Some(ui) = mode_dialog.upgrade() {
-                let options = settings::collect(&ui);
                 let _ = crate::system_settings::switch_input_locale(
-                    options.auto_change_input_locale,
+                    true,
                     options.bangla_locale,
                     is_bangla,
                 );
-            }
-        },
-        |layout| println!("Layout => {layout}"),
-        {
-            let enabled = enabled.clone();
-            let path = path.clone();
-            move |unicode| {
-                println!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
-                let Some(ui) = enabled.upgrade() else {
+            },
+            move |layout| {
+                trace!("Layout => {layout}");
+                let Some(entry) = crate::topbar_state::LAYOUTS
+                    .iter()
+                    .find(|entry| entry.label == layout)
+                else {
                     return;
                 };
-                let mut options = settings::collect(&ui);
+                let Some(path) = layout_path.as_deref() else {
+                    return;
+                };
+                let name = if entry.slug == avro_core::dispatch::PHONETIC_LAYOUT_ID {
+                    "Avro Phonetic"
+                } else {
+                    entry.label
+                };
+                if let Err(error) = settings_file::save_layout(path, entry.slug, name) {
+                    eprintln!("Layout was not saved to {}: {error}", path.display());
+                }
+            },
+            move |unicode| {
+                trace!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
+                let Some(shell) = output_shell.upgrade() else {
+                    return;
+                };
+                let mut options = shell.options();
                 let was_ansi = options.output_as_ansi;
-                if !unicode
-                    && !was_ansi
-                    && !shell_options::confirm_ansi_switch(&options)
-                {
+                if !unicode && !was_ansi && !shell_options::confirm_ansi_switch(&options) {
                     // Declined: put the bar's checkbox and state back.
-                    output_bar.apply_options(&options);
+                    shell.bar.apply_options(&options);
                     return;
                 }
                 options.output_as_ansi = !unicode;
-                settings::apply(&ui, &options);
-                save(path.as_deref(), &options);
-            }
-        },
-        {
-            let path = path.clone();
+                shell.apply_options_state(&options);
+                save(output_path.as_deref(), &options);
+            },
             move |ignore_caps| {
-                println!("Ignore CapsLock => {ignore_caps}");
-                let Some(ui) = enabled.upgrade() else {
+                trace!("Ignore CapsLock => {ignore_caps}");
+                let Some(shell) = caps_shell.upgrade() else {
                     return;
                 };
-                let mut options = settings::collect(&ui);
+                let mut options = shell.options();
                 options.ignore_caps_lock = ignore_caps;
-                settings::apply(&ui, &options);
+                shell.apply_options_state(&options);
                 save(path.as_deref(), &options);
-            }
-        },
-    );
+            },
+        );
+    }
 }
 
 /// Writes the state, saying so when it cannot.
@@ -267,6 +454,7 @@ mod tests {
 
     use super::*;
     use crate::settings_file;
+    use crate::topbar_state::TopBarState;
 
     struct Headless {
         window: Rc<MinimalSoftwareWindow>,
@@ -291,14 +479,15 @@ mod tests {
         settings_file::save(&path, &AvroSettingsState::default()).expect("the profile is written");
 
         let bar = Rc::new(AvroTopBarController::new().expect("a bar with no display"));
-        let dialog = attach_inner(&bar, Some(path.clone()), false)
-            .expect("a dialog with no display");
+        let shell =
+            Shell::new_inner(&bar, Some(path.clone()), false).expect("a shell with no display");
+        assert!(!shell.is_settings_open(), "the dialog starts unloaded");
 
         assert!(bar.window().get_suggestion_dictionary());
         bar.window()
             .invoke_menu_command(String::from("Character mode").into());
         assert!(bar.window().get_suggestion_character());
-        assert_eq!(settings::collect(&dialog).phonetic_suggestion_mode, 1);
+        assert_eq!(shell.options().phonetic_suggestion_mode, 1);
         assert_eq!(
             settings_file::load(&path).phonetic_suggestion_mode,
             1,
@@ -309,67 +498,105 @@ mod tests {
         bar.window()
             .invoke_menu_command(String::from("Automatically fix Chandrabindu position").into());
         assert!(!bar.window().get_auto_fix_chandra());
-        assert!(!settings::collect(&dialog).auto_fix_chandra_position);
+        assert!(!shell.options().auto_fix_chandra_position);
         assert!(!settings_file::load(&path).auto_fix_chandra_position);
 
+        // A menu entry that opens Settings creates the dialog on demand.
         bar.window()
             .invoke_menu_command(String::from("Fixed Keyboard Layout Options").into());
-        assert_eq!(dialog.get_active_tab(), shell_options::FIXED);
+        assert!(shell.is_settings_open());
+        assert_eq!(
+            shell.with_settings(|ui| ui.get_active_tab()),
+            Some(shell_options::FIXED)
+        );
 
-        dialog.set_active_tab(0);
         bar.window()
             .invoke_menu_command(String::from("Edit/Import Auto Correct entries...").into());
-        assert_eq!(dialog.get_active_tab(), shell_options::PHONETIC);
+        assert_eq!(
+            shell.with_settings(|ui| ui.get_active_tab()),
+            Some(shell_options::PHONETIC)
+        );
 
-        let mut options = settings::collect(&dialog);
-        options.ignore_caps_lock = false;
-        settings::apply(&dialog, &options);
-        bar.apply_options(&options);
+        shell
+            .with_settings(|ui| {
+                let mut options = settings::collect(ui);
+                options.ignore_caps_lock = false;
+                settings::apply(ui, &options);
+                options
+            })
+            .expect("dialog open");
+        assert!(bar.window().get_ignore_capslock());
+        bar.window()
+            .invoke_menu_command(String::from("Ignore Caps Lock for Bangla typing").into());
         assert!(!bar.window().get_ignore_capslock());
 
         // Transparency reaches the bar as the dialog's 0-255 level directly.
+        let mut options = shell.options();
         options.semi_transparent = true;
         options.transparency_level = 120.0;
-        settings::apply(&dialog, &options);
-        bar.apply_options(&options);
+        shell.commit_options(options);
+        assert_eq!(
+            shell.with_settings(|ui| settings::collect(ui).transparency_level),
+            Some(120.0)
+        );
         assert_eq!(bar.window().get_transparency_level(), 120);
         assert!(bar.window().get_semi_transparent());
 
-        // Capturing a hotkey writes the dialog field; Esc restores the value
-        // from before capture; a conflict asks, and Yes clears the other field.
-        settings::apply_capture_commit(&dialog, 1, "F12", "None", |_, _| true);
-        assert_eq!(settings::collect(&dialog).hotkey_mode_switch, "F12");
-        settings::apply_capture_commit(&dialog, 2, "F12", "None", |_, _| false);
-        let collected = settings::collect(&dialog);
-        assert_eq!(collected.hotkey_output_toggle, "F8");
-        assert_eq!(collected.hotkey_mode_switch, "F12");
-        settings::apply_capture_commit(&dialog, 2, "F12", "None", |new, name| {
-            assert_eq!(new, "F12");
-            assert_eq!(name, "Keyboard Mode Switch");
-            true
-        });
-        let collected = settings::collect(&dialog);
-        assert_eq!(collected.hotkey_output_toggle, "F12");
-        assert_eq!(collected.hotkey_mode_switch, "");
-        settings::apply_capture_commit(&dialog, 3, "F5", "F7", |_, _| true);
-        assert_eq!(settings::collect(&dialog).hotkey_spell_checker, "F5");
-        settings::apply_capture_commit(&dialog, 3, "", "F7", |_, _| true);
-        assert_eq!(settings::collect(&dialog).hotkey_spell_checker, "F7");
+        // Capturing a hotkey writes the dialog field; the field stops capturing
+        // on every outcome; Esc restores the value from before capture; a
+        // conflict asks, and Yes clears the other field.
+        shell
+            .with_settings(|ui| {
+                ui.set_capturing_hotkey(1);
+                settings::apply_capture_commit(ui, 1, "F12", "None", |_, _| true);
+                assert_eq!(settings::collect(ui).hotkey_mode_switch, "F12");
+                assert_eq!(ui.get_capturing_hotkey(), 0);
+                ui.set_capturing_hotkey(2);
+                settings::apply_capture_commit(ui, 2, "F12", "None", |_, _| false);
+                let collected = settings::collect(ui);
+                assert_eq!(collected.hotkey_output_toggle, "F8");
+                assert_eq!(collected.hotkey_mode_switch, "F12");
+                assert_eq!(ui.get_capturing_hotkey(), 0);
+                ui.set_capturing_hotkey(2);
+                settings::apply_capture_commit(ui, 2, "F12", "None", |new, name| {
+                    assert_eq!(new, "F12");
+                    assert_eq!(name, "Keyboard Mode Switch");
+                    true
+                });
+                let collected = settings::collect(ui);
+                assert_eq!(collected.hotkey_output_toggle, "F12");
+                assert_eq!(collected.hotkey_mode_switch, "");
+                assert_eq!(ui.get_capturing_hotkey(), 0);
+                ui.set_capturing_hotkey(3);
+                settings::apply_capture_commit(ui, 3, "F5", "F7", |_, _| true);
+                assert_eq!(settings::collect(ui).hotkey_spell_checker, "F5");
+                assert_eq!(ui.get_capturing_hotkey(), 0);
+                ui.set_capturing_hotkey(3);
+                settings::apply_capture_commit(ui, 3, "", "F7", |_, _| true);
+                assert_eq!(settings::collect(ui).hotkey_spell_checker, "F7");
+                assert_eq!(ui.get_capturing_hotkey(), 0);
 
-        // Applying saves the captured hotkeys and reports it.
-        dialog.invoke_apply_settings();
-        assert_eq!(dialog.get_status_text(), "Settings saved.");
+                // Applying saves the captured hotkeys and reports it.
+                ui.invoke_apply_settings();
+                assert_eq!(ui.get_status_text(), "Settings saved.");
+            })
+            .expect("dialog open");
         let saved = settings_file::load(&path);
         assert_eq!(saved.hotkey_output_toggle, "F12");
         assert_eq!(saved.hotkey_mode_switch, "");
+        assert_eq!(shell.options().hotkey_output_toggle, "F12");
+        assert_eq!(shell.options().hotkey_mode_switch, "");
 
         // The menu shortcuts show the configured text when the option is on.
         bar.window()
             .invoke_menu_command(String::from("Options...").into());
-        assert_eq!(dialog.get_active_tab(), shell_options::GENERAL);
+        assert_eq!(
+            shell.with_settings(|ui| ui.get_active_tab()),
+            Some(shell_options::GENERAL)
+        );
 
         // A global hotkey action changes the same record and the bar.
-        let mut options = settings::collect(&dialog);
+        let mut options = shell.options();
         options.output_as_ansi = false;
         assert!(shell_options::run_hotkey_action(
             crate::topbar_hotkeys::HotkeyAction::AnsiMode,
@@ -385,14 +612,43 @@ mod tests {
         assert_eq!(bar.window().get_ansi_encoding(), 1);
         assert_eq!(settings_file::load_ansi_encoding(&path), 1);
 
-        // Cancel throws away unapplied edits and releases capture.
-        let mut unsaved = settings::collect(&dialog);
-        unsaved.show_preview_window = false;
-        settings::apply(&dialog, &unsaved);
-        dialog.set_capturing_hotkey(3);
-        dialog.invoke_cancel_clicked();
-        assert!(settings::collect(&dialog).show_preview_window);
-        assert_eq!(dialog.get_capturing_hotkey(), 0);
+        // Picking a layout in the Top Bar menu updates the bar and persists the
+        // slug the hook and TSF hot-reload into their sessions.
+        bar.select_layout("Bijoy Layout");
+        assert_eq!(bar.window().get_active_layout(), "Bijoy Layout");
+        let choice = settings_file::load_layout(&path);
+        assert_eq!(choice.id, "bijoy-layout");
+        assert_eq!(choice.name, "Bijoy Layout");
+        let mut restored = TopBarState::new();
+        restored.select_layout_id(&choice.id, &choice.name);
+        assert_eq!(restored.active_layout, "Bijoy Layout");
+
+        // Cancel throws away unapplied edits, releases capture and drops the
+        // dialog; opening Settings again shows the saved values.
+        let original_preview = shell.options().show_preview_window;
+        shell
+            .with_settings(|ui| {
+                let mut unsaved = settings::collect(ui);
+                unsaved.show_preview_window = !original_preview;
+                settings::apply(ui, &unsaved);
+                ui.set_capturing_hotkey(3);
+                ui.invoke_cancel_clicked();
+            })
+            .expect("dialog open");
+        assert!(!shell.is_settings_open(), "Cancel must release the dialog");
+        assert_eq!(shell.options().show_preview_window, original_preview);
+        shell.open_settings(0).expect("dialog reopens");
+        shell
+            .with_settings(|ui| {
+                assert_eq!(settings::collect(ui).show_preview_window, original_preview);
+                assert_eq!(ui.get_capturing_hotkey(), 0);
+                ui.invoke_ok_clicked();
+            })
+            .expect("dialog open");
+        assert!(
+            !shell.is_settings_open(),
+            "Ok must release the dialog as well"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -26,9 +26,12 @@ fn next_alpha(current: u8, target: u8) -> u8 {
     }
 }
 
+/// The alpha being stepped and the timer that steps it.
+type Fade = (Rc<Cell<u8>>, Rc<slint::Timer>);
+
 thread_local! {
     /// The fade in progress, kept alive until its last step has run.
-    static ACTIVE: RefCell<Option<(Rc<Cell<u8>>, Rc<slint::Timer>)>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<Fade>> = const { RefCell::new(None) };
 }
 
 /// Shows a window and fades it in when it was not visible before.
@@ -167,33 +170,29 @@ mod imp {
         let timer = Rc::new(slint::Timer::default());
         let weak = Rc::downgrade(&timer);
         let step_alpha = Rc::clone(&alpha);
-        timer.start(
-            slint::TimerMode::Repeated,
-            FADE_STEP_INTERVAL,
-            move || {
-                let next = next_alpha(step_alpha.get(), 255);
-                step_alpha.set(next);
-                let _ = apply(title, next);
-                if next == 255 {
-                    if let Some(timer) = weak.upgrade() {
-                        timer.stop();
-                    }
-                    // Drop the timer after its callback has returned.
-                    let mine = Rc::clone(&step_alpha);
-                    slint::Timer::single_shot(Duration::ZERO, move || {
-                        ACTIVE.with(|slot| {
-                            let mut slot = slot.borrow_mut();
-                            if slot
-                                .as_ref()
-                                .is_some_and(|(alpha, _)| Rc::ptr_eq(alpha, &mine))
-                            {
-                                slot.take();
-                            }
-                        });
-                    });
+        timer.start(slint::TimerMode::Repeated, FADE_STEP_INTERVAL, move || {
+            let next = next_alpha(step_alpha.get(), 255);
+            step_alpha.set(next);
+            let _ = apply(title, next);
+            if next == 255 {
+                if let Some(timer) = weak.upgrade() {
+                    timer.stop();
                 }
-            },
-        );
+                // Drop the timer after its callback has returned.
+                let mine = Rc::clone(&step_alpha);
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    ACTIVE.with(|slot| {
+                        let mut slot = slot.borrow_mut();
+                        if slot
+                            .as_ref()
+                            .is_some_and(|(alpha, _)| Rc::ptr_eq(alpha, &mine))
+                        {
+                            slot.take();
+                        }
+                    });
+                });
+            }
+        });
         ACTIVE.with(|slot| *slot.borrow_mut() = Some((alpha, timer)));
     }
 }

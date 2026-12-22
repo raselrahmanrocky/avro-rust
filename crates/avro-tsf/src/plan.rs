@@ -10,10 +10,12 @@
 //! [`Edit::erase`] is already in **UTF-16 code units**, which is exactly TSF's
 //! unit, so the plan copies it and never recomputes it from the insert.
 //!
-//! A plan that would erase outside the composition is an error rather than a
+//! A plan that would erase past an open composition is an error rather than a
 //! silent clamp. The contract says the engine's erases are within the
 //! composition; letting the range reach past it would delete text the user
-//! already committed, which is worse than a visible failure.
+//! already committed, which is worse than a visible failure. A fixed layout has
+//! no composition, so its edit is planned by [`plan_fixed`] and applied by the
+//! shell to the selection range.
 
 use std::fmt;
 
@@ -97,8 +99,10 @@ impl std::error::Error for PlanError {}
 /// Turns one edit and the current composition length into a range plan.
 ///
 /// `composition` is the number of UTF-16 units the open composition holds, or
-/// `0` when there is none. The returned [`RangePlan::erase`] is never larger
-/// than it.
+/// `0` when there is none. With an open composition the returned
+/// [`RangePlan::erase`] is never larger than it; with `0` a fixed layout's
+/// erase-before-caret edit is allowed and the shell applies it through the
+/// selection range.
 ///
 /// The composition action follows the edit's two flags:
 ///
@@ -110,7 +114,7 @@ impl std::error::Error for PlanError {}
 /// * neither flag means the engine is done with the composition, so an open one
 ///   ends while the key itself goes on to the host ([`RangePlan::pass_to_host`]).
 pub fn plan(edit: &Edit, composition: u32) -> Result<RangePlan, PlanError> {
-    if edit.erase > composition {
+    if composition > 0 && edit.erase > composition {
         return Err(PlanError::EraseOutsideComposition {
             erase: edit.erase,
             composition,
@@ -141,6 +145,24 @@ pub fn plan(edit: &Edit, composition: u32) -> Result<RangePlan, PlanError> {
         composition,
         pass_to_host: !edit.swallow,
     })
+}
+
+/// Turns a fixed layout edit into a range plan with no composition at all.
+///
+/// A fixed layout types straight into the document: its edits are immediate
+/// insertions and stateful replacements (`erase` units before the caret, then
+/// `insert`). The shell applies them to the selection range with
+/// `ITfRange::ShiftStart`, falling back to the host when the range refuses to
+/// move back. The erase is not bounded by a composition because a fixed layout
+/// keeps none.
+#[must_use]
+pub fn plan_fixed(edit: &Edit) -> RangePlan {
+    RangePlan {
+        erase: edit.erase,
+        insert: edit.insert.clone(),
+        composition: CompositionAction::None,
+        pass_to_host: !edit.swallow,
+    }
 }
 
 /// Makes a plan that removes the whole visible composition.
@@ -266,5 +288,34 @@ mod tests {
             error.to_string(),
             "edit erases 3 UTF-16 units but the composition holds 1"
         );
+    }
+
+    #[test]
+    fn a_fixed_layout_edit_replaces_before_the_caret_without_a_composition() {
+        // No composition: the erase reaches into host text, which the TSF
+        // shell does with GetSelection + ShiftStart instead of a composition.
+        let plan = plan_fixed(&Edit::replace(3, "ক"));
+        assert_eq!(plan.erase, 3);
+        assert_eq!(plan.insert, "ক");
+        assert_eq!(plan.composition, CompositionAction::None);
+        assert!(!plan.pass_to_host);
+        assert!(plan.replaces_text());
+    }
+
+    #[test]
+    fn a_fixed_layout_swallowed_noop_consumes_the_key_without_text() {
+        let plan = plan_fixed(&Edit::swallow());
+        assert_eq!(plan.erase, 0);
+        assert!(plan.insert.is_empty());
+        assert_eq!(plan.composition, CompositionAction::None);
+        assert!(!plan.pass_to_host);
+        assert!(!plan.replaces_text());
+    }
+
+    #[test]
+    fn a_fixed_layout_noop_passes_the_key_to_the_host() {
+        let plan = plan_fixed(&Edit::noop());
+        assert_eq!(plan.composition, CompositionAction::None);
+        assert!(plan.pass_to_host);
     }
 }

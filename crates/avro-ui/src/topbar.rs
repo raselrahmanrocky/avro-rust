@@ -19,6 +19,7 @@
 
 #![allow(missing_docs)]
 
+use crate::locale_sync::LocaleFollower;
 use crate::topbar_cursor;
 use crate::topbar_hint::{HINT_HIDE_PAUSE_MS, HINT_PAUSE_MS, HintWindow};
 use crate::topbar_position::{self, BarPosition, TopBarSettings};
@@ -61,11 +62,11 @@ type LayoutCommands = RefCell<Option<Box<dyn Fn(&str, &str)>>>;
 
 /// Fade state from `uTopBar.TransparencyTimerTimer` (`docs/DECISIONS.md` R-D53).
 ///
-/// The original polls every 10 ms. While the pointer is inside its window, the
-/// bar is foreground, or a menu is open, the bar stays opaque and resets its
-/// idle clock. When it has been idle for five seconds it fades down to
-/// `TopBarTransparencyLevel` in 50-alpha steps; entering again fades back up to
-/// 255 the same way.
+/// The original polls every 10 ms. This implementation keeps the same five
+/// second idle fade and 50 ms fade steps, but schedules each wake for when it is
+/// needed: a fade step wakes at its due time, an open menu is polled for
+/// outside clicks, and an idle visible bar checks activity only a few times a
+/// second. While the bar is hidden in the tray nothing is scheduled at all.
 #[derive(Debug, Clone, Copy)]
 struct Transparency {
     /// The alpha currently shown.
@@ -84,6 +85,10 @@ struct Transparency {
     hovered: bool,
     /// Mouse buttons at the previous poll, for outside-click menu dismissal.
     buttons: [bool; 3],
+    /// When the bar last saw user activity, for the one-shot idle trim.
+    idle_since: Option<Instant>,
+    /// Whether the idle working set was already trimmed this idle period.
+    idle_trimmed: bool,
 }
 
 impl Default for Transparency {
@@ -97,22 +102,124 @@ impl Default for Transparency {
             applied: None,
             hovered: false,
             buttons: [false; 3],
+            idle_since: None,
+            idle_trimmed: false,
         }
     }
 }
 
-/// The original's `TransparencyTimer.Interval` is 10 ms.
+/// The original's `TransparencyTimer.Interval` is 10 ms; it is only used while
+/// waiting for the native window to accept its first alpha.
 const TRANSPARENCY_TICK: Duration = Duration::from_millis(10);
 /// The original sleeps 50 ms between `AlphaBlendValue` steps.
 const FADE_STEP_INTERVAL: Duration = Duration::from_millis(50);
 /// The original fades down only after five idle seconds.
 const IDLE_FADE_AFTER: Duration = Duration::from_secs(5);
+/// How often an open menu checks for a click outside the bar.
+const MENU_POLL_TICK: Duration = Duration::from_millis(20);
+/// How often per-window mode memory checks the foreground window.
+const PER_WINDOW_TICK: Duration = Duration::from_millis(100);
+/// How often the visible idle bar looks for a foreground/pointer change.
+const IDLE_TICK: Duration = Duration::from_millis(250);
+
+/// Asks Windows to page out the idle bar's working set.
+///
+/// The pages stay in standby memory, so the next interaction faults them back
+/// quickly, while an idle bar stops occupying physical RAM.
+fn trim_idle_working_set() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+        }
+        // SAFETY: the current-process pseudo handle is valid for this call and
+        // `usize::MAX` asks Windows to trim as much of the working set as it can.
+        let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    }
+}
+
+/// The shared pieces the fade scheduler callback needs.
+#[derive(Clone)]
+struct TransparencyLoop {
+    ui_weak: slint::Weak<AvroTopBar>,
+    transparency: Rc<Cell<Transparency>>,
+    state: Rc<RefCell<TopBarState>>,
+    window_modes: Rc<RefCell<WindowModes>>,
+    locale_follower: Rc<RefCell<LocaleFollower>>,
+    locale_follow: Rc<Cell<bool>>,
+    visible: Rc<Cell<bool>>,
+    generation: Rc<Cell<u64>>,
+}
+
+/// When the next fade/activity tick is due.
+fn next_transparency_delay(
+    ui: &AvroTopBar,
+    transparency: &Cell<Transparency>,
+    window_modes: &Rc<RefCell<WindowModes>>,
+) -> Duration {
+    if ui.get_open_menu() != 0 || ui.get_context_open() {
+        return MENU_POLL_TICK;
+    }
+    let state = transparency.get();
+    if let Some(due) = state.next_step {
+        let remaining = due.saturating_duration_since(Instant::now());
+        return remaining.max(Duration::from_millis(1));
+    }
+    if state.applied != Some(state.alpha) {
+        return TRANSPARENCY_TICK;
+    }
+    if window_modes.borrow().is_per_window() {
+        return PER_WINDOW_TICK;
+    }
+    IDLE_TICK
+}
+
+/// Rearms the loop after a Slint event woke the bar, replacing older ticks.
+fn rearm_transparency_loop(ui: &AvroTopBar, parts: &TransparencyLoop) {
+    if !parts.visible.get() {
+        return;
+    }
+    let token = parts.generation.get().wrapping_add(1);
+    parts.generation.set(token);
+    let delay = next_transparency_delay(ui, &parts.transparency, &parts.window_modes);
+    schedule_transparency_tick(parts.clone(), token, delay);
+}
+
+/// Schedules one tick of the fade loop, replacing any older generation.
+fn schedule_transparency_tick(parts: TransparencyLoop, token: u64, delay: Duration) {
+    slint::Timer::single_shot(delay, move || {
+        if !parts.visible.get() || parts.generation.get() != token {
+            return;
+        }
+        let Some(ui) = parts.ui_weak.upgrade() else {
+            return;
+        };
+        let now = Instant::now();
+        tick_transparency(&ui, &parts.transparency, now);
+        sync_window_mode(&ui, &parts.state, &parts.window_modes);
+        sync_locale_from_windows(
+            &ui,
+            &parts.state,
+            &parts.window_modes,
+            &parts.locale_follower,
+            parts.locale_follow.get(),
+        );
+        if !parts.visible.get() || parts.generation.get() != token {
+            return;
+        }
+        let delay = next_transparency_delay(&ui, &parts.transparency, &parts.window_modes);
+        schedule_transparency_tick(parts, token, delay);
+    });
+}
 
 /// One timer tick of the original's `TransparencyTimerTimer`.
 fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: Instant) {
     let mut state = transparency.get();
     let fade = ui.get_semi_transparent();
     let level = u8::try_from(ui.get_transparency_level().clamp(0, 255)).unwrap_or(80);
+    crate::window_mode::observe_foreground();
     let presence = crate::topbar_transparency::presence();
     let hooked_click = crate::topbar_transparency::take_click();
     let buttons = crate::topbar_transparency::mouse_buttons().unwrap_or([false; 3]);
@@ -137,11 +244,14 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
         state.enable_time = Some(now);
     }
 
-    let active_now = if !fade {
-        true
-    } else {
-        state.hovered || menu || presence.is_some_and(|p| p.inside || p.foreground)
-    };
+    let interacting = state.hovered || menu || presence.is_some_and(|p| p.inside || p.foreground);
+    let active_now = if !fade { true } else { interacting };
+    if interacting {
+        state.idle_since = None;
+        state.idle_trimmed = false;
+    } else if state.idle_since.is_none() {
+        state.idle_since = Some(now);
+    }
 
     if active_now {
         state.enable_time = Some(now);
@@ -181,6 +291,19 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
 
     if state.applied != Some(state.alpha) && crate::topbar_transparency::apply(state.alpha) {
         state.applied = Some(state.alpha);
+        crate::topbar_transparency::release_foreground_to_app();
+    }
+    let settled_idle = !interacting
+        && state.alpha == state.target
+        && state.applied == Some(state.alpha)
+        && state
+            .idle_since
+            .is_some_and(|since| now.duration_since(since) >= IDLE_FADE_AFTER);
+    if settled_idle && !state.idle_trimmed {
+        state.idle_trimmed = true;
+        transparency.set(state);
+        trim_idle_working_set();
+        return;
     }
     transparency.set(state);
 }
@@ -192,10 +315,10 @@ fn sync_window_mode(
     state: &Rc<RefCell<TopBarState>>,
     modes: &Rc<RefCell<WindowModes>>,
 ) {
+    let foreground = crate::window_mode::foreground_app_window();
     if !modes.borrow().is_per_window() {
         return;
     }
-    let foreground = crate::window_mode::foreground_app_window();
     let current_mode = ui.get_is_bangla();
     let wanted = modes.borrow_mut().sync(foreground, current_mode);
     if let Some(wanted) = wanted
@@ -205,6 +328,36 @@ fn sync_window_mode(
         state.borrow_mut().is_bangla = wanted;
         ui.invoke_mode_toggled(wanted);
     }
+}
+
+/// Follows a language change made in Windows (Win+Space or the taskbar flyout)
+/// back into the Top Bar.
+fn sync_locale_from_windows(
+    ui: &AvroTopBar,
+    state: &Rc<RefCell<TopBarState>>,
+    modes: &Rc<RefCell<WindowModes>>,
+    follower: &Rc<RefCell<LocaleFollower>>,
+    enabled: bool,
+) {
+    let current_mode = ui.get_is_bangla();
+    let now = Instant::now();
+    if !enabled {
+        // Clear any pending candidate while the option is off.
+        let _ = follower.borrow_mut().observe(None, current_mode, now);
+        return;
+    }
+    let observed = crate::locale_sync::active_windows_bangla();
+    let Some(wanted) = follower.borrow_mut().observe(observed, current_mode, now) else {
+        return;
+    };
+    if wanted == current_mode {
+        return;
+    }
+    let foreground = crate::window_mode::foreground_app_window();
+    modes.borrow_mut().remember(foreground, wanted);
+    ui.set_is_bangla(wanted);
+    state.borrow_mut().is_bangla = wanted;
+    ui.invoke_mode_toggled(wanted);
 }
 
 /// How many times the fade retries while the native window is still being made.
@@ -423,13 +576,19 @@ pub struct AvroTopBarController {
     hint: Rc<HintState>,
     /// The mode-switch key the mode button's hint names.
     mode_key: Rc<RefCell<String>>,
-    /// The fade state and its 10 ms polling timer.
+    /// The fade state and its adaptive wake schedule.
     transparency: Rc<Cell<Transparency>>,
-    transparency_timer: slint::Timer,
+    transparency_visible: Rc<Cell<bool>>,
+    transparency_generation: Rc<Cell<u64>>,
     /// What the X button does: `0` tray, `1` exit, `2` show the exit menu.
     close_button_mode: Rc<Cell<i32>>,
     /// Per-window keyboard mode memory for the Global output page's scope.
     window_modes: Rc<RefCell<WindowModes>>,
+    /// Debounces the foreground application's Windows input language and
+    /// ignores the settling window after Avro's own switches.
+    locale_follower: Rc<RefCell<LocaleFollower>>,
+    /// Whether "Automatically change Input Locale/Input Language" is on.
+    locale_follow: Rc<Cell<bool>>,
 }
 
 impl AvroTopBarController {
@@ -488,9 +647,12 @@ impl AvroTopBarController {
             hint: Rc::new(HintState::new()),
             mode_key: Rc::new(RefCell::new(String::from("F9"))),
             transparency: Rc::new(Cell::new(Transparency::default())),
-            transparency_timer: slint::Timer::default(),
+            transparency_visible: Rc::new(Cell::new(false)),
+            transparency_generation: Rc::new(Cell::new(0)),
             close_button_mode: Rc::new(Cell::new(2)),
             window_modes: Rc::new(RefCell::new(WindowModes::default())),
+            locale_follower: Rc::new(RefCell::new(LocaleFollower::default())),
+            locale_follow: Rc::new(Cell::new(false)),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
@@ -502,22 +664,47 @@ impl AvroTopBarController {
         Ok(controller)
     }
 
-    /// Starts the 10 ms fade timer, matching the original's `TransparencyTimer`.
-    /// The timer also retries the first alpha apply until Slint has mapped the
-    /// native window.
+    /// Starts the fade scheduler, matching the original's `TransparencyTimer`.
+    /// It retries the first alpha apply until Slint has mapped the native
+    /// window, then wakes only when the fade, a menu or idle activity needs it.
     fn start_transparency(&self) {
         self.refresh_transparency();
-        let weak = self.ui.as_weak();
-        let transparency = Rc::clone(&self.transparency);
-        let state = Rc::clone(&self.state);
-        let window_modes = Rc::clone(&self.window_modes);
-        self.transparency_timer
-            .start(slint::TimerMode::Repeated, TRANSPARENCY_TICK, move || {
-                if let Some(ui) = weak.upgrade() {
-                    tick_transparency(&ui, &transparency, Instant::now());
-                    sync_window_mode(&ui, &state, &window_modes);
-                }
-            });
+        self.resume_transparency();
+    }
+
+    fn loop_parts(&self) -> TransparencyLoop {
+        TransparencyLoop {
+            ui_weak: self.ui.as_weak(),
+            transparency: Rc::clone(&self.transparency),
+            state: Rc::clone(&self.state),
+            window_modes: Rc::clone(&self.window_modes),
+            locale_follower: Rc::clone(&self.locale_follower),
+            locale_follow: Rc::clone(&self.locale_follow),
+            visible: Rc::clone(&self.transparency_visible),
+            generation: Rc::clone(&self.transparency_generation),
+        }
+    }
+
+    /// Shows the loop and schedules its next wake.
+    fn resume_transparency(&self) {
+        self.transparency_visible.set(true);
+        let parts = self.loop_parts();
+        let token = parts.generation.get().wrapping_add(1);
+        parts.generation.set(token);
+        let delay = next_transparency_delay(&self.ui, &self.transparency, &self.window_modes);
+        schedule_transparency_tick(parts, token, delay);
+    }
+
+    /// Stops scheduling ticks while the bar is hidden in the tray.
+    fn pause_transparency(&self) {
+        self.transparency_visible.set(false);
+        let token = self.transparency_generation.get().wrapping_add(1);
+        self.transparency_generation.set(token);
+    }
+
+    fn rearm_transparency(&self) {
+        let parts = self.loop_parts();
+        rearm_transparency_loop(&self.ui, &parts);
     }
 
     /// The window, so a shell can position it or close it.
@@ -758,23 +945,23 @@ impl AvroTopBarController {
         // The fade: Slint's hover and menu reports wake the timer at once, while
         // the timer itself reads the real cursor and foreground window the way
         // the original does.
-        let weak = self.ui.as_weak();
-        let transparency = Rc::clone(&self.transparency);
+        let parts = self.loop_parts();
         self.ui.on_hover_changed(move |hovered| {
-            let mut state = transparency.get();
+            let mut state = parts.transparency.get();
             state.hovered = hovered;
-            transparency.set(state);
-            if let Some(ui) = weak.upgrade() {
-                tick_transparency(&ui, &transparency, Instant::now());
+            parts.transparency.set(state);
+            if let Some(ui) = parts.ui_weak.upgrade() {
+                tick_transparency(&ui, &parts.transparency, Instant::now());
+                rearm_transparency_loop(&ui, &parts);
             }
         });
-        let weak = self.ui.as_weak();
-        let transparency = Rc::clone(&self.transparency);
+        let parts = self.loop_parts();
         let hint = Rc::clone(&self.hint);
         self.ui.on_menu_changed(move |open| {
             hint.set_menu_open(open);
-            if let Some(ui) = weak.upgrade() {
-                tick_transparency(&ui, &transparency, Instant::now());
+            if let Some(ui) = parts.ui_weak.upgrade() {
+                tick_transparency(&ui, &parts.transparency, Instant::now());
+                rearm_transparency_loop(&ui, &parts);
             }
         });
 
@@ -815,12 +1002,20 @@ impl AvroTopBarController {
     /// the bar's option properties are written.
     pub fn apply_options(&self, options: &crate::settings_file::DialogSettings) {
         *self.mode_key.borrow_mut() = crate::hotkey::display_setting(&options.hotkey_mode_switch);
+        self.locale_follow.set(options.auto_change_input_locale);
         {
             let mut state = self.state.borrow_mut();
             state.output_unicode = !options.output_as_ansi;
             state.ignore_capslock = options.ignore_caps_lock;
         }
         crate::shell_options::apply_to_bar(options, self);
+    }
+
+    /// Tells the language follower that Avro is switching Windows' input
+    /// language, so the report of the old language while the request settles is
+    /// not treated as an external change.
+    pub fn note_locale_switch(&self) {
+        self.locale_follower.borrow_mut().suppress(Instant::now());
     }
 
     /// Flips the keyboard mode as the mode button and the mode hotkey do.
@@ -836,6 +1031,18 @@ impl AvroTopBarController {
         if self.state.borrow_mut().select_layout(label) {
             self.push_state();
             self.ui.invoke_layout_selected(SharedString::from(label));
+        }
+    }
+
+    /// Shows the layout saved in the settings file without firing the
+    /// selection callback, so startup does not rewrite the file.
+    pub fn sync_layout(&self, id: &str, name: &str) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            state.select_layout_id(id, name)
+        };
+        if changed {
+            self.push_state();
         }
     }
 
@@ -872,6 +1079,8 @@ impl AvroTopBarController {
         self.ui.set_open_menu(0);
         self.ui.set_context_open(false);
         let _ = self.ui.hide();
+        self.pause_transparency();
+        trim_idle_working_set();
         if let Some(path) = settings_file() {
             let _ = crate::settings_file::save_last_ui_bar(&path, false);
         }
@@ -879,6 +1088,7 @@ impl AvroTopBarController {
 
     /// Shows the bar again from the system tray.
     pub fn show_bar(&self) {
+        crate::window_mode::observe_foreground();
         let _ = self.ui.show();
         // The bar comes back as a new native window (the backend throws the old
         // one away when it is hidden, so the software renderer starts with an
@@ -887,8 +1097,11 @@ impl AvroTopBarController {
         // the window to exist, and the cursor retries until it does.
         let mut state = self.transparency.get();
         state.applied = None;
+        state.idle_since = None;
+        state.idle_trimmed = false;
         self.transparency.set(state);
         tick_transparency(&self.ui, &self.transparency, Instant::now());
+        self.resume_transparency();
         install_cursor_until_ready(ALPHA_TRIES);
         if let Some(path) = settings_file() {
             let _ = crate::settings_file::save_last_ui_bar(&path, true);
@@ -919,6 +1132,9 @@ impl AvroTopBarController {
         state.applied = None;
         self.transparency.set(state);
         tick_transparency(&self.ui, &self.transparency, now);
+        if self.transparency_visible.get() {
+            self.rearm_transparency();
+        }
     }
 
     /// Wires the four settings the bar can change.
@@ -937,6 +1153,7 @@ impl AvroTopBarController {
         let state = Rc::clone(&self.state);
         self.ui.on_mode_toggled(move |is_bangla| {
             state.borrow_mut().is_bangla = is_bangla;
+            avro_ipc::publish_keyboard_mode(is_bangla);
             on_mode_toggle(is_bangla);
         });
         let state = Rc::clone(&self.state);
@@ -1023,6 +1240,7 @@ impl AvroTopBarController {
     ///
     /// [`slint::PlatformError`] when the backend cannot run.
     pub fn run(&self) -> Result<(), slint::PlatformError> {
+        crate::window_mode::observe_foreground();
         self.ui.show()?;
         slint::run_event_loop_until_quit()
     }

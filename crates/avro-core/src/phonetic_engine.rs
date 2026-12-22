@@ -23,6 +23,8 @@
 use avro_layout::{Layout, LayoutError, LayoutId};
 
 use crate::chars::{B_HASANTA, B_R, is_pure_consonant};
+use crate::settings::PhoneticSettings;
+use crate::studio_phonetic::StudioPhoneticTranslator;
 use crate::typing::{
     AnsiMapping, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, diff, is_caret_moving_key,
     is_ignorable_modifier_key,
@@ -48,6 +50,7 @@ const VK_DECIMAL: u32 = 0x6E;
 pub struct PhoneticEngine {
     state: State,
     settings: TypingSettings,
+    phonetic: PhoneticSettings,
     mapping: AnsiMapping,
     /// The ASCII keys typed since the word began (`EnglishT`).
     keys: String,
@@ -57,6 +60,8 @@ pub struct PhoneticEngine {
     /// The same word as the shell has it: `shown` in Unicode mode, the Bijoy
     /// bytes in ANSI mode. Edits are differences of this string.
     screen: String,
+    /// Translator for a studio-built phonetic layout, if this is one.
+    studio: Option<StudioPhoneticTranslator>,
 }
 
 impl Default for PhoneticEngine {
@@ -72,16 +77,23 @@ impl PhoneticEngine {
     /// A fresh engine on `layout`, Unicode output, default settings.
     #[must_use]
     pub fn new(layout: Layout) -> Self {
+        let studio = layout
+            .studio
+            .as_ref()
+            .filter(|studio| studio.engine == avro_layout::StudioEngine::Phonetic)
+            .map(|studio| StudioPhoneticTranslator::new(&studio.phonetic));
         Self {
             state: State {
                 layout: layout.id,
                 ..State::default()
             },
             settings: TypingSettings::default(),
+            phonetic: PhoneticSettings::default(),
             mapping: AnsiMapping::builtin(),
             keys: String::new(),
             shown: String::new(),
             screen: String::new(),
+            studio,
         }
     }
 
@@ -107,6 +119,17 @@ impl PhoneticEngine {
     #[must_use]
     pub fn settings(&self) -> TypingSettings {
         self.settings
+    }
+
+    /// Replaces the phonetic options (candidate sources, commit keys).
+    pub fn set_phonetic_settings(&mut self, phonetic: PhoneticSettings) {
+        self.phonetic = phonetic;
+    }
+
+    /// The phonetic options in force.
+    #[must_use]
+    pub fn phonetic_settings(&self) -> PhoneticSettings {
+        self.phonetic
     }
 
     /// Installs an ANSI mapping (R-D21). The phonetic path converts whole words
@@ -136,13 +159,20 @@ impl PhoneticEngine {
     /// when it repaints.
     #[must_use]
     pub fn suggestion(&self, options: &crate::SuggestionOptions<'_>) -> crate::Suggestion {
-        crate::suggestion::suggest(&self.keys, options)
+        crate::suggestion::suggest_with_phonetic(&self.keys, self.translated(), options)
+    }
+
+    fn translated(&self) -> String {
+        match &self.studio {
+            Some(translator) => translator.translate(&self.keys),
+            None => avro_phonetic::translate(&self.keys),
+        }
     }
 
     /// The text the grammar currently makes of [`keys`](Self::keys).
     #[must_use]
     pub fn preview(&self) -> String {
-        avro_phonetic::translate(&self.keys)
+        self.translated()
     }
 
     /// Whether a word is in progress: keys typed and not yet committed, or a
@@ -194,7 +224,7 @@ impl PhoneticEngine {
 
     /// Renders the current buffer and sends the difference (`ParseAndSendNow`).
     fn retype(&mut self) -> Edit {
-        let text = avro_phonetic::translate(&self.keys);
+        let text = self.translated();
         let screen = self.render(&text);
         let edit = diff(&self.screen, &screen);
         self.shown = text;
@@ -415,7 +445,20 @@ impl Engine for PhoneticEngine {
         }
 
         match self.key_text(&event) {
-            Some(text) => self.add(&text),
+            Some(text) => {
+                let non_joiner = self
+                    .studio
+                    .as_ref()
+                    .is_some_and(|translator| text.chars().any(|ch| translator.is_non_joiner(ch)));
+                if non_joiner {
+                    self.finish_word();
+                    return Edit {
+                        commit: true,
+                        ..Edit::noop()
+                    };
+                }
+                self.add(&text)
+            }
             None => Edit::noop(),
         }
     }

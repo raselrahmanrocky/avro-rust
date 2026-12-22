@@ -136,6 +136,9 @@ pub struct SuggestionOptions<'a> {
     /// Offer emoji (§ R-D27). Bongo's window shows them; an ANSI-mode shell
     /// draws no window at all, so this costs it nothing.
     pub include_emoji: bool,
+    /// Offer words from the shipped dictionary (and its suffix expansion).
+    /// Off in the character-only and classic phonetic modes.
+    pub include_dictionary: bool,
     /// Retained for the C ABI (`avro-ffi`); the transliteration is always the
     /// first row now, so this changes nothing (R-D39).
     pub phonetic_first: bool,
@@ -160,6 +163,7 @@ impl Default for SuggestionOptions<'_> {
         Self {
             include_english: false,
             include_emoji: true,
+            include_dictionary: true,
             phonetic_first: false,
             limit: 10,
             autocorrect: None,
@@ -244,7 +248,16 @@ impl Suggestion {
 /// ```
 #[must_use]
 pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
-    let phonetic = crate::phonetic::translate(keys);
+    suggest_with_phonetic(keys, crate::phonetic::translate(keys), options)
+}
+
+/// Builds the candidate list around `phonetic`, which the active layout has
+/// already translated from `keys`.
+pub(crate) fn suggest_with_phonetic(
+    keys: &str,
+    phonetic: String,
+    options: &SuggestionOptions<'_>,
+) -> Suggestion {
     let mut candidates: Vec<Candidate> = Vec::new();
 
     if keys.is_empty() {
@@ -264,8 +277,12 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
     // alphabetical, and the compiled word list puts the common words first.
     // A stable sort by distance keeps that order inside one distance, which is
     // what makes a ranked word beat an unranked one the prefix spells as well.
-    let words: Vec<String> = crate::dict::suggest(keys);
-    let expands_suffix = words.is_empty();
+    let words: Vec<String> = if options.include_dictionary {
+        crate::dict::suggest(keys)
+    } else {
+        Vec::new()
+    };
+    let expands_suffix = options.include_dictionary && words.is_empty();
     // The distance is measured once per word. `sort_by_key` calls its key
     // function on every comparison, so measuring there did the same work a
     // thousand times for a one-letter prefix and cost most of a millisecond.

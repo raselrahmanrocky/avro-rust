@@ -317,9 +317,8 @@ mod imp {
             }
             // SAFETY: the theme handle came from `OpenThemeData`, the DC and
             // pixel memory are live, and the rectangle is a local value.
-            let result = unsafe {
-                (library.draw)(theme, self.dc, part, state, &raw const rect, null())
-            };
+            let result =
+                unsafe { (library.draw)(theme, self.dc, part, state, &raw const rect, null()) };
             result >= 0
         }
 
@@ -392,11 +391,7 @@ mod imp {
     }
 
     /// Renders the hot menu item and returns its fill colour.
-    fn hover_color(
-        screen: isize,
-        library: Option<&UxTheme>,
-        theme: isize,
-    ) -> [u8; 3] {
+    fn hover_color(screen: isize, library: Option<&UxTheme>, theme: isize) -> [u8; 3] {
         let Some(mut canvas) = Canvas::new(screen, 4, 22, ITEM_BG) else {
             return system_hover();
         };
@@ -488,9 +483,9 @@ mod imp {
         let screen = unsafe { GetDC(0) };
         // SAFETY: `OpenThemeData` accepts a null window and a static menu class.
         let theme = match (&library, screen) {
-            (Some(library), screen) if screen != 0 => {
-                unsafe { (library.open)(0, MENU_CLASS.as_ptr()) }
-            }
+            (Some(library), screen) if screen != 0 => unsafe {
+                (library.open)(0, MENU_CLASS.as_ptr())
+            },
             _ => 0,
         };
 
@@ -559,4 +554,3 @@ mod imp {
         assets
     }
 }
-

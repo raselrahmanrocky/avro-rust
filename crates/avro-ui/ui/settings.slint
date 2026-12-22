@@ -724,13 +724,15 @@ export global Settings {
         "Global output Settings...",
     ];
 
-    // General (6)
+    // General (7)
     in-out property <bool> start-with-windows: true;
     in-out property <bool> show-splash-at-startup: true;
     in-out property <int> startup-run-mode: 2;
     in-out property <bool> auto-check-updates: true;
     in-out property <bool> include-beta-updates: false;
     in-out property <int> close-button-mode: 2;
+    // Input engine mode: 0 auto TSF+hook, 1 TSF only, 2 hook only.
+    in-out property <int> input-backend-mode: 0;
 
     // Interface (2)
     in-out property <bool> semi-transparent: true;
@@ -1127,6 +1129,30 @@ export component SettingsWindow inherits Window {
                                             }
                                         }
                                     }
+                                }
+                            }
+
+                            FluentGroupBox {
+                                title: "Input engine";
+
+                                FluentComboBox {
+                                    model: [
+                                        "Auto: TSF with Low-Level Hook fallback",
+                                        "Windows TSF only",
+                                        "Low-Level Hook only",
+                                    ];
+                                    current-index <=> Settings.input-backend-mode;
+                                }
+
+                                Text {
+                                    text: Settings.input-backend-mode == 1
+                                        ? "Active backend: Windows TSF only"
+                                        : (Settings.input-backend-mode == 2
+                                            ? "Active backend: Low-Level Hook only"
+                                            : "Active backend: Auto (Windows TSF with Low-Level Hook fallback)");
+                                    font-size: 12px;
+                                    color: AppTheme.text-secondary;
+                                    wrap: word-wrap;
                                 }
                             }
                         }

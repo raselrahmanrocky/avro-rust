@@ -323,8 +323,8 @@ mod imp {
         fn GetWindowTextW(window: isize, buffer: *mut u16, length: i32) -> i32;
         fn InvalidateRect(window: isize, rect: *const Rect, erase: i32) -> i32;
         fn UpdateWindow(window: isize) -> i32;
-        fn BeginPaint(window: isize, paint: *mut PaintStruct) -> isize;
-        fn EndPaint(window: isize, paint: *const PaintStruct) -> i32;
+        fn BeginPaint(window: isize, paint: *mut c_void) -> isize;
+        fn EndPaint(window: isize, paint: *const c_void) -> i32;
         fn GetClientRect(window: isize, rect: *mut Rect) -> i32;
         fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
         fn GetDC(window: isize) -> isize;
@@ -490,7 +490,7 @@ mod imp {
         // SAFETY: an all-zero PAINTSTRUCT is valid before `BeginPaint`.
         let mut paint: PaintStruct = unsafe { std::mem::zeroed() };
         // SAFETY: `paint` is a live out-pointer and `window` is a live HWND.
-        let hdc = unsafe { BeginPaint(window, &raw mut paint) };
+        let hdc = unsafe { BeginPaint(window, (&raw mut paint).cast::<c_void>()) };
         if hdc == 0 {
             return;
         }
@@ -579,7 +579,7 @@ mod imp {
             }
         }
         // SAFETY: `paint` was filled by `BeginPaint` for this `hdc`.
-        unsafe { EndPaint(window, &raw const paint) };
+        unsafe { EndPaint(window, (&raw const paint).cast::<c_void>()) };
     }
 
     /// The window procedure: paints the panel and lets pointer input through.

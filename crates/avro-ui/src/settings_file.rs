@@ -1,9 +1,13 @@
-//! The 35 options the "Customize Avro Keyboard" dialog edits, in the shell's
+//! The 36 options the "Customize Avro Keyboard" dialog edits, in the shell's
 //! settings file.
 //!
 //! The options live in `%APPDATA%\Avro\settings.json`, under the `dialog` key,
-//! beside the Top Bar's own `topbar` key and the card's `theme`. A save replaces
-//! only `dialog` with the 35 current fields, so keys outside it are kept.
+//! beside the Top Bar's own `topbar` key, the typed `config` object and the
+//! card's `theme`. A save replaces `dialog` with the 36 current fields and
+//! merges them into the typed `config` object (which also carries fields the
+//! dialog does not expose, such as the fixed-layout id and fonts), bumps the
+//! config version and publishes it through [`avro_ipc`] so TSF sessions and the
+//! low-level hook reload without a restart.
 //!
 //! Old profile files stored closed choices as strings and transparency as a
 //! percentage. [`load`] maps those values to the current indices and 0-255
@@ -15,6 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use avro_config::AvroConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -26,7 +31,10 @@ const ANSI_ENCODING_KEY: &str = "ansi_encoding";
 const UI_MODE_KEY: &str = "ui_mode";
 
 /// The number of options in [`AvroSettingsState`].
-pub const FIELD_COUNT: usize = 35;
+pub const FIELD_COUNT: usize = 36;
+
+/// The top-level key holding the typed configuration object.
+const CONFIG_KEY: &str = "config";
 
 /// Every option the dialog edits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +54,8 @@ pub struct AvroSettingsState {
     pub include_beta_updates: bool,
     /// What the Top Bar close button does: 0 tray, 1 exit, 2 show options.
     pub close_button_mode: i32,
+    /// Input engine backend: 0 auto TSF+hook, 1 TSF only, 2 hook only.
+    pub input_backend_mode: i32,
 
     /// Whether the Top Bar fades while it is inactive.
     pub semi_transparent: bool,
@@ -138,6 +148,7 @@ impl Default for AvroSettingsState {
             auto_check_updates: true,
             include_beta_updates: false,
             close_button_mode: 2,
+            input_backend_mode: 0,
             semi_transparent: true,
             transparency_level: 80.0,
             selected_theme_idx: 0,
@@ -189,7 +200,57 @@ pub fn load(path: &Path) -> AvroSettingsState {
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return AvroSettingsState::default();
     };
-    state_from(value.get(KEY).and_then(Value::as_object))
+    if let Some(dialog) = value.get(KEY).and_then(Value::as_object) {
+        return state_from(Some(dialog));
+    }
+    if value.get(CONFIG_KEY).is_some() {
+        return match AvroConfig::from_settings_value(&value) {
+            Ok(config) => {
+                let dialog = config.to_dialog_value();
+                state_from(dialog.as_object())
+            }
+            Err(_) => AvroSettingsState::default(),
+        };
+    }
+    AvroSettingsState::default()
+}
+
+/// The active keyboard layout saved in the settings file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutChoice {
+    /// The layout id stored in `fixed_layouts.layout_id`.
+    pub id: String,
+    /// The display name stored in `fixed_layouts.layout_name`.
+    pub name: String,
+}
+
+/// Reads the active layout from the settings file.
+#[must_use]
+pub fn load_layout(path: &Path) -> LayoutChoice {
+    let root = Value::Object(read_root(path));
+    let config = AvroConfig::from_settings_value(&root).unwrap_or_default();
+    LayoutChoice {
+        id: config.fixed_layouts.layout_id,
+        name: config.fixed_layouts.layout_name,
+    }
+}
+
+/// Writes the active layout into the typed config, keeping every other field.
+///
+/// The config version is bumped and published through [`avro_ipc`] so the hook
+/// and TSF sessions hot-reload the new layout without a restart.
+///
+/// # Errors
+///
+/// [`io::Error`] when the folder or the file cannot be written.
+pub fn save_layout(path: &Path, id: &str, name: &str) -> io::Result<()> {
+    let mut root = read_root(path);
+    let existing = Value::Object(root.clone());
+    let mut config = AvroConfig::from_settings_value(&existing).unwrap_or_default();
+    config.fixed_layouts.layout_id = id.to_owned();
+    config.fixed_layouts.layout_name = name.to_owned();
+    config.fixed_layouts.custom_layout_path = None;
+    write_config(path, &mut root, &mut config)
 }
 
 /// Writes `settings` into `path`, replacing only the `dialog` object.
@@ -203,8 +264,35 @@ pub fn load(path: &Path) -> AvroSettingsState {
 pub fn save(path: &Path, settings: &AvroSettingsState) -> io::Result<()> {
     let mut root = read_root(path);
     let dialog = serde_json::to_value(settings).map_err(io::Error::other)?;
+    let existing = Value::Object(root.clone());
+    let mut config = AvroConfig::from_settings_value(&existing).unwrap_or_default();
+    config.apply_dialog(&dialog);
     root.insert(String::from(KEY), dialog);
-    write_root(path, &root)
+    write_config(path, &mut root, &mut config)
+}
+
+/// Stores `config` under the typed key after bumping and publishing the version.
+fn write_config(
+    path: &Path,
+    root: &mut Map<String, Value>,
+    config: &mut AvroConfig,
+) -> io::Result<()> {
+    let previous_version = root
+        .get(CONFIG_KEY)
+        .and_then(|config| config.get("config_version"))
+        .and_then(Value::as_u64)
+        .unwrap_or(avro_config::CONFIG_VERSION);
+    let next_version = avro_ipc::next_version(avro_ipc::current_version().max(previous_version));
+    config.config_version = next_version;
+    root.insert(
+        String::from(CONFIG_KEY),
+        serde_json::to_value(config).map_err(io::Error::other)?,
+    );
+    write_root(path, root)?;
+    // The file is in place before the version is published: a reader that
+    // observes the new version always finds the matching file.
+    avro_ipc::publish(next_version);
+    Ok(())
 }
 
 /// Reads the selected ANSI encoding from the tools menu. The default is the
@@ -290,6 +378,7 @@ const LOCALE_CHOICES: &[&str] = &["india", "bangladesh", "assamese"];
 const SUGGESTION_CHOICES: &[&str] = &["dictionary", "character", "classic only"];
 const FIXED_CHOICES: &[&str] = &["modern", "old"];
 const SCOPE_CHOICES: &[&str] = &["global", "per window"];
+const BACKEND_CHOICES: &[&str] = &["auto", "tsf", "hook"];
 /// The three choices the former index-based hotkey fields offered; used only
 /// to migrate a profile that stored one of those indices.
 const MODE_SWITCH_MIGRATION: [&str; 3] = ["F9", "F12", "CTRL+SPACE"];
@@ -383,6 +472,13 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         "close_button_mode",
         &["close_button_mode"],
         CLOSE_CHOICES,
+    );
+    copy_index(
+        dialog,
+        &mut fields,
+        "input_backend_mode",
+        &["input_backend_mode"],
+        BACKEND_CHOICES,
     );
 
     copy_bool(
@@ -569,6 +665,7 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         serde_json::from_value(Value::Object(fields)).unwrap_or_default();
     state.startup_run_mode = clamp_choice(state.startup_run_mode, 3);
     state.close_button_mode = clamp_choice(state.close_button_mode, 3);
+    state.input_backend_mode = clamp_choice(state.input_backend_mode, 3);
     state.selected_theme_idx = clamp_choice(state.selected_theme_idx, 4);
     state.bangla_locale = clamp_choice(state.bangla_locale, 3);
     state.phonetic_suggestion_mode = clamp_choice(state.phonetic_suggestion_mode, 3);
@@ -666,7 +763,10 @@ fn copy_transparency(dialog: &Map<String, Value>, out: &mut Map<String, Value>, 
 }
 
 fn choice_index(text: &str, choices: &[&str]) -> Option<i32> {
-    let wanted = canonical(text);
+    let mut wanted = canonical(text);
+    if choices == SCOPE_CHOICES && wanted == "per application" {
+        wanted = String::from("per window");
+    }
     choices
         .iter()
         .position(|choice| canonical(choice) == wanted)
@@ -713,6 +813,7 @@ pub(crate) mod tests {
             auto_check_updates: false,
             include_beta_updates: true,
             close_button_mode: 1,
+            input_backend_mode: 2,
             semi_transparent: false,
             transparency_level: 180.0,
             selected_theme_idx: 3,
@@ -761,6 +862,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn saving_the_dialog_writes_typed_config_and_version_and_keeps_typed_fields() {
+        let dir = folder("typed");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"config": {
+                "config_version": 4,
+                "fixed_layouts": {"layout_id": "Bijoy Layout", "layout_name": "Bijoy Layout"},
+                "interface": {"candidate_font_family": "Noto Sans Bengali", "top_bar_visible": false},
+                "hotkeys": {"show_hide_top_bar": "CTRL+ALT+H"}
+            }}"#,
+        )
+        .unwrap();
+        save(&path, &everything_changed()).expect("written");
+
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let config = &value[CONFIG_KEY];
+        assert!(config["config_version"].as_u64().unwrap() > 4);
+        assert_eq!(
+            config["general"]["input_backend_mode"],
+            "force_low_level_hook"
+        );
+        assert_eq!(config["general"]["start_with_windows"], false);
+        assert_eq!(config["fixed_layouts"]["layout_id"], "Bijoy Layout");
+        assert_eq!(
+            config["interface"]["candidate_font_family"],
+            "Noto Sans Bengali"
+        );
+        assert_eq!(config["interface"]["top_bar_visible"], false);
+        assert_eq!(config["hotkeys"]["show_hide_top_bar"], "CTRL+ALT+H");
+        assert_eq!(value[KEY]["input_backend_mode"], 2);
+        assert_eq!(load(&path).input_backend_mode, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_typed_config_without_a_dialog_object_loads_into_the_dialog() {
+        let dir = folder("typed-only");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"config": {
+                "general": {"input_backend_mode": "force_tsf"},
+                "locale": {"mode_switch_scope": "per_application"},
+                "phonetic": {"suggestion_mode": "classic_only"}
+            }}"#,
+        )
+        .unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.input_backend_mode, 1);
+        assert_eq!(loaded.mode_switch_scope_idx, 1);
+        assert_eq!(loaded.phonetic_suggestion_mode, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_saved_dialog_has_exactly_the_current_fields() {
         let dir = folder("keys");
         let path = dir.join("settings.json");
@@ -792,6 +951,7 @@ pub(crate) mod tests {
         assert!(defaults.auto_check_updates);
         assert!(!defaults.include_beta_updates);
         assert_eq!(defaults.close_button_mode, 2);
+        assert_eq!(defaults.input_backend_mode, 0);
         assert!(defaults.semi_transparent);
         assert_eq!(defaults.transparency_level, 80.0);
         assert_eq!(defaults.selected_theme_idx, 0);
@@ -926,6 +1086,56 @@ pub(crate) mod tests {
         assert_eq!(loaded.hotkey_spell_checker, "F6");
         assert_eq!(loaded.hotkey_text_converter, "CTRL+SHIFT+T");
         assert_eq!(loaded.hotkey_layout_switcher, "CTRL+SHIFT+F11");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_a_layout_updates_only_the_layout_and_publishes_a_new_version() {
+        let dir = folder("layout-save");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(
+            load_layout(&path),
+            LayoutChoice {
+                id: "avrophonetic*".to_owned(),
+                name: "Avro Phonetic".to_owned(),
+            }
+        );
+        fs::write(
+            &path,
+            r#"{"config": {
+                "config_version": 4,
+                "fixed_layouts": {
+                    "layout_id": "old",
+                    "layout_name": "Old",
+                    "custom_layout_path": "C:\\custom.json",
+                    "style": "old"
+                },
+                "interface": {"candidate_font_family": "Noto Sans Bengali"},
+                "hotkeys": {"show_hide_top_bar": "CTRL+ALT+H"}
+            }, "dialog": {"output_as_ansi": true}}"#,
+        )
+        .unwrap();
+        save_layout(&path, "bijoy-layout", "Bijoy Layout").expect("written");
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let config = &value[CONFIG_KEY];
+        assert!(config["config_version"].as_u64().unwrap() > 4);
+        assert_eq!(config["fixed_layouts"]["layout_id"], "bijoy-layout");
+        assert_eq!(config["fixed_layouts"]["layout_name"], "Bijoy Layout");
+        assert!(config["fixed_layouts"]["custom_layout_path"].is_null());
+        assert_eq!(config["fixed_layouts"]["style"], "old");
+        assert_eq!(
+            config["interface"]["candidate_font_family"],
+            "Noto Sans Bengali"
+        );
+        assert_eq!(value["dialog"]["output_as_ansi"], true);
+        assert_eq!(
+            load_layout(&path),
+            LayoutChoice {
+                id: "bijoy-layout".to_owned(),
+                name: "Bijoy Layout".to_owned(),
+            }
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

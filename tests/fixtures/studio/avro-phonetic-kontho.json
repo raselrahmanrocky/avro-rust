@@ -1,0 +1,1607 @@
+{
+  "schema_version": 2,
+  "engine": "phonetic",
+  "meta": {
+    "id": "avro-phonetic-kontho",
+    "name": "Avro Phonetic (Kontho)",
+    "version": "1.29",
+    "developer": "Mehdi Hasan (OmicronLab)  [Modified by Nabil for Nms Kontho]",
+    "comment": "Modified version of Avro Phonetic, developed by Mehdi Hasan Khan (Omicron Lab).\nRedesigned by Md Nabil Mostofa for Nms Kontho"
+  },
+  "behaviors": {
+    "link_key": "KeyG",
+    "pre_base_vowel_reordering": true,
+    "compound_vowels": true,
+    "vowel_composition": true,
+    "reph_rule": true,
+    "chandrabindu_fix": true
+  },
+  "trigger_keys": {
+    "e_kaar": "",
+    "i_kaar": "",
+    "oi_kaar": "",
+    "aa_kaar": "",
+    "au_kaar": "",
+    "reph": "",
+    "hasanta": ""
+  },
+  "keymap": {},
+  "sequences": [],
+  "phonetic": {
+    "single_pass": false,
+    "macro_translate": false,
+    "ignore_chars": [
+      "⠀"
+    ],
+    "non_joiner_chars": [
+      "!",
+      "#",
+      "$",
+      "%",
+      "&",
+      "'",
+      "(",
+      ")",
+      "*",
+      "+",
+      "-",
+      ".",
+      "/",
+      ";",
+      "<",
+      "=",
+      ">",
+      "?",
+      "@",
+      "[",
+      "\\",
+      "]",
+      "_",
+      "{",
+      "|",
+      "}"
+    ],
+    "blocked_keys": [
+      "33",
+      "21",
+      "9",
+      "46",
+      "34",
+      "22",
+      "10",
+      "47",
+      "35",
+      "23",
+      "11",
+      "48",
+      "36",
+      "24",
+      "49",
+      "37",
+      "25",
+      "50",
+      "38",
+      "51",
+      "39",
+      "52",
+      "41",
+      "53",
+      "2",
+      "53",
+      "3",
+      "16",
+      "4",
+      "17",
+      "5",
+      "30",
+      "18",
+      "6",
+      "44",
+      "31",
+      "19",
+      "7",
+      "45",
+      "32",
+      "20",
+      "8"
+    ],
+    "dictionary_id": "Bangla",
+    "reverse_map_id": "Bangla to Banglish [_I_]",
+    "rules": [
+      {
+        "pattern": "\\.",
+        "replacement": "।",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "\\?",
+        "replacement": "?",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "\\|",
+        "replacement": ".",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "\\$",
+        "replacement": "৳",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "\\^",
+        "replacement": "ঁ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": ";+",
+        "replacement": ";",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "1",
+        "replacement": "১",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "2",
+        "replacement": "২",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "3",
+        "replacement": "৩",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "4",
+        "replacement": "৪",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "5",
+        "replacement": "৫",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "6",
+        "replacement": "৬",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "7",
+        "replacement": "৭",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "8",
+        "replacement": "৮",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "9",
+        "replacement": "৯",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "0",
+        "replacement": "০",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "L",
+        "replacement": "l",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "K",
+        "replacement": "k",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "P",
+        "replacement": "p",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "F",
+        "replacement": "f",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "E",
+        "replacement": "e",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "B",
+        "replacement": "b",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "C",
+        "replacement": "c",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "V",
+        "replacement": "v",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "H",
+        "replacement": "h",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "W",
+        "replacement": "w",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngkkh",
+        "replacement": "ঙ্ক্ষ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kkhm",
+        "replacement": "ক্ষ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Nggh",
+        "replacement": "ঙ্ঘ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kkhN",
+        "replacement": "ক্ষ্ণ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NGch",
+        "replacement": "ঞ্ছ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NGjh",
+        "replacement": "ঞ্ঝ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Shph",
+        "replacement": "ষ্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ShTh",
+        "replacement": "ষ্ঠ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "shch",
+        "replacement": "শ্ছ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ngkh",
+        "replacement": "ঙ্খ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngkh",
+        "replacement": "ঙ্খ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mph",
+        "replacement": "ম্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dbh",
+        "replacement": "দ্ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Shp",
+        "replacement": "ষ্প",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "shl",
+        "replacement": "শ্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "shm",
+        "replacement": "শ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "shn",
+        "replacement": "শ্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "shc",
+        "replacement": "শ্চ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Shk",
+        "replacement": "ষ্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ShN",
+        "replacement": "ষ্ণ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ShT",
+        "replacement": "ষ্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nga",
+        "replacement": "ঙ্গা",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NGj",
+        "replacement": "ঞ্জ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngg",
+        "replacement": "ঙ্গ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ngg",
+        "replacement": "ঙ্গ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NGc",
+        "replacement": "ঞ্চ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngm",
+        "replacement": "ঙ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Ngk",
+        "replacement": "ঙ্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Shf",
+        "replacement": "ষ্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sph",
+        "replacement": "স্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "skh",
+        "replacement": "স্খ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Shm",
+        "replacement": "ষ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sth",
+        "replacement": "স্থ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ngk",
+        "replacement": "ঙ্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lbh",
+        "replacement": "ল্ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ddh",
+        "replacement": "দ্ধ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dhm",
+        "replacement": "ধ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dhn",
+        "replacement": "ধ্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ghn",
+        "replacement": "ঘ্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gdh",
+        "replacement": "গ্ধ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kkh",
+        "replacement": "ক্ষ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nTh",
+        "replacement": "ন্ঠ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "jjh",
+        "replacement": "জ্ঝ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "cch",
+        "replacement": "চ্ছ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ndh",
+        "replacement": "ন্ধ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "bdh",
+        "replacement": "ব্ধ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NDh",
+        "replacement": "ণ্ঢ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NTh",
+        "replacement": "ণ্ঠ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dgh",
+        "replacement": "দ্ঘ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nch",
+        "replacement": "ঞ্ছ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nth",
+        "replacement": "ন্থ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "tth",
+        "replacement": "ত্থ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "cNG",
+        "replacement": "চ্ঞ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "jNG",
+        "replacement": "জ্ঞ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dg",
+        "replacement": "দ্গ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sl",
+        "replacement": "স্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "tm",
+        "replacement": "ত্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NT",
+        "replacement": "ণ্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "tn",
+        "replacement": "ত্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NN",
+        "replacement": "ণ্ণ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Nm",
+        "replacement": "ণ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ND",
+        "replacement": "ণ্ড",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nt",
+        "replacement": "ন্ত",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nD",
+        "replacement": "ন্ড",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nT",
+        "replacement": "ন্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mv",
+        "replacement": "ম্ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mb",
+        "replacement": "ম্ব",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "bj",
+        "replacement": "ব্জ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "fl",
+        "replacement": "ফ্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ps",
+        "replacement": "প্স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "pl",
+        "replacement": "প্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "pn",
+        "replacement": "প্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "pt",
+        "replacement": "প্ত",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "pT",
+        "replacement": "প্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mf",
+        "replacement": "ম্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mp",
+        "replacement": "ম্প",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mn",
+        "replacement": "ম্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "vl",
+        "replacement": "ভ্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "bl",
+        "replacement": "ব্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lf",
+        "replacement": "ল্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lp",
+        "replacement": "ল্প",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lg",
+        "replacement": "ল্গ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lk",
+        "replacement": "ল্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lD",
+        "replacement": "ল্ড",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lT",
+        "replacement": "ল্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ks",
+        "replacement": "ক্স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gn",
+        "replacement": "গ্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sp",
+        "replacement": "স্প",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sf",
+        "replacement": "স্ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gN",
+        "replacement": "গ্ণ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gm",
+        "replacement": "গ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ml",
+        "replacement": "ম্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gl",
+        "replacement": "গ্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lm",
+        "replacement": "ল্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "lv",
+        "replacement": "ল্ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sk",
+        "replacement": "স্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sT",
+        "replacement": "স্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "st",
+        "replacement": "স্ত",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sn",
+        "replacement": "স্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "TT",
+        "replacement": "ট্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "DD",
+        "replacement": "ড্ড",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Tm",
+        "replacement": "ট্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "hl",
+        "replacement": "হ্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "hm",
+        "replacement": "হ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "hn",
+        "replacement": "হ্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "hN",
+        "replacement": "হ্ণ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sm",
+        "replacement": "স্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "pp",
+        "replacement": "প্প",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "jj",
+        "replacement": "জ্জ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "bb",
+        "replacement": "ব্ব",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nk",
+        "replacement": "ঙ্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "mm",
+        "replacement": "ম্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ns",
+        "replacement": "ন্স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ll",
+        "replacement": "ল্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Rg",
+        "replacement": "ড়্গ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Dm",
+        "replacement": "ড্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "tt",
+        "replacement": "ত্ত",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dd",
+        "replacement": "দ্দ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kh",
+        "replacement": "খ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kk",
+        "replacement": "ক্ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gg",
+        "replacement": "জ্ঞ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "gh",
+        "replacement": "ঘ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Ng",
+        "replacement": "ঙ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kT",
+        "replacement": "ক্ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kt",
+        "replacement": "ক্ত",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "kl",
+        "replacement": "ক্ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nc",
+        "replacement": "ঞ্চ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "tb",
+        "replacement": "ত্ব",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "km",
+        "replacement": "ক্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dv",
+        "replacement": "দ্ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nn",
+        "replacement": "ন্ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "bd",
+        "replacement": "ব্দ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dm",
+        "replacement": "দ্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ch",
+        "replacement": "ছ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "cc",
+        "replacement": "চ্চ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nd",
+        "replacement": "ন্দ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nm",
+        "replacement": "ন্ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "bh",
+        "replacement": "ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "jh",
+        "replacement": "ঝ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "NG",
+        "replacement": "ঞ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Th",
+        "replacement": "ঠ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Dh",
+        "replacement": "ঢ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "th",
+        "replacement": "থ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "dh",
+        "replacement": "ধ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ph",
+        "replacement": "ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "sh",
+        "replacement": "শ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Sh",
+        "replacement": "ষ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ng",
+        "replacement": "ং",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Rh",
+        "replacement": "ঢ়",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "wo",
+        "replacement": "ওয়",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ao",
+        "replacement": "আও",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "nj",
+        "replacement": "ঞ্জ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "t``",
+        "replacement": "ৎ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": ":",
+        "replacement": "ঃ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "ঃ`",
+        "replacement": ":",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "c",
+        "replacement": "চ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "j",
+        "replacement": "জ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "m|M",
+        "replacement": "ম",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "k",
+        "replacement": "ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "J",
+        "replacement": "জ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "g",
+        "replacement": "গ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "T",
+        "replacement": "ট",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "D",
+        "replacement": "ড",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "N",
+        "replacement": "ণ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "q|Q",
+        "replacement": "ক",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "t",
+        "replacement": "ত",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "d",
+        "replacement": "দ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "n",
+        "replacement": "ন",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "p|P",
+        "replacement": "প",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "f",
+        "replacement": "ফ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "v",
+        "replacement": "ভ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "z",
+        "replacement": "য",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "b",
+        "replacement": "ব",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "l",
+        "replacement": "ল",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "S",
+        "replacement": "শ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "s",
+        "replacement": "স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "h",
+        "replacement": "হ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "R",
+        "replacement": "ড়",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়])A",
+        "replacement": "া",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়])w",
+        "replacement": "$1্ব",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়])rri",
+        "replacement": "$1ৃ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "rr([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়ৎ])",
+        "replacement": "র্$1",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়])ry",
+        "replacement": "$1্র্য",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়])r",
+        "replacement": "$1্র",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "rrri",
+        "replacement": "রৃ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "rri",
+        "replacement": "ঋ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "rw",
+        "replacement": "র্ব",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "r",
+        "replacement": "র",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([র])y",
+        "replacement": "র‍্য",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([র])Z",
+        "replacement": "র‍্য",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযলশষসহড়ঢ়য়])y",
+        "replacement": "$1্য",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Z",
+        "replacement": "্য",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "y",
+        "replacement": "য়",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "Y",
+        "replacement": "য়",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])a",
+        "replacement": "$1া",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])e",
+        "replacement": "$1ে",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])i",
+        "replacement": "$1ি",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])I",
+        "replacement": "$1ী",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])OU",
+        "replacement": "$1ৌ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])OI",
+        "replacement": "$1ৈ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])O",
+        "replacement": "$1ো",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])oo",
+        "replacement": "$1ু",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])u",
+        "replacement": "$1ু",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়])U",
+        "replacement": "$1ূ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়ং])o",
+        "replacement": "$1",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([ািীুূৃেৈোৌ])a",
+        "replacement": "$1আ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "([ািীুূৃেৈোৌ])o",
+        "replacement": "$1ও",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "OI",
+        "replacement": "ঐ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "OU",
+        "replacement": "ঔ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "^o",
+        "replacement": "অ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "^a|^A",
+        "replacement": "আ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "i",
+        "replacement": "ই",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "I",
+        "replacement": "ঈ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "u",
+        "replacement": "উ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "U",
+        "replacement": "ঊ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "e",
+        "replacement": "এ",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "O",
+        "replacement": "ও",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "w",
+        "replacement": "ও",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "(.)x|X",
+        "replacement": "$1ক্স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "x",
+        "replacement": "এক্স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "^X",
+        "replacement": "এক্স",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": ",,",
+        "replacement": "্‌",
+        "comment": "",
+        "enabled": true
+      },
+      {
+        "pattern": "a",
+        "replacement": "া",
+        "comment": "",
+        "enabled": true
+      }
+    ]
+  }
+}

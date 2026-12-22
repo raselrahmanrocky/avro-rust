@@ -254,10 +254,7 @@ mod imp {
         }
     }
 
-    pub(super) fn install(
-        on_show: Box<dyn Fn()>,
-        on_exit: Box<dyn Fn()>,
-    ) -> Option<super::Tray> {
+    pub(super) fn install(on_show: Box<dyn Fn()>, on_exit: Box<dyn Fn()>) -> Option<super::Tray> {
         ON_SHOW.with(|callback| *callback.borrow_mut() = Some(on_show));
         ON_EXIT.with(|callback| *callback.borrow_mut() = Some(on_exit));
 
@@ -329,10 +326,7 @@ mod imp {
 mod imp {
     pub struct Tray;
 
-    pub(super) fn install(
-        _on_show: Box<dyn Fn()>,
-        _on_exit: Box<dyn Fn()>,
-    ) -> Option<super::Tray> {
+    pub(super) fn install(_on_show: Box<dyn Fn()>, _on_exit: Box<dyn Fn()>) -> Option<super::Tray> {
         None
     }
 }

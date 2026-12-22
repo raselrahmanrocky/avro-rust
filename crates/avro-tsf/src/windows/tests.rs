@@ -25,8 +25,9 @@ use super::candidates;
 use super::display;
 use super::service::{
     TextService, auto_pick_word, caret_outside, chosen_space_word, commit_and_dismiss, commit_plan,
-    committed_word_units, empty_replacement_buffer, empty_state_for_tests, is_dead_key_position,
-    modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag,
+    committed_word_units, empty_replacement_buffer, empty_state_for_tests, fixed_boundary_key,
+    fixed_test_claims_key, is_caret_key, is_dead_key_position, modifier_bits, preview_replacement,
+    shortcut_allowed, variant_from_flag,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
 use crate::key::{self, KeyboardState};
@@ -1188,4 +1189,52 @@ fn the_class_factory_hands_out_the_display_provider() {
         .expect("the provider answers for its attribute");
     unsafe { info.GetAttributeInfo(&mut style) }.unwrap();
     assert_eq!(style.lsStyle, windows::Win32::UI::TextServices::TF_LS_DOT);
+}
+
+#[test]
+fn a_fixed_layout_claims_the_keys_that_start_or_end_its_word() {
+    let plain = KeyboardState::default();
+    // Letters, digits, punctuation, Space, Enter and Backspace can change the
+    // fixed engine's word buffer, so the test phase has to let them through.
+    for vk in [
+        b'A' as u32,
+        b'9' as u32,
+        VK_OEM_1.0 as u32,
+        0x20,
+        0x0D,
+        0x08,
+    ] {
+        assert!(fixed_test_claims_key(vk, 0, plain), "{vk:#x}");
+    }
+    // The word buffer ends on a caret key, plain Tab and a host navigation key
+    // even though those keys belong to the application.
+    for vk in [
+        VK_LEFT.0 as u32,
+        VK_DELETE.0 as u32,
+        0x24,
+        0x23,
+        VK_TAB.0 as u32,
+    ] {
+        assert!(fixed_test_claims_key(vk, 0, plain), "{vk:#x}");
+        assert!(fixed_boundary_key(vk, plain), "{vk:#x}");
+    }
+    assert!(is_caret_key(VK_PRIOR.0 as u32));
+    assert!(!is_caret_key(VK_TAB.0 as u32));
+
+    // Shortcuts stay with the application, including Ctrl+Alt+B and Ctrl+Tab.
+    assert!(!fixed_test_claims_key(b'A' as u32, 0x0002, plain));
+    assert!(!fixed_test_claims_key(b'Z' as u32, 0x0002 | 0x0001, plain));
+    assert!(!fixed_test_claims_key(b'B' as u32, 0x0002 | 0x0004, plain));
+    assert!(!fixed_test_claims_key(b'X' as u32, 0x0008, plain));
+    assert!(!fixed_boundary_key(
+        VK_TAB.0 as u32,
+        KeyboardState {
+            ctrl: true,
+            ..plain
+        }
+    ));
+    assert!(!fixed_boundary_key(
+        VK_TAB.0 as u32,
+        KeyboardState { alt: true, ..plain }
+    ));
 }

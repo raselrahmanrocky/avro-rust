@@ -8,7 +8,7 @@ use avro_core::layout::keymap::{self, Suffix};
 use avro_core::layout::{Layout, load_json};
 use avro_core::{
     AnsiMapping, Edit, Engine, KeyEvent, LayoutId, ModernEngine, Modifiers, OldEngine, OutputMode,
-    Phase, PhoneticEngine, TypingStyle, dispatch,
+    Phase, PhoneticEngine, StudioFixedEngine, TypingStyle, dispatch,
 };
 use serde::Deserialize;
 
@@ -314,6 +314,13 @@ fn run_case(case: &Case, fixtures: &Path, mapping: Option<&AnsiMapping>) -> Opti
                 case.style,
                 routed.as_str(),
             ));
+        }
+        dispatch::EngineRoute::StudioFixed => {
+            let layout = match load_fixture(fixtures, &case.layout) {
+                Ok(layout) => layout,
+                Err(error) => return Some(error),
+            };
+            Box::new(StudioFixedEngine::new(layout))
         }
         dispatch::EngineRoute::Fixed { .. } => {
             let layout = match load_fixture(fixtures, &case.layout) {

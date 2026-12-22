@@ -32,7 +32,20 @@ pub fn open_path(path: &std::path::Path) -> bool {
 }
 
 /// Starts a companion Avro tool if it is present, or explains that it is not.
+///
+/// The Layout Viewer is built into this executable and is spawned as the
+/// `--layout-viewer` sub-command instead of looking for a helper executable.
 pub fn launch_tool(name: &str) {
+    #[cfg(feature = "topbar")]
+    if name == TOOL_LAYOUT_VIEWER {
+        if !crate::layout_viewer::spawn_active() {
+            notice(
+                "Avro Keyboard",
+                "Layout Viewer could not be opened in this build.",
+            );
+        }
+        return;
+    }
     imp::launch_tool(name);
 }
 

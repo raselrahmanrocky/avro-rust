@@ -95,6 +95,13 @@ pub fn presence() -> Option<Presence> {
     imp::presence(WINDOW_TITLE)
 }
 
+/// Returns focus to the last application window when the bar window itself
+/// became foreground, which is what showing the bar can do before its
+/// no-activate style is applied.
+pub fn release_foreground_to_app() {
+    imp::release_foreground_to_app(WINDOW_TITLE);
+}
+
 /// The left, right and middle mouse buttons, down or up, or `None` off Windows.
 #[must_use]
 pub fn mouse_buttons() -> Option<[bool; 3]> {
@@ -142,6 +149,11 @@ mod imp {
     /// `WS_EX_APPWINDOW`: forces a taskbar button even for a tool window. Slint
     /// sets it, so it has to come off or the two would fight.
     const WS_EX_APPWINDOW: i32 = 0x0004_0000;
+    /// `WS_EX_NOACTIVATE`: clicking the bar leaves the foreground application
+    /// in front. Without it, a click on the mode button makes the bar the
+    /// foreground window and Windows reverts the application's input language
+    /// as soon as it gets focus back.
+    const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
     /// `WS_EX_TOPMOST`: the bar floats above the other windows, which is what
     /// the original's `TTopBar` has. Slint sets the level once, when the window
     /// is opened, and does not set it again for a window that is opened a second
@@ -231,6 +243,7 @@ mod imp {
         fn GetCursorPos(point: *mut Point) -> i32;
         fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
         fn GetForegroundWindow() -> isize;
+        fn SetForegroundWindow(window: isize) -> i32;
         fn GetAsyncKeyState(key: i32) -> i16;
         fn SetWindowsHookExW(
             kind: i32,
@@ -352,17 +365,18 @@ mod imp {
         let Some(window) = bar_window(title) else {
             return false;
         };
-        // Three style repairs, all matching the original's window: it is a *tool
+        // Four style repairs, all matching the original's window: it is a *tool
         // window* (no taskbar button, not in Alt+Tab), it is *layered*, which is
-        // what lets it have an alpha at all, and it is *always on top*. Slint
-        // opens a plain topmost popup and sets `WS_EX_APPWINDOW`, which would
-        // keep the taskbar button, so the app-window bit comes off as the
-        // tool-window bit goes on.
+        // what lets it have an alpha at all, it is *always on top*, and it does
+        // not take focus from the application under a click. Slint opens a plain
+        // topmost popup and sets `WS_EX_APPWINDOW`, which would keep the taskbar
+        // button, so the app-window bit comes off as the other bits go on.
         //
         // SAFETY: `window` came from `EnumWindows`; the index and value are
         // plain integers.
         let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) };
-        let wanted = (style | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & !WS_EX_APPWINDOW;
+        let wanted = (style | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)
+            & !WS_EX_APPWINDOW;
         if wanted != style {
             // SAFETY: as above; the previous value is not needed back.
             unsafe { SetWindowLongW(window, GWL_EXSTYLE, wanted) };
@@ -377,6 +391,25 @@ mod imp {
         // SAFETY: `window` came from `EnumWindows`, and the three other values
         // are plain integers.
         unsafe { SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA) != 0 }
+    }
+
+    /// See [`super::release_foreground_to_app`].
+    pub(super) fn release_foreground_to_app(title: &str) {
+        let Some(window) = bar_window(title) else {
+            return;
+        };
+        // SAFETY: `GetForegroundWindow` takes no arguments.
+        if unsafe { GetForegroundWindow() } != window {
+            return;
+        }
+        let app = crate::window_mode::last_app_window();
+        if app == 0 || app == window {
+            return;
+        }
+        // SAFETY: `app` is a live window handle verified by `last_app_window`,
+        // and this process owns the foreground window so Windows honours the
+        // request.
+        unsafe { SetForegroundWindow(app) };
     }
 
     /// See [`super::presence`].
@@ -458,6 +491,9 @@ mod imp {
     pub(super) fn presence(_title: &str) -> Option<super::Presence> {
         None
     }
+
+    /// Off Windows there is no bar window to steal focus.
+    pub(super) fn release_foreground_to_app(_title: &str) {}
 
     /// Off Windows there is no global mouse-button poll.
     pub(super) fn mouse_buttons() -> Option<[bool; 3]> {

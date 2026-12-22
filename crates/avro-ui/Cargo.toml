@@ -10,7 +10,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+avro-config = { workspace = true, optional = true }
 avro-core.workspace = true
+avro-hook = { workspace = true, optional = true }
+avro-ipc = { workspace = true, optional = true }
 cosmic-text = "0.17"
 emojicon.workspace = true
 tiny-skia = "0.12"
@@ -38,6 +41,18 @@ slint = { version = "1.17", optional = true, default-features = false, features 
     "renderer-software",
 ] }
 
+[target.'cfg(windows)'.dependencies]
+# Windows input-language switching through the TSF profile manager
+# (`src/locale_sync.rs`). Optional so the platform-independent part of the
+# crate keeps building without it.
+windows = { version = "0.101", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [build-dependencies]
 # Always compiled, but it compiles the `.slint` files only when the `topbar`
 # feature is on: a build script cannot be feature-gated by Cargo, so the gate is
@@ -52,12 +67,12 @@ tiny-skia = { version = "0.12", features = ["png-format"] }
 
 [features]
 default = []
-# Builds the Top Bar window and its `avro-topbar` binary.
-topbar = ["settings-file", "dep:slint", "dep:serde_json"]
+# Builds the Top Bar window and the unified `Avro Keyboard.exe` binary.
+topbar = ["settings-file", "dep:slint", "dep:serde_json", "dep:avro-hook"]
 # The dialog's options as data: reads and writes the `dialog` key of the shell's
 # settings file (`src/settings_file.rs`). It links no toolkit, so a headless
 # tool can read the options the dialog saved.
-settings-file = ["dep:serde", "dep:serde_json"]
+settings-file = ["dep:serde", "dep:serde_json", "dep:avro-config", "dep:avro-ipc", "dep:windows"]
 # Builds the "Customize Avro Keyboard" dialog (`ui/settings.slint`). Its own
 # file draws every control, so it needs Slint and no window of its own.
 settings = ["settings-file", "dep:slint"]
@@ -66,9 +81,9 @@ settings = ["settings-file", "dep:slint"]
 settings-shot = ["settings", "slint/renderer-software"]
 
 [[bin]]
-name = "avro-topbar"
+name = "avro-keyboard"
 path = "src/main.rs"
-required-features = ["topbar"]
+required-features = ["topbar", "settings"]
 
 [[example]]
 name = "settings_shot"

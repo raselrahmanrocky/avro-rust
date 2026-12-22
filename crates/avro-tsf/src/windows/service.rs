@@ -91,6 +91,40 @@ pub(crate) fn shortcut_allowed(vk: u32, modifiers: u32) -> bool {
     printable(vk)
 }
 
+/// Whether a key moves the caret or ends a fixed-layout word.
+pub(crate) fn is_caret_key(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x21 // PageUp
+            | 0x22 // PageDown
+            | 0x23 // End
+            | 0x24 // Home
+            | 0x25 // Left
+            | 0x26 // Up
+            | 0x27 // Right
+            | 0x28 // Down
+            | 0x2D // Insert
+            | 0x2E // Delete
+    )
+}
+
+/// Whether a fixed layout must see this key only to end its word state.
+///
+/// The fixed engines keep a whole word in a simulator so a later key can
+/// reorder it. A caret key or Tab leaves that word behind, so the shell
+/// forwards the key to the engine and still lets the host perform it.
+pub(crate) fn fixed_boundary_key(vk: u32, keyboard: KeyboardState) -> bool {
+    is_caret_key(vk) || (vk == 0x09 && !keyboard.ctrl && !keyboard.alt && !keyboard.win)
+}
+
+/// Whether the fixed-layout test phase claims a key.
+pub(crate) fn fixed_test_claims_key(vk: u32, modifiers: u32, keyboard: KeyboardState) -> bool {
+    if modifiers & 0x0006 == 0x0006 && vk == u32::from(b'B') {
+        return false;
+    }
+    fixed_boundary_key(vk, keyboard) || shortcut_allowed(vk, modifiers)
+}
+
 /// The keys a layout maps to text, which are the keys an IME may claim.
 fn printable(vk: u32) -> bool {
     matches!(
@@ -152,6 +186,9 @@ impl<T> std::ops::Deref for Apartment<T> {
 struct ContextState {
     context: Apartment<ITfContext>,
     session: Session,
+    /// The configuration version the session last applied, so a live config
+    /// change rebinds it without waiting for a new activation.
+    applied_version: u64,
     composition: Option<Apartment<ITfComposition>>,
     /// UTF-16 units the composition currently holds, tracked from the edits we
     /// applied. TSF offers no cheap length query, and this is exact as long as
@@ -183,6 +220,8 @@ pub(crate) struct State {
     contexts: HashMap<usize, ContextState>,
     tid: u32,
     active: bool,
+    /// The shared keyboard mode last applied to the context sessions.
+    bangla_mode: bool,
     /// The thread manager of the apartment the service is active in, kept for
     /// the shell compartments the key sink writes.
     thread_mgr: Option<Apartment<ITfThreadMgr>>,
@@ -240,6 +279,7 @@ pub(crate) fn empty_state_for_tests() -> Arc<Mutex<State>> {
         contexts: HashMap::new(),
         tid: 0,
         active: false,
+        bangla_mode: true,
         thread_mgr: None,
         profile_manager: None,
         replay: None,
@@ -343,12 +383,26 @@ fn lock(state: &Arc<Mutex<State>>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn new_session(learned: &avro_core::LearnedWords) -> Session {
+fn mode_from_bangla(is_bangla: bool) -> KeyboardMode {
+    if is_bangla {
+        KeyboardMode::Bangla
+    } else {
+        KeyboardMode::SysDefault
+    }
+}
+
+fn new_session(
+    learned: &avro_core::LearnedWords,
+    store: &store::Store,
+    bangla_mode: bool,
+) -> Session {
     let layout = Layout::new(LayoutId::from(PHONETIC_ID), "Avro Phonetic");
     let mut session = Session::new(layout).expect("the phonetic layout is always valid");
-    // A text service is an input method: activating it is the user's choice to
-    // type Bengali, so it starts on instead of swallowing the first key.
-    session.set_keyboard_mode(KeyboardMode::Bangla);
+    // The stored configuration drives layout, style, output mode and flags.
+    store.apply_to(&mut session);
+    // Follow the shared Top Bar mode, defaulting to Bangla so an activated
+    // input method starts ready to type Bengali.
+    session.set_keyboard_mode(mode_from_bangla(bangla_mode));
     // Hosts create a context per document, so each one is born with the words
     // the profile has learned so far (R-D44); a later pick updates this session
     // and the shared store together.
@@ -558,6 +612,7 @@ impl TextService {
                 contexts: HashMap::new(),
                 tid: 0,
                 active: false,
+                bangla_mode: avro_ipc::keyboard_mode_or_bangla(),
                 thread_mgr: None,
                 profile_manager: None,
                 replay: None,
@@ -636,6 +691,7 @@ impl TextService {
             // The user's tables are read once per activation, so a file edited
             // while the service sat idle is honoured on the next one.
             state.store.reload(store::default_dir());
+            state.bangla_mode = avro_ipc::keyboard_mode_or_bangla();
             // The host reads this atom from GUID_PROP_ATTRIBUTE and asks the
             // display attribute manager for the style it names. The atom is
             // only valid in this process, which is the host's own: a TSF text
@@ -863,6 +919,44 @@ impl EventSink {
     /// popped context all leave the host in exactly the same state.
     fn abandon(&self) {
         commit_and_dismiss(&Arc::downgrade(&self.state), None);
+    }
+
+    /// Reloads a published settings change and picks up a keyboard-mode switch,
+    /// clearing every stale composition and candidate popup before the next key
+    /// is processed.
+    fn reload_config_if_changed(&self) {
+        let (reload, bangla_mode) = {
+            let state = lock(&self.state);
+            if !state.active || !avro_profile_is_active(&state) {
+                return;
+            }
+            let reload = avro_ipc::changed_since(state.store.config_version()).is_some();
+            let bangla_mode = avro_ipc::keyboard_mode_or_bangla();
+            if !reload && state.bangla_mode == bangla_mode {
+                return;
+            }
+            (reload, bangla_mode)
+        };
+        commit_and_dismiss(&Arc::downgrade(&self.state), None);
+        let store = {
+            let state = lock(&self.state);
+            state.store.clone()
+        };
+        if reload {
+            store.reload(store::default_dir());
+        }
+        let version = store.config_version();
+        let mode = mode_from_bangla(bangla_mode);
+        let mut state = lock(&self.state);
+        for context in state.contexts.values_mut() {
+            if reload {
+                store.apply_to(&mut context.session);
+                context.applied_version = version;
+            }
+            context.session.set_keyboard_mode(mode);
+        }
+        state.bangla_mode = bangla_mode;
+        state.candidates.hide();
     }
 }
 
@@ -1170,13 +1264,14 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if let Some(answer) = replay_answer(&self.state, vk) {
             return Ok(answer);
         }
+        self.reload_config_if_changed();
         let Some(context) = context.cloned() else {
             return Ok(FALSE);
         };
 
         let (id, tid, candidate, composition) = {
             let state = lock(&self.state);
-            if !state.active || !avro_profile_is_active(&state) {
+            if !state.active || !avro_profile_is_active(&state) || !state.bangla_mode {
                 return Ok(FALSE);
             }
             let id = context_id(&context);
@@ -1193,6 +1288,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.composition_units,
             )
         };
+
+        if !candidate.is_phonetic() {
+            let modifiers =
+                modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
+            return Ok(BOOL::from(fixed_test_claims_key(vk, modifiers, keyboard)));
+        }
 
         // No word in progress and no list: `Enter` sends, `Space` types a space.
         // Claiming either is what swallowed `Enter` in Telegram Desktop (R-D43).
@@ -1273,6 +1374,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if let Some(answer) = replay_answer(&self.state, vk) {
             return Ok(answer);
         }
+        self.reload_config_if_changed();
         let scan = (lparam.0 as u32 >> 16) & 0xff;
         let Some((bytes, keyboard)) = read_keyboard() else {
             return Ok(FALSE);
@@ -1290,14 +1392,26 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         let id = context_id(&context);
         let (mut candidate, mut composition, tid, pending_punctuation) = {
             let mut state = lock(&self.state);
-            if !state.active || !avro_profile_is_active(&state) {
+            if !state.active || !avro_profile_is_active(&state) || !state.bangla_mode {
                 return Ok(FALSE);
             }
             let tid = state.tid;
+            // The settings UI publishes a new config version in shared memory
+            // after writing the config file atomically. Seeing a newer version
+            // reloads the store once, so every open session picks up new
+            // settings on the next keystroke without restarting the host.
+            if avro_ipc::changed_since(state.store.config_version()).is_some() {
+                state.store.reload(store::default_dir());
+            }
             let learned = state.store.learned();
+            let version = state.store.config_version();
+            let bangla_mode = state.bangla_mode;
+            let target_mode = mode_from_bangla(bangla_mode);
+            let store = Arc::clone(&state.store);
             let context_state = state.contexts.entry(id).or_insert_with(|| ContextState {
                 context: Apartment(context.clone()),
-                session: new_session(&learned),
+                session: new_session(&learned, &store, bangla_mode),
+                applied_version: version,
                 composition: None,
                 composition_units: 0,
                 pending_punctuation: None,
@@ -1306,9 +1420,11 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 suggestion_moved: false,
                 previewed: None,
             });
-            context_state
-                .session
-                .set_keyboard_mode(avro_core::dispatch::KeyboardMode::Bangla);
+            if context_state.applied_version != version {
+                store.apply_to(&mut context_state.session);
+                context_state.applied_version = version;
+            }
+            context_state.session.set_keyboard_mode(target_mode);
             (
                 context_state.session.clone(),
                 context_state.composition_units,
@@ -1317,6 +1433,44 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             )
         };
         let list_shown = self.list_shown(id);
+        if !candidate.is_phonetic() {
+            // A fixed layout has no candidate list. Drop any list left over
+            // from a phonetic layout before typing straight into the document.
+            clear_context_candidates(&self.state, id);
+            if fixed_boundary_key(vk, keyboard) {
+                let event = key::event(vk, None, keyboard, Phase::Down);
+                let _ = candidate.key(event);
+                store_context_session(&self.state, id, candidate, None);
+                return Ok(FALSE);
+            }
+            // A fixed layout types straight into the document: its edits are
+            // immediate replacements planned without a composition and applied
+            // to the selection range (`plan_fixed`). A host that refuses the
+            // backward range keeps the key and the engine replay is rolled back
+            // by not storing the candidate. State-changing no-ops (a space or
+            // Enter that resets the word buffer) are stored before the key is
+            // passed on, or the next word would continue the old one.
+            if !shortcut_allowed(vk, modifiers) {
+                return Ok(FALSE);
+            }
+            let character = produced(vk, scan, &bytes);
+            if is_dead_key_position(vk, keyboard) && character.is_none() {
+                return Ok(FALSE);
+            }
+            let event = key::event(vk, character, keyboard, Phase::Down);
+            let edit = candidate.key(event);
+            let plan = plan::plan_fixed(&edit);
+            let pass_to_host = plan.pass_to_host;
+            if edit.is_noop() {
+                store_context_session(&self.state, id, candidate, None);
+                return Ok(BOOL::from(!pass_to_host));
+            }
+            if !request_plan(&self.state, &context, tid, plan) {
+                return Ok(FALSE);
+            }
+            store_context_session(&self.state, id, candidate, None);
+            return Ok(BOOL::from(!pass_to_host));
+        }
         // The same filter the test phase uses. Without it `OnKeyDown` would run
         // `Enter` or `Space` through the range planner with no composition open,
         // which reset the selection on a word already committed - the space
@@ -2231,6 +2385,10 @@ fn send_key(vk: u32, keyboard: KeyboardState) {
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 }
 
+/// Marks keys this service injects so Avro's own keyboard hook does not treat
+/// a replayed keystroke as a fresh global hotkey.
+const INJECTED_TAG: usize = 0x4F52_5641;
+
 fn key_input(vk: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -2240,7 +2398,7 @@ fn key_input(vk: u16, flags: u32) -> INPUT {
                 wScan: 0,
                 dwFlags: KEYBD_EVENT_FLAGS(flags),
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: INJECTED_TAG,
             },
         },
     }
@@ -2313,6 +2471,17 @@ pub(super) fn chosen_space_word(
     highlighted: Option<String>,
 ) -> Option<String> {
     highlighted.or(table)
+}
+
+/// Drops one context's candidate state and hides its card.
+fn clear_context_candidates(state: &Arc<Mutex<State>>, id: usize) {
+    let mut state = lock(state);
+    if let Some(context) = state.contexts.get_mut(&id) {
+        context.suggestion = None;
+        context.suggestion_moved = false;
+        context.previewed = None;
+    }
+    state.candidates.hide_for(id);
 }
 
 /// Drops every candidate list and hides the popup.

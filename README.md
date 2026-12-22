@@ -23,8 +23,11 @@ published.
 | `crates/avro-core` | The engine: state machine, `KeyEvent` in, `Edit` out, no OS, no I/O; `Session` is the facade a shell holds |
 | `crates/avro-ffi` | The C ABI surface (plan Appendix A): `c/avro.h`, the `cdylib`/`staticlib`, and a C smoke test |
 | `crates/avro-cli` | Corpus validator/runner and oracle-capture importer |
+| `crates/avro-config` | Strongly typed `AvroConfig` covering the seven settings tabs, validation, legacy dialog mapping and engine-settings conversion (`avro-core` stays I/O-free) |
+| `crates/avro-ipc` | Windows shared-memory config version + event (`Local\AvroConfigSync`) for cross-process live reload |
+| `crates/avro-hook` | Low-level keyboard hook fallback: pure key/plan/arbitration modules plus the Windows `WH_KEYBOARD_LL` + `SendInput` runtime |
 | `crates/avro-tsf` | Windows TSF text service: key and range planning, plus the COM service, registration and installer |
-| `avro-ui` | Phase 3 stub |
+| `avro-ui` | Slint UI shell: Top Bar, settings dialog, tray, splash, candidate card and the CLI UI emoji lookup |
 | `crates/avro-ibus`, `avro-fcitx5`, `avro-macos` | Phase 4 stubs |
 | `tests/corpus/` | Golden key-script corpus for the fixed-layout engines (see `tests/corpus/SCHEMA.md`) |
 | `tests/corpus-phonetic/` | Key scripts for the phonetic engine: runnable, hand-derived, not parity evidence |
@@ -126,6 +129,18 @@ cargo test --workspace
 cargo run -p avro-cli -- corpus validate tests/corpus tests/corpus-phonetic
 cargo run -p avro-cli -- corpus run tests/corpus --compare delphi
 ```
+
+The release package is built by `scripts/package-release.ps1`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
+```
+
+It writes `dist/Avro Keyboard.exe` (the single entry point: Top Bar, tray,
+low-level hook host, lazy Settings dialog, Layout Viewer and TSF registration
+helper) and the single `dist/avro_tsf.dll` beside it. The internal flags are
+`--settings [page]`, `--layout-viewer [layout]`, `--install-tsf` and
+`--uninstall-tsf`.
 
 Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual
 Studio C++ build tools for linking. Without them, either install the build

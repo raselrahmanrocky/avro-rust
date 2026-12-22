@@ -365,3 +365,36 @@ on the punctuation keys that define no glyph. What the checklist still does
 - The abbreviation table (`ParseAndSend`'s `Abbreviations`) stays unported. It
   is a shell concern like the autocorrect table, and no fixture supplies one.
 
+
+## Windows input backends and live settings (R-D57–R-D59)
+
+The corpus proves the platform-neutral engine's edit streams; it cannot prove
+host input wiring. These behaviours are pinned by crate unit tests and the
+workspace gates instead:
+
+- **One `Session`, two backends.** TSF and the low-level hook both drive
+  `avro_core::Session` configured through `avro_config::AvroConfig` and
+  `Session::apply_settings`. Hot-reload across Phonetic, Modern, Old and ANSI
+  (layout/style/mapping changes reset the word; learned words survive) is
+  pinned in `avro-core` tests.
+- **No double typing.** `avro_hook::arbitration::decide` is checked over all
+  mode/environment combinations; TSF focus yields, non-TSF foregrounds fall
+  back to the hook, and unavailable backends pass keys through. Global hotkeys
+  and Ctrl/Alt/Win shortcuts pass through untouched.
+- **Hook edit planning.** `avro_hook::plan` turns one engine `Edit` into
+  backspace down/up pairs followed by UTF-16 `KEYEVENTF_UNICODE` pairs,
+  including stateful `erase > 0` and astral surrogate pairs; injected and
+  own-tagged events (`dwExtraInfo`) are ignored.
+- **Settings persistence and IPC.** Saving the dialog writes `dialog` and the
+  typed `config` object atomically, preserves typed-only fields, bumps
+  `config_version` and publishes it in `Local\AvroConfigSync`; TSF and the hook
+  reload on the next key when a newer version is observed.
+- **Fixed layouts via TSF/hook.** Unicode and ANSI/Bijoy fixed layouts are
+  configurable from the shared schema, with the layout document and ANSI
+  mapping resolved by `avro-config`; the TSF range planner covers
+  erase-before-caret and the hook covers stateful deletion.
+
+Still requiring manual/live verification on Windows: actual foreground
+switching between TSF and non-TSF hosts, caret positioning of the candidate
+popup via `GetGUIThreadInfo` with mouse/foreground fallbacks, and the settings
+dialog's Input engine group in a running window.

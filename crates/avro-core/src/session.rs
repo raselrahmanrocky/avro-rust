@@ -18,6 +18,8 @@ use avro_layout::{Layout, LayoutError, LayoutId, TypingStyle};
 
 use crate::dispatch::{self, EngineRoute, KeyboardMode};
 use crate::learned::LearnedWords;
+use crate::settings::{EngineSettings, PhoneticSettings, SettingsError, SuggestionMode};
+use crate::studio_fixed::StudioFixedEngine;
 use crate::typing::{AnsiMapping, TypingSettings};
 use crate::{Edit, Engine, KeyEvent, ModernEngine, OldEngine, OutputMode, Phase, PhoneticEngine};
 
@@ -44,6 +46,7 @@ struct SessionState {
     style: TypingStyle,
     mode: OutputMode,
     settings: TypingSettings,
+    phonetic: PhoneticSettings,
     mapping: AnsiMapping,
     keyboard_mode: KeyboardMode,
 }
@@ -55,6 +58,7 @@ impl SessionState {
             style,
             mode: OutputMode::default(),
             settings: TypingSettings::default(),
+            phonetic: PhoneticSettings::default(),
             mapping: AnsiMapping::builtin(),
             // The app starts in `SysDefault`: the user turns Bengali on with
             // the toggle (plan §5.2, `enumMode`).
@@ -64,18 +68,21 @@ impl SessionState {
 
     /// The route these settings select.
     fn route(&self) -> EngineRoute {
-        dispatch::route(&self.layout.id, self.style == TypingStyle::Old)
+        dispatch::route_layout(&self.layout, self.style == TypingStyle::Old)
     }
 
     /// Whether this state runs the same engine as `other`, holding the same
     /// layout.
     ///
     /// A different layout is a rebuild even when the route agrees, because an
-    /// engine holds the layout it was built on. The phonetic engine is one
-    /// engine whatever the style says; the fixed ones have two.
+    /// engine holds the layout it was built on. The phonetic and studio fixed
+    /// engines have one engine whatever the style says; the legacy fixed ones
+    /// have two.
     fn selects_the_same_engine_as(&self, other: &Self) -> bool {
+        let route = self.route();
         self.layout.id == other.layout.id
-            && (self.route() == EngineRoute::Phonetic || self.route() == other.route())
+            && (matches!(route, EngineRoute::Phonetic | EngineRoute::StudioFixed)
+                || route == other.route())
     }
 }
 
@@ -85,12 +92,16 @@ enum ActiveEngine {
     Modern(ModernEngine),
     Old(OldEngine),
     Phonetic(PhoneticEngine),
+    StudioFixed(StudioFixedEngine),
 }
 
 impl ActiveEngine {
     fn build(state: &SessionState) -> Self {
         match state.route() {
             EngineRoute::Phonetic => Self::Phonetic(PhoneticEngine::new(state.layout.clone())),
+            EngineRoute::StudioFixed => {
+                Self::StudioFixed(StudioFixedEngine::new(state.layout.clone()))
+            }
             EngineRoute::Fixed { style } => match style {
                 TypingStyle::Modern => Self::Modern(ModernEngine::new(state.layout.clone())),
                 TypingStyle::Old => Self::Old(OldEngine::new(state.layout.clone())),
@@ -113,6 +124,12 @@ impl ActiveEngine {
             }
             Self::Phonetic(engine) => {
                 engine.set_settings(state.settings);
+                engine.set_phonetic_settings(state.phonetic);
+                engine.set_mode(state.mode);
+                engine.set_ansi_mapping(state.mapping.clone());
+            }
+            Self::StudioFixed(engine) => {
+                engine.set_settings(state.settings);
                 engine.set_mode(state.mode);
                 engine.set_ansi_mapping(state.mapping.clone());
             }
@@ -124,6 +141,7 @@ impl ActiveEngine {
             Self::Modern(engine) => engine.key(event),
             Self::Old(engine) => engine.key(event),
             Self::Phonetic(engine) => engine.key(event),
+            Self::StudioFixed(engine) => engine.key(event),
         }
     }
 
@@ -132,13 +150,14 @@ impl ActiveEngine {
             Self::Modern(engine) => engine.reset(),
             Self::Old(engine) => engine.reset(),
             Self::Phonetic(engine) => engine.reset(),
+            Self::StudioFixed(engine) => engine.reset(),
         }
     }
 
     fn finish_word(&mut self) {
         match self {
             // The fixed engines have no half-typed word to finish.
-            Self::Modern(_) | Self::Old(_) => {}
+            Self::Modern(_) | Self::Old(_) | Self::StudioFixed(_) => {}
             Self::Phonetic(engine) => engine.finish_word(),
         }
     }
@@ -207,7 +226,7 @@ impl Session {
     pub fn keys(&self) -> Option<&str> {
         match &self.engine {
             ActiveEngine::Phonetic(engine) => Some(engine.keys()),
-            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) | ActiveEngine::StudioFixed(_) => None,
         }
     }
 
@@ -225,7 +244,7 @@ impl Session {
     pub fn is_composing(&self) -> bool {
         match &self.engine {
             ActiveEngine::Phonetic(engine) => engine.is_composing(),
-            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => false,
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) | ActiveEngine::StudioFixed(_) => false,
         }
     }
 
@@ -239,7 +258,7 @@ impl Session {
     pub fn preview(&self) -> Option<String> {
         match &self.engine {
             ActiveEngine::Phonetic(engine) => Some(engine.preview()),
-            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) | ActiveEngine::StudioFixed(_) => None,
         }
     }
 
@@ -270,13 +289,46 @@ impl Session {
     pub fn suggestion(&self, options: &crate::SuggestionOptions<'_>) -> Option<crate::Suggestion> {
         match &self.engine {
             ActiveEngine::Phonetic(engine) => {
-                let options = crate::SuggestionOptions {
-                    learned: Some(&self.learned),
-                    ..options.clone()
-                };
+                let phonetic = &self.state.phonetic;
+                let mut options = options.clone();
+                options.learned = Some(&self.learned);
+                if !options.include_english || !phonetic.include_english {
+                    options.include_english = false;
+                }
+                if !phonetic.auto_correct {
+                    options.autocorrect = None;
+                }
+                if !phonetic.remember_choice {
+                    options.picks = None;
+                }
+                match phonetic.suggestion_mode {
+                    SuggestionMode::Dictionary => {
+                        if !phonetic.include_emoji {
+                            options.include_emoji = false;
+                        }
+                    }
+                    SuggestionMode::Character => {
+                        options.include_dictionary = false;
+                        options.autocorrect = None;
+                        options.picks = None;
+                        options.learned = None;
+                        if !phonetic.include_emoji {
+                            options.include_emoji = false;
+                        }
+                    }
+                    SuggestionMode::ClassicOnly => {
+                        options.include_dictionary = false;
+                        options.include_emoji = false;
+                        options.include_english = false;
+                        options.autocorrect = None;
+                        options.picks = None;
+                        options.learned = None;
+                        options.limit = 1;
+                    }
+                }
                 Some(engine.suggestion(&options))
             }
-            ActiveEngine::Modern(_) | ActiveEngine::Old(_) => None,
+            ActiveEngine::Modern(_) | ActiveEngine::Old(_) | ActiveEngine::StudioFixed(_) => None,
         }
     }
 
@@ -356,6 +408,13 @@ impl Session {
         &self.state.layout.id
     }
 
+    /// Whether the session is running the phonetic engine rather than a fixed
+    /// layout engine.
+    #[must_use]
+    pub fn is_phonetic(&self) -> bool {
+        self.state.route() == EngineRoute::Phonetic
+    }
+
     /// The typing style the session types in.
     #[must_use]
     pub fn style(&self) -> TypingStyle {
@@ -372,6 +431,12 @@ impl Session {
     #[must_use]
     pub fn settings(&self) -> TypingSettings {
         self.state.settings
+    }
+
+    /// The phonetic options the session types with.
+    #[must_use]
+    pub fn phonetic_settings(&self) -> PhoneticSettings {
+        self.state.phonetic
     }
 
     /// The ANSI mapping the session types with (R-D21).
@@ -436,6 +501,65 @@ impl Session {
         self.engine.reset();
     }
 
+    /// Hot-reloads layout, style, output encoding, typing flags and phonetic
+    /// options from one settings record.
+    ///
+    /// `layout_json` and `ansi_mapping_json` carry the layout and ANSI mapping
+    /// documents when the caller has them; the core parses them and does no
+    /// I/O of its own. A layout, style or encoding change starts a new word
+    /// (the glyphs were made by the old tables); a change to the typing or
+    /// phonetic flags keeps the word in progress. The learned words are never
+    /// touched.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError::Layout`] when the layout JSON is invalid or the layout
+    /// does not declare the requested style, [`SettingsError::Mapping`] when
+    /// the ANSI mapping JSON is invalid. A refused record leaves the session
+    /// exactly as it was.
+    pub fn apply_settings(
+        &mut self,
+        settings: &EngineSettings,
+        layout_json: Option<&str>,
+        ansi_mapping_json: Option<&str>,
+    ) -> Result<(), SettingsError> {
+        let layout = crate::settings::resolve_layout(settings, layout_json, &self.state.layout)?;
+        let mapping = crate::settings::resolve_mapping(ansi_mapping_json)?;
+        let old = self.state.clone();
+        let next = SessionState {
+            layout,
+            style: settings.style,
+            mode: settings.output_mode,
+            settings: settings.typing,
+            phonetic: settings.phonetic,
+            mapping,
+            keyboard_mode: old.keyboard_mode,
+        };
+        if !declares_style(&next) {
+            return Err(SettingsError::Layout(LayoutError::UnknownLayout(format!(
+                "{} (no `{}` style)",
+                next.layout.id,
+                next.style.as_str()
+            ))));
+        }
+        let layout_changed = next.layout != old.layout;
+        let encoding_changed = next.mode != old.mode
+            || ansi_mapping_json.is_some()
+            || next.mapping.to_string() != old.mapping.to_string();
+        if !next.selects_the_same_engine_as(&old) || layout_changed {
+            let mut engine = ActiveEngine::build(&next);
+            engine.configure(&next);
+            self.engine = engine;
+        } else {
+            self.engine.configure(&next);
+            if encoding_changed {
+                self.engine.reset();
+            }
+        }
+        self.state = next;
+        Ok(())
+    }
+
     /// Turns Bengali input on or off. A change clears the word in progress,
     /// because a toggle is not a keystroke and the half-typed word would
     /// otherwise join the next one.
@@ -477,7 +601,10 @@ impl Session {
 /// The phonetic route has one engine and no styles, so its layouts declare
 /// none and the check does not apply.
 fn declares_style(state: &SessionState) -> bool {
-    state.route() == EngineRoute::Phonetic || state.layout.styles.contains(&state.style)
+    matches!(
+        state.route(),
+        EngineRoute::Phonetic | EngineRoute::StudioFixed
+    ) || state.layout.styles.contains(&state.style)
 }
 
 #[cfg(test)]
@@ -815,5 +942,152 @@ mod tests {
         session.set_mode(OutputMode::Ansi);
         assert_eq!(session.settings(), settings);
         assert_eq!(session.mode(), OutputMode::Ansi);
+    }
+
+    #[test]
+    fn settings_hot_reload_switches_phonetic_to_ansi_and_keeps_learned_words() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        assert!(session.learn_for("k", "ক"));
+        session.key(down(0x4B));
+        let settings = EngineSettings {
+            output_mode: OutputMode::Ansi,
+            ..EngineSettings::default()
+        };
+        session
+            .apply_settings(&settings, None, None)
+            .expect("the settings apply");
+        assert_eq!(session.mode(), OutputMode::Ansi);
+        assert_eq!(session.learned_words().count("k", "ক"), 1);
+        // The word in progress was made in the other encoding, so it went.
+        assert_eq!(session.keys(), Some(""));
+        assert_eq!(session.key(down(0x4B)).insert, "K");
+    }
+
+    #[test]
+    fn typing_and_phonetic_flags_keep_the_word_in_progress() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        for vk in [0x4B, 0x4F] {
+            session.key(down(vk));
+        }
+        assert_eq!(session.keys(), Some("ko"));
+        let settings = EngineSettings {
+            phonetic: PhoneticSettings {
+                include_english: false,
+                suggestion_mode: SuggestionMode::ClassicOnly,
+                ..PhoneticSettings::default()
+            },
+            ..EngineSettings::default()
+        };
+        session
+            .apply_settings(&settings, None, None)
+            .expect("the settings apply");
+        // The flags changed, the layout and encoding did not: the word stays.
+        assert_eq!(session.keys(), Some("ko"));
+        assert_eq!(session.phonetic_settings(), settings.phonetic);
+        let list = session
+            .suggestion(&SuggestionOptions {
+                include_english: true,
+                ..SuggestionOptions::default()
+            })
+            .expect("a phonetic session has a list");
+        assert_eq!(
+            list.len(),
+            1,
+            "classic mode offers only the transliteration"
+        );
+    }
+
+    #[test]
+    fn switching_to_a_fixed_old_layout_resets_and_types_from_the_new_table() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.key(down(0x4B));
+        let document = r#"{
+            "schema": 1,
+            "version": 5,
+            "id": "test-fixed",
+            "name": "Test Fixed",
+            "styles": ["modern", "old"],
+            "keys": { "Key_J_Normal": "খ" }
+        }"#;
+        let settings = EngineSettings {
+            layout_id: LayoutId::from("test-fixed"),
+            layout_name: "Test Fixed".to_owned(),
+            style: TypingStyle::Old,
+            ..EngineSettings::default()
+        };
+        session
+            .apply_settings(&settings, Some(document), None)
+            .expect("the fixed layout loads");
+        assert_eq!(session.layout().as_str(), "test-fixed");
+        assert_eq!(session.style(), TypingStyle::Old);
+        assert_eq!(session.keys(), None, "a fixed layout keeps no key buffer");
+        let edit = session.key(down(VK_J));
+        assert!(edit.insert.contains('খ'), "{edit:?}");
+    }
+
+    #[test]
+    fn invalid_settings_are_refused_without_changing_the_session() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.key(down(0x4B));
+        let settings = EngineSettings {
+            output_mode: OutputMode::Ansi,
+            ..EngineSettings::default()
+        };
+        let error = session
+            .apply_settings(&settings, Some("not json"), None)
+            .expect_err("a broken layout is refused");
+        assert!(matches!(error, SettingsError::Layout(_)), "{error}");
+        let error = session
+            .apply_settings(&settings, None, Some("{}"))
+            .expect_err("a broken mapping is refused");
+        assert!(matches!(error, SettingsError::Mapping(_)), "{error}");
+        assert_eq!(session.mode(), OutputMode::Unicode);
+        assert_eq!(session.keys(), Some("k"));
+    }
+
+    #[test]
+    fn a_fixed_layout_without_the_requested_style_is_refused_and_keeps_the_session() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        let document = r#"{
+            "schema": 1,
+            "version": 5,
+            "id": "modern-only",
+            "styles": ["modern"],
+            "keys": { "Key_J_Normal": "খ" }
+        }"#;
+        let settings = EngineSettings {
+            layout_id: LayoutId::from("modern-only"),
+            layout_name: "Modern Only".to_owned(),
+            style: TypingStyle::Old,
+            ..EngineSettings::default()
+        };
+        let error = session
+            .apply_settings(&settings, Some(document), None)
+            .expect_err("old style is not declared");
+        assert!(matches!(error, SettingsError::Layout(_)), "{error}");
+        assert_eq!(session.layout().as_str(), dispatch::PHONETIC_LAYOUT_ID);
+        assert_eq!(session.style(), TypingStyle::Modern);
+    }
+
+    #[test]
+    fn a_custom_ansi_mapping_document_is_applied() {
+        let mut session = Session::new(phonetic()).expect("the phonetic layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        let settings = EngineSettings {
+            output_mode: OutputMode::Ansi,
+            ..EngineSettings::default()
+        };
+        // Any valid mapping document replaces the built-in table.
+        let document = r#"{"Constants": {"TEST": {"Value": "Z", "UnicodeKey": "ক"}}}"#;
+        session
+            .apply_settings(&settings, None, Some(document))
+            .expect("the mapping loads");
+        assert_eq!(session.mode(), OutputMode::Ansi);
+        let edit = session.key(down(0x4B));
+        assert!(!edit.insert.is_empty(), "{edit:?}");
     }
 }
