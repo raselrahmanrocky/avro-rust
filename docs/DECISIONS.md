@@ -3103,3 +3103,54 @@ running Top Bar to apply the new options.
 **Why in General.** The backend choice applies to the whole keyboard engine and
 is the first thing a user diagnosing input problems needs to see; keeping the
 status line next to the choice avoids a separate diagnostics dialog.
+
+## R-D60: One presentation pipeline for every Avro window
+
+**Decision.** Every user-facing window the UI opens is presented through
+`avro_ui::window_presentation` (`present_avro_window` /
+`present_avro_window_by_title`) instead of a bare `ShowWindow` or ad-hoc
+positioning. The pipeline centers the window on a monitor's work area —
+choosing the monitor of the Top Bar (or the pointer when there is no bar), so a
+dialog opened from a bar on a secondary monitor stays there — then shows it,
+lifts it to `HWND_TOP`, and gives it the foreground and keyboard focus. When
+Windows refuses `SetForegroundWindow` from a background thread, the pipeline
+attaches its input queue to the foreground thread and pulses
+`HWND_TOPMOST`/`HWND_NOTOPMOST` before retrying.
+
+The startup splash also uses the pipeline, but with `use_work_area: false`
+(it centers on the whole monitor) and `force_to_foreground: false` (it must not
+steal focus from the app that is starting).
+
+The winit backend creates the native window only when the event loop runs, and
+it creates it at a default cascade spot. A Slint window is therefore centered
+twice: `place_slint_window` asks Slint for the centered position before the
+window exists (it remembers the request until creation), and
+`present_avro_window_when_ready` retries the title lookup every 30 ms for about
+a second and then makes the placement exact and activates the window. Without
+the first step the window is painted for a moment at the cascade spot; without
+the second the position would miss the native frame.
+
+**Why a pipeline and not per-window fixes.** Splash placement, dialog centering
+on the right monitor, and the focus-stealing workaround were each fixed
+separately in the past; a new window copied whichever snippet was nearest.
+Slint 1.17 does not expose the native handle of a component, so a Slint window
+is addressed by its `.slint` title plus the current process id, which keeps the
+lookup inside this app. `Window::set_position` exists but takes Slint's client
+size while Win32 centers the outer (framed) rectangle, so the API is used only
+as a pre-placement hint, not as the final authority.
+
+**Exceptions.** The Top Bar itself and anchored UI (menus, hints, tooltips,
+popups) deliberately opt out: their position is the saved drag position or the
+anchor they belong to. Message boxes (`external::notice` / `confirm`, the
+settings conflict prompt) keep using `MessageBoxW` with an owner window,
+`MB_SETFOREGROUND` and `MB_TOPMOST`, which is the modal equivalent of the same
+policy.
+
+**Evidence.** `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace` pass; the splash, Settings (from the bar and
+standalone) and the Layout Viewer were each opened on the built binary and
+observed centered and focused.
+
+**What would change it.** A Slint version that exposes the native window handle
+would let the pipeline take handles directly instead of resolving them by
+title, removing the title uniqueness requirement.

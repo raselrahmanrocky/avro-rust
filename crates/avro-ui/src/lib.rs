@@ -136,6 +136,10 @@ pub mod tray;
 #[cfg(any(feature = "topbar", feature = "settings"))]
 pub mod window_fade;
 
+/// The standard centered, foreground presentation every Avro window uses.
+#[cfg(any(feature = "topbar", feature = "settings"))]
+pub mod window_presentation;
+
 /// The startup splash window ("Show splash screen at startup").
 #[cfg(feature = "topbar")]
 pub mod splash;

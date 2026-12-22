@@ -425,7 +425,6 @@ mod imp {
     const WM_SIZE: u32 = 0x0005;
     const WM_KEYDOWN: u32 = 0x0100;
     const VK_ESCAPE: usize = 0x1B;
-    const SW_SHOW: i32 = 5;
     const WS_OVERLAPPED_WINDOW: u32 = 0x00C0_0000 | 0x0008_0000 | 0x0002_0000;
     const IDC_ARROW: usize = 32512;
 
@@ -572,7 +571,6 @@ mod imp {
         ) -> isize;
         fn DefWindowProcW(window: isize, message: u32, wparam: usize, lparam: isize) -> isize;
         fn DestroyWindow(window: isize) -> i32;
-        fn ShowWindow(window: isize, command: i32) -> i32;
         fn UpdateWindow(window: isize) -> i32;
         #[allow(clashing_extern_declarations)]
         fn GetMessageW(message: *mut Message, window: isize, min: u32, max: u32) -> i32;
@@ -941,9 +939,12 @@ mod imp {
             });
             return Err(String::from("Layout Viewer window could not be created."));
         }
-        // SAFETY: `window` is a live window handle and SW_SHOW is a plain flag.
+        // SAFETY: `window` is a live window handle.
         unsafe {
-            ShowWindow(window, SW_SHOW);
+            crate::window_presentation::present_avro_window(
+                window,
+                crate::window_presentation::dialog_options(),
+            );
             UpdateWindow(window);
         }
         let mut message = Message {

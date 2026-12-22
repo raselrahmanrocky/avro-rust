@@ -47,7 +47,9 @@ slint = { version = "1.17", optional = true, default-features = false, features 
 # crate keeps building without it.
 windows = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_TextServices",
     "Win32_UI_WindowsAndMessaging",

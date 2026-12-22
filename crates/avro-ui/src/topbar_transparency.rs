@@ -27,7 +27,7 @@
 //! its full opacity, which is the state it starts in.
 
 /// The title this crate gives its bar window, which is how [`apply`] finds it.
-pub const WINDOW_TITLE: &str = "Avro Top Bar";
+pub const WINDOW_TITLE: &str = crate::window_presentation::TOP_BAR_TITLE;
 
 /// The alpha change of one fade step, as the original's `+50` / `-50` loop.
 pub const FADE_STEP: u8 = 50;

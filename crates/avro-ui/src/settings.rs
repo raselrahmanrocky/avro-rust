@@ -263,6 +263,8 @@ fn ask_conflict(new_hotkey: &str, feature_name: &str) -> bool {
     const MB_YESNOCANCEL: u32 = 0x0000_0003;
     const MB_ICONWARNING: u32 = 0x0000_0030;
     const MB_DEFBUTTON3: u32 = 0x0000_0200;
+    const MB_SETFOREGROUND: u32 = 0x0001_0000;
+    const MB_TOPMOST: u32 = 0x0004_0000;
     const IDYES: i32 = 6;
     crate::topbar_hotkeys::set_capture_paused(true);
     // SAFETY: both strings are NUL-terminated and live for the whole call.
@@ -271,7 +273,7 @@ fn ask_conflict(new_hotkey: &str, feature_name: &str) -> bool {
             GetActiveWindow(),
             text.as_ptr(),
             caption.as_ptr(),
-            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
+            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3 | MB_SETFOREGROUND | MB_TOPMOST,
         )
     };
     crate::topbar_hotkeys::set_capture_paused(false);
@@ -497,10 +499,23 @@ pub fn bind_settings_with_close<F, C>(
 ///
 /// [`slint::PlatformError`] when the window cannot be shown.
 pub fn show(ui: &SettingsWindow) -> Result<(), slint::PlatformError> {
-    if ui.window().is_visible() {
-        return ui.show();
+    let visible = ui.window().is_visible();
+    let options = crate::window_presentation::dialog_options();
+    let result = if visible {
+        ui.show()
+    } else {
+        crate::window_fade::show_fading_in(DIALOG_TITLE, || ui.show())
+    };
+    if result.is_ok() {
+        if !visible {
+            // The native window appears only when the event loop runs; asking
+            // for the centered position first keeps the dialog from flashing at
+            // the backend's default spot before the pipeline places it exactly.
+            crate::window_presentation::place_slint_window(ui.window(), options);
+        }
+        crate::window_presentation::present_avro_window_when_ready(DIALOG_TITLE, options);
     }
-    crate::window_fade::show_fading_in(DIALOG_TITLE, || ui.show())
+    result
 }
 
 /// Opens the dialog, with the options the user saved last time.
@@ -515,7 +530,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         load(&ui, path);
     }
     bind_settings(&ui, path, |_| {});
-    crate::window_fade::show_fading_in(DIALOG_TITLE, || ui.run())
+    show(&ui)?;
+    slint::run_event_loop_until_quit()
 }
 
 /// Closes the dialog as Cancel: restores the saved options, releases hotkey
