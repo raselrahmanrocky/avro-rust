@@ -662,6 +662,17 @@ fn the_card_is_placed_under_the_caret_and_inside_the_work_area() {
     // A card wider than the room left of the caret slides back into the area.
     let (x, _) = candidates::place(&caret, (420, 120), (12, 12), 4, &work);
     assert_eq!(x, 1280 - 420 - 12);
+
+    // A stale or custom-host anchor far past the work area is clamped instead
+    // of letting the card land at the desktop's bottom-right corner.
+    let stray = windows::Win32::Foundation::RECT {
+        left: 2000,
+        top: 2000,
+        right: 2001,
+        bottom: 2020,
+    };
+    let (x, y) = candidates::place(&stray, (200, 120), (0, 0), 4, &work);
+    assert_eq!((x, y), (1280 - 200, 1024 - 120));
 }
 
 #[test]
@@ -673,10 +684,20 @@ fn a_zero_or_offscreen_anchor_is_never_a_caret() {
         bottom: 0,
     };
     assert!(!candidates::valid_anchor(&zero), "the default rectangle");
-    let flat = windows::Win32::Foundation::RECT {
+    let point = windows::Win32::Foundation::RECT {
         left: 40,
         top: 40,
         right: 40,
+        bottom: 40,
+    };
+    assert!(
+        !candidates::valid_anchor(&point),
+        "a zero-area point is not a caret"
+    );
+    let flat = windows::Win32::Foundation::RECT {
+        left: 40,
+        top: 40,
+        right: 41,
         bottom: 40,
     };
     assert!(
@@ -707,6 +728,56 @@ fn a_zero_or_offscreen_anchor_is_never_a_caret() {
         bottom: 100,
     };
     assert!(candidates::valid_anchor(&caret), "a real caret on screen");
+}
+
+#[test]
+fn a_caret_outside_the_foreground_window_is_rejected() {
+    let foreground = windows::Win32::Foundation::RECT {
+        left: 100,
+        top: 100,
+        right: 800,
+        bottom: 600,
+    };
+    let inside = windows::Win32::Foundation::RECT {
+        left: 240,
+        top: 220,
+        right: 241,
+        bottom: 244,
+    };
+    assert!(candidates::valid_anchor_in_window(
+        &inside,
+        Some(&foreground)
+    ));
+    let stray = windows::Win32::Foundation::RECT {
+        left: 40,
+        top: 40,
+        right: 41,
+        bottom: 60,
+    };
+    assert!(
+        candidates::valid_anchor(&stray),
+        "the stray caret is on screen"
+    );
+    assert!(!candidates::valid_anchor_in_window(
+        &stray,
+        Some(&foreground)
+    ));
+}
+
+#[test]
+fn the_foreground_fallback_anchor_is_inset_and_scaled_by_dpi() {
+    let bounds = windows::Win32::Foundation::RECT {
+        left: 200,
+        top: 100,
+        right: 1200,
+        bottom: 800,
+    };
+    let at_96 = candidates::foreground_anchor_from(&bounds, 1.0);
+    assert_eq!((at_96.left, at_96.top), (212, 140));
+    assert_eq!((at_96.right, at_96.bottom), (212, 140));
+    let at_144 = candidates::foreground_anchor_from(&bounds, 1.5);
+    assert_eq!((at_144.left, at_144.top), (218, 160));
+    assert_eq!((at_144.right, at_144.bottom), (218, 160));
 }
 
 #[test]

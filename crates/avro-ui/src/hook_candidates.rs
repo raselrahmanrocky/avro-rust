@@ -23,7 +23,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC,
-    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -129,32 +130,43 @@ unsafe fn is_immersive_color_change(lparam: LPARAM) -> bool {
 fn place(anchor: &RECT, card: (i32, i32), inset: (i32, i32), gap: i32, work: &RECT) -> (i32, i32) {
     let mut x = anchor.left;
     let mut y = anchor.bottom + gap;
-    if x + card.0 > work.right {
-        x = work.right - card.0;
-    }
-    if x < work.left {
-        x = work.left;
-    }
     if y + card.1 > work.bottom {
         y = anchor.top - gap - card.1;
     }
-    if y < work.top {
-        y = work.top;
+    if work.right > work.left && work.bottom > work.top {
+        let max_x = work.right - card.0;
+        let max_y = work.bottom - card.1;
+        x = if max_x >= work.left {
+            x.clamp(work.left, max_x)
+        } else {
+            work.left
+        };
+        y = if max_y >= work.top {
+            y.clamp(work.top, max_y)
+        } else {
+            work.top
+        };
     }
     (x - inset.0, y - inset.1)
 }
 
-fn work_area(anchor: &RECT) -> RECT {
+/// The work area of the monitor `window` is on, falling back to the monitor
+/// nearest `anchor` when there is no window.
+fn work_area(window: HWND, anchor: &RECT) -> RECT {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let point = POINT {
-        x: anchor.left,
-        y: anchor.bottom,
+    // SAFETY: handles and points are values and the info structure is writable.
+    let monitor = if !window.0.is_null() {
+        unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        let point = POINT {
+            x: anchor.left,
+            y: anchor.bottom,
+        };
+        unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
     };
-    // SAFETY: the point is a value and the info structure is writable.
-    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
     if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         info.rcWork
     } else {
@@ -301,10 +313,28 @@ impl WindowData {
         }
     }
 
+    /// The foreground or popup window that decides the card's monitor.
+    fn owner_handle(&self, hwnd: HWND) -> HWND {
+        if self.owner_hwnd != 0 {
+            HWND(self.owner_hwnd as *mut c_void)
+        } else {
+            hwnd
+        }
+    }
+
     fn scale(&self, hwnd: HWND) -> f32 {
-        // SAFETY: the window is live; a null window answers 0.
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let target = self.owner_handle(hwnd);
+        // SAFETY: the target is live; zero falls back to this popup's DPI.
+        let mut dpi = unsafe { GetDpiForWindow(target) };
+        if dpi == 0 && target != hwnd {
+            // SAFETY: as above.
+            dpi = unsafe { GetDpiForWindow(hwnd) };
+        }
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+
+    fn target_work_area(&self, hwnd: HWND) -> RECT {
+        work_area(self.owner_handle(hwnd), &self.anchor)
     }
 
     fn paint(&mut self, hwnd: HWND) {
@@ -315,7 +345,7 @@ impl WindowData {
         self.scale = scale;
         let theme = self.theme.resolve(system_light_apps());
         self.painted_theme = theme;
-        let work = work_area(&self.anchor);
+        let work = self.target_work_area(hwnd);
         let available = max_card_width(&work);
         self.painted_available = available;
         let options = RenderOptions::new(theme)
@@ -345,7 +375,7 @@ impl WindowData {
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
-        let work = work_area(&self.anchor);
+        let work = self.target_work_area(hwnd);
         let card = (surface.width, surface.height);
         let gap = (CARD_GAP * self.scale).round() as i32;
         let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
@@ -383,7 +413,7 @@ impl WindowData {
             return;
         };
         let card = (surface.width, surface.height);
-        let work = work_area(&self.anchor);
+        let work = self.target_work_area(hwnd);
         let gap = (CARD_GAP * self.scale).round() as i32;
         let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
         if self.placed != Some((x, y)) {
@@ -638,7 +668,7 @@ unsafe fn follow_caret(hwnd: HWND, pointer: *mut WindowData) {
                 }
                 let scale = data.scale(hwnd);
                 let theme = data.theme.resolve(system_light_apps());
-                let work = work_area(&data.anchor);
+                let work = data.target_work_area(hwnd);
                 let available = max_card_width(&work);
                 let repaint = data.surface.is_none()
                     || (data.scale - scale).abs() > f32::EPSILON

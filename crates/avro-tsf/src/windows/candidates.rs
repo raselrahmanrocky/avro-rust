@@ -29,10 +29,12 @@ use avro_ui::renderer::{CandidateRenderer, HitTarget, RenderOptions, RenderedPop
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC,
-    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -46,14 +48,14 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GUITHREADINFO, GWLP_USERDATA,
-    GetCursorPos, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HC_ACTION,
-    HHOOK, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE,
-    RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_HIDE, SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW, SetWindowsHookExW, ShowWindow,
-    ULW_ALPHA, UnhookWindowsHookEx, UpdateLayeredWindow, WH_GETMESSAGE, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN,
-    WM_NCRBUTTONDOWN, WM_NULL, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, HC_ACTION, HHOOK, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, MSG, PM_REMOVE, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW,
+    SetWindowsHookExW, ShowWindow, ULW_ALPHA, UnhookWindowsHookEx, UpdateLayeredWindow,
+    WH_GETMESSAGE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN, WM_NULL, WM_RBUTTONDOWN, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, implement, w};
 
@@ -70,6 +72,12 @@ const CARD_GAP: f32 = 4.0;
 const WORK_AREA_MARGIN_PX: u32 = 12;
 /// How far below the pointer the mouse fallback anchor sits, in physical pixels.
 const MOUSE_FALLBACK_OFFSET_Y: i32 = 20;
+/// The logical-pixel offset from a foreground window's top-left corner where
+/// the fallback anchor sits, so custom-rendered hosts still keep the card near
+/// the active window instead of a screen corner.
+const FOREGROUND_ANCHOR_OFFSET_X: i32 = 12;
+/// The vertical logical-pixel offset of the foreground-window fallback anchor.
+const FOREGROUND_ANCHOR_OFFSET_Y: i32 = 40;
 /// The window class the popup registers.
 const CLASS_NAME: &str = "AvroTsfCandidates";
 /// A page of words the warm-up card is built from. They are common Bengali
@@ -215,18 +223,23 @@ pub(crate) fn place(
 ) -> (i32, i32) {
     let mut x = anchor.left;
     let mut y = anchor.bottom + gap;
-    if x + card.0 > work.right {
-        x = work.right - card.0;
-    }
-    if x < work.left {
-        x = work.left;
-    }
     if y + card.1 > work.bottom {
         // No room below the caret: sit above the line instead.
         y = anchor.top - gap - card.1;
     }
-    if y < work.top {
-        y = work.top;
+    if work.right > work.left && work.bottom > work.top {
+        let max_x = work.right - card.0;
+        let max_y = work.bottom - card.1;
+        x = if max_x >= work.left {
+            x.clamp(work.left, max_x)
+        } else {
+            work.left
+        };
+        y = if max_y >= work.top {
+            y.clamp(work.top, max_y)
+        } else {
+            work.top
+        };
     }
     (x - inset.0, y - inset.1)
 }
@@ -499,6 +512,7 @@ unsafe impl Sync for SendComposition {}
 struct AnchorProbe {
     context: SendContext,
     composition: Option<SendComposition>,
+    bounds: Option<RECT>,
     rect: Arc<StdMutex<Option<RECT>>>,
 }
 
@@ -529,7 +543,7 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
         // with an empty rectangle. The composition range describes the same
         // preedit, so its extent supplies the anchor; the popup belongs at the
         // preedit's end, not its start.
-        if !found || !valid_anchor(&rect) {
+        if !found || !valid_anchor_in_window(&rect, self.bounds.as_ref()) {
             if let Some(composition) = self.composition.as_ref() {
                 // SAFETY: the composition is live in this edit session.
                 if let Ok(range) = unsafe { composition.0.GetRange() } {
@@ -538,7 +552,7 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
                     // SAFETY: the range and view belong to the same context and
                     // the cookie is the one the framework passed in.
                     if unsafe { view.GetTextExt(ec, &range, &mut extent, &mut clipped) }.is_ok()
-                        && valid_anchor(&extent)
+                        && valid_anchor_in_window(&extent, self.bounds.as_ref())
                     {
                         rect = anchor_at_end(&extent);
                         found = true;
@@ -546,10 +560,12 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
                 }
             }
         }
-        // A host without a layout, or one that reports the zero rectangle,
-        // has not given a usable caret. The caller falls back to the window
-        // caret and then to the pointer; the screen extent is never a caret.
-        if !found || !valid_anchor(&rect) {
+        // A host without a layout, or one that reports the zero rectangle or
+        // a rectangle outside the foreground window, has not given a usable
+        // caret. The caller falls back to the window caret and then to the
+        // foreground window's top-left corner; the screen extent is never a
+        // caret.
+        if !found || !valid_anchor_in_window(&rect, self.bounds.as_ref()) {
             return Ok(());
         }
         if let Ok(mut slot) = self.rect.lock() {
@@ -591,10 +607,10 @@ fn virtual_screen() -> RECT {
 /// off-screen default.
 #[must_use]
 pub(crate) fn valid_anchor(rect: &RECT) -> bool {
-    if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
+    if rect.right < rect.left || rect.bottom < rect.top {
         return false;
     }
-    if rect.right < rect.left || rect.bottom < rect.top {
+    if rect.right == rect.left && rect.bottom == rect.top {
         return false;
     }
     let screen = virtual_screen();
@@ -609,23 +625,120 @@ pub(crate) fn valid_anchor(rect: &RECT) -> bool {
         && rect.bottom <= screen.bottom
 }
 
+/// Whether `rect` lies inside `bounds`.
+#[must_use]
+pub(crate) fn anchor_in_bounds(rect: &RECT, bounds: &RECT) -> bool {
+    rect.left >= bounds.left
+        && rect.right <= bounds.right
+        && rect.top >= bounds.top
+        && rect.bottom <= bounds.bottom
+}
+
+/// Whether `rect` is a non-empty caret inside the foreground window, or inside
+/// a valid monitor work area when no foreground bounds are available.
+#[must_use]
+pub(crate) fn valid_anchor_in_window(rect: &RECT, bounds: Option<&RECT>) -> bool {
+    if !valid_anchor(rect) {
+        return false;
+    }
+    match bounds {
+        Some(bounds) => anchor_in_bounds(rect, bounds),
+        None => {
+            let work = work_area(HWND::default(), rect);
+            if work.right > work.left && work.bottom > work.top {
+                anchor_in_bounds(rect, &work)
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// The foreground window, or a null handle when Windows has none.
+fn foreground_window() -> HWND {
+    // SAFETY: no arguments; returns the foreground window or null.
+    unsafe { GetForegroundWindow() }
+}
+
+/// The visible frame of `hwnd` in physical screen pixels, preferring DWM's
+/// extended frame bounds and falling back to `GetWindowRect`.
+fn window_bounds(hwnd: HWND) -> Option<RECT> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: `hwnd` is a live window handle and `rect` is writable.
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            ptr::from_mut(&mut rect).cast::<c_void>(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if dwm.is_ok() && rect.right > rect.left && rect.bottom > rect.top {
+        return Some(rect);
+    }
+    let mut rect = RECT::default();
+    // SAFETY: `hwnd` is live and `rect` is writable.
+    (unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+        && rect.right > rect.left
+        && rect.bottom > rect.top)
+        .then_some(rect)
+}
+
+/// The DPI scale of a live window, where `1.0` is 96 DPI.
+fn dpi_scale(hwnd: HWND) -> f32 {
+    if hwnd.0.is_null() {
+        return 1.0;
+    }
+    // SAFETY: `hwnd` is live; zero means no DPI was available.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+/// The top-left fallback anchor for a foreground window, DPI-adjusted.
+fn foreground_anchor(foreground: HWND, bounds: Option<&RECT>) -> Option<RECT> {
+    let bounds = bounds.copied().or_else(|| window_bounds(foreground))?;
+    Some(foreground_anchor_from(&bounds, dpi_scale(foreground)))
+}
+
+/// Builds the foreground-window fallback anchor from its bounds and DPI scale.
+#[must_use]
+pub(crate) fn foreground_anchor_from(bounds: &RECT, scale: f32) -> RECT {
+    let x = bounds.left + (FOREGROUND_ANCHOR_OFFSET_X as f32 * scale).round() as i32;
+    let y = bounds.top + (FOREGROUND_ANCHOR_OFFSET_Y as f32 * scale).round() as i32;
+    RECT {
+        left: x,
+        top: y,
+        right: x,
+        bottom: y,
+    }
+}
+
 /// Asks the host where the caret is, in screen pixels.
 ///
 /// The priority is the host's own text layout (`ITfContextView::GetTextExt`)
 /// over the selection and then over an active composition, the window
-/// manager's caret (`GetGUIThreadInfo`), and finally the mouse pointer when
-/// neither reports a real position. A popup never falls back to the screen
-/// origin: when every probe fails there is no anchor to show beside.
+/// manager's caret (`GetGUIThreadInfo`), the foreground window's DPI-adjusted
+/// top-left corner for custom-rendered hosts, and finally the mouse pointer.
+/// Every caret candidate must lie inside the foreground window; a popup never
+/// falls back to the screen origin.
 pub(crate) fn probe_anchor(
     context: &ITfContext,
     tid: u32,
     composition: Option<&ITfComposition>,
 ) -> Option<RECT> {
-    if let Some(rect) = text_ext_anchor(context, tid, composition) {
+    let foreground = foreground_window();
+    let bounds = window_bounds(foreground);
+    if let Some(rect) = text_ext_anchor(context, tid, composition, bounds.as_ref()) {
         return Some(rect);
     }
-    if let Some(caret) = thread_caret() {
+    if let Some(caret) = thread_caret(bounds.as_ref()) {
         return Some(caret);
+    }
+    if let Some(anchor) = foreground_anchor(foreground, bounds.as_ref()) {
+        return Some(anchor);
     }
     mouse_anchor()
 }
@@ -636,11 +749,13 @@ fn text_ext_anchor(
     context: &ITfContext,
     tid: u32,
     composition: Option<&ITfComposition>,
+    bounds: Option<&RECT>,
 ) -> Option<RECT> {
     let rect = Arc::new(StdMutex::new(None));
     let probe: ITfEditSession = AnchorProbe {
         context: SendContext(context.clone()),
         composition: composition.map(|composition| SendComposition(composition.clone())),
+        bounds: bounds.copied(),
         rect: Arc::clone(&rect),
     }
     .into();
@@ -652,7 +767,7 @@ fn text_ext_anchor(
 
 /// The caret rectangle the focused window reports for this thread, mapped
 /// from the caret window's client space to the screen.
-fn thread_caret() -> Option<RECT> {
+fn thread_caret(bounds: Option<&RECT>) -> Option<RECT> {
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
@@ -681,11 +796,12 @@ fn thread_caret() -> Option<RECT> {
         right: origin.x + (info.rcCaret.right - info.rcCaret.left),
         bottom: origin.y + (info.rcCaret.bottom - info.rcCaret.top),
     };
-    valid_anchor(&rect).then_some(rect)
+    valid_anchor_in_window(&rect, bounds).then_some(rect)
 }
 
 /// The pointer's position, offset below it and kept inside the monitor's work
-/// area, as the last-resort anchor when no caret can be found.
+/// area, as the last-resort anchor when no caret or foreground window can be
+/// found.
 fn mouse_anchor() -> Option<RECT> {
     let mut point = POINT::default();
     // SAFETY: the out pointer names a live POINT.
@@ -698,7 +814,7 @@ fn mouse_anchor() -> Option<RECT> {
         right: point.x,
         bottom: point.y + MOUSE_FALLBACK_OFFSET_Y,
     };
-    let work = work_area(&anchor);
+    let work = work_area(HWND::default(), &anchor);
     if work.right > work.left && work.bottom > work.top {
         let x = anchor.left.clamp(work.left, work.right - 1);
         let y = anchor.top.clamp(work.top, work.bottom - 1);
@@ -710,18 +826,23 @@ fn mouse_anchor() -> Option<RECT> {
     Some(anchor)
 }
 
-/// The work area of the monitor the caret is on.
-fn work_area(anchor: &RECT) -> RECT {
+/// The work area of the monitor `window` is on, falling back to the monitor
+/// nearest `anchor` when there is no window.
+fn work_area(window: HWND, anchor: &RECT) -> RECT {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let point = POINT {
-        x: anchor.left,
-        y: anchor.bottom,
+    // SAFETY: handles and points are values and the info structure is writable.
+    let monitor = if !window.0.is_null() {
+        unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        let point = POINT {
+            x: anchor.left,
+            y: anchor.bottom,
+        };
+        unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
     };
-    // SAFETY: the point is a value and the info structure is writable.
-    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
     if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         info.rcWork
     } else {
@@ -852,6 +973,9 @@ struct WindowData {
     /// the switch changed anything.
     painted_theme: ThemeMode,
     anchor: RECT,
+    /// The foreground window that owned the caret when the card was shown, so
+    /// DPI scaling and work-area clamping follow the active monitor.
+    owner_hwnd: isize,
     /// The context a click commits into. A window built ahead of the first
     /// session has none yet, and `show` fills it in.
     context: Option<SendContext>,
@@ -881,6 +1005,7 @@ impl WindowData {
             theme: ThemePreference::Auto,
             painted_theme: ThemeMode::Light,
             anchor: RECT::default(),
+            owner_hwnd: 0,
             context: None,
             tid,
             id,
@@ -897,12 +1022,30 @@ impl WindowData {
         }
     }
 
-    /// The scale of the monitor the popup is on, where `1.0` is 96 DPI.
+    /// The foreground or popup window that decides the card's monitor.
+    fn owner_handle(&self, hwnd: HWND) -> HWND {
+        if self.owner_hwnd != 0 {
+            HWND(self.owner_hwnd as *mut c_void)
+        } else {
+            hwnd
+        }
+    }
+
+    /// The scale of the monitor the target window is on, where `1.0` is 96 DPI.
     fn scale(&self, hwnd: HWND) -> f32 {
-        // SAFETY: the window is live; a null window answers 0, which is
-        // treated as the design's own scale.
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let target = self.owner_handle(hwnd);
+        // SAFETY: the window is live; zero falls back to this popup's DPI.
+        let mut dpi = unsafe { GetDpiForWindow(target) };
+        if dpi == 0 && target != hwnd {
+            // SAFETY: as above.
+            dpi = unsafe { GetDpiForWindow(hwnd) };
+        }
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+
+    /// The work area of the monitor the target window is on.
+    fn target_work_area(&self, hwnd: HWND) -> RECT {
+        work_area(self.owner_handle(hwnd), &self.anchor)
     }
 
     /// Paints the card and blits it onto the layered window.
@@ -922,7 +1065,7 @@ impl WindowData {
         // word expands the card until it is fully visible (R-D42). A small
         // margin is held back so the window never lands on a scrollbar or the
         // very edge of the screen.
-        let work = work_area(&self.anchor);
+        let work = self.target_work_area(hwnd);
         let available = max_card_width(&work);
         self.painted_available = available;
         let options = RenderOptions::new(theme)
@@ -958,7 +1101,7 @@ impl WindowData {
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
-        let work = work_area(&self.anchor);
+        let work = self.target_work_area(hwnd);
         // `place` works in physical pixels, which is what the window is sized
         // in: a 150% monitor shows a card half again as large as the design, so
         // measuring it against the work area at the design's scale would let it
@@ -1003,7 +1146,7 @@ impl WindowData {
             return;
         };
         let card = (surface.width, surface.height);
-        let work = work_area(&self.anchor);
+        let work = self.target_work_area(hwnd);
         let gap = (CARD_GAP * self.scale).round() as i32;
         let (x, y) = place(&self.anchor, card, self.popup.card_inset_px, gap, &work);
         if self.placed != Some((x, y)) {
@@ -1100,7 +1243,7 @@ unsafe fn follow_caret(hwnd: HWND, data: *mut WindowData) {
     }
     let scale = data.scale(hwnd);
     let theme = data.theme.resolve(system_light_apps());
-    let work = work_area(&data.anchor);
+    let work = data.target_work_area(hwnd);
     let available = max_card_width(&work);
     let repaint = data.surface.is_none()
         || (data.scale - scale).abs() > f32::EPSILON
@@ -1390,6 +1533,11 @@ impl SuggestionWindow {
         };
         data.view.set_items(request.items.to_vec(), request.active);
         data.anchor = request.anchor;
+        // SAFETY: no arguments; returns the foreground window or null.
+        let foreground = unsafe { GetForegroundWindow() };
+        if !foreground.0.is_null() {
+            data.owner_hwnd = foreground.0 as isize;
+        }
         data.id = request.id;
         data.context = Some(SendContext(request.context.clone()));
         data.tid = request.tid;

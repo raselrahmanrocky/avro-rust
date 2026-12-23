@@ -13,6 +13,7 @@
 //! or a system without the TSF registration). Configured global hotkeys and
 //! modified shortcuts are always passed through.
 
+use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -21,8 +22,10 @@ use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
@@ -32,6 +35,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0,
     INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
@@ -40,7 +44,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
     GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -759,9 +763,91 @@ fn is_windows_desktop_focused() -> bool {
     is_desktop_shell_window(foreground)
 }
 
-/// The mouse pointer offset below itself and clamped to the work area of the
-/// monitor it is on, as the last-resort anchor when no caret exists.
+/// The mouse pointer offset below itself, as the last-resort anchor when no
+/// caret or usable foreground window exists.
 const MOUSE_FALLBACK_OFFSET_Y: i32 = 20;
+/// The logical-pixel offset from a foreground window's top-left corner where
+/// the fallback anchor sits, so custom-rendered apps still keep the card near
+/// the active window instead of a screen corner.
+const FOREGROUND_ANCHOR_OFFSET_X: i32 = 12;
+/// The vertical logical-pixel offset of the foreground-window fallback anchor.
+const FOREGROUND_ANCHOR_OFFSET_Y: i32 = 40;
+
+/// The foreground window, or a null handle when Windows has none.
+fn foreground_window() -> HWND {
+    // SAFETY: no arguments; returns the foreground window or null.
+    unsafe { GetForegroundWindow() }
+}
+
+fn rect_to_screen(rect: RECT) -> ScreenRect {
+    ScreenRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+/// The visible frame of `hwnd` in physical screen pixels, preferring DWM's
+/// extended frame bounds and falling back to `GetWindowRect`.
+fn window_bounds(hwnd: HWND) -> Option<ScreenRect> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: `hwnd` is a live window handle and `rect` is writable.
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            std::ptr::from_mut(&mut rect).cast::<c_void>(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    if dwm.is_ok() && rect.right > rect.left && rect.bottom > rect.top {
+        return Some(rect_to_screen(rect));
+    }
+    let mut rect = RECT::default();
+    // SAFETY: `hwnd` is live and `rect` is writable.
+    (unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+        && rect.right > rect.left
+        && rect.bottom > rect.top)
+        .then(|| rect_to_screen(rect))
+}
+
+/// The DPI scale of a live window, where `1.0` is 96 DPI.
+fn dpi_scale(hwnd: HWND) -> f32 {
+    if hwnd.0.is_null() {
+        return 1.0;
+    }
+    // SAFETY: `hwnd` is live; zero means no DPI was available.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+/// The top-left fallback anchor for a foreground window, DPI-adjusted.
+fn foreground_anchor(foreground: HWND, bounds: Option<&ScreenRect>) -> Option<ScreenRect> {
+    let bounds = bounds.copied().or_else(|| window_bounds(foreground))?;
+    Some(foreground_anchor_from(&bounds, dpi_scale(foreground)))
+}
+
+fn foreground_anchor_from(bounds: &ScreenRect, scale: f32) -> ScreenRect {
+    let x = bounds.left + (FOREGROUND_ANCHOR_OFFSET_X as f32 * scale).round() as i32;
+    let y = bounds.top + (FOREGROUND_ANCHOR_OFFSET_Y as f32 * scale).round() as i32;
+    ScreenRect {
+        left: x,
+        top: y,
+        right: x,
+        bottom: y,
+    }
+}
+
+fn anchor_in_bounds(rect: &ScreenRect, bounds: &ScreenRect) -> bool {
+    rect.left >= bounds.left
+        && rect.right <= bounds.right
+        && rect.top >= bounds.top
+        && rect.bottom <= bounds.bottom
+}
 
 fn mouse_anchor() -> Option<ScreenRect> {
     let mut point = POINT::default();
@@ -769,29 +855,44 @@ fn mouse_anchor() -> Option<ScreenRect> {
     if unsafe { GetCursorPos(&mut point) }.is_err() {
         return None;
     }
-    let mut x = point.x;
-    let mut y = point.y + MOUSE_FALLBACK_OFFSET_Y;
-    let work = work_area(point);
+    let anchor = ScreenRect {
+        left: point.x,
+        top: point.y + MOUSE_FALLBACK_OFFSET_Y,
+        right: point.x,
+        bottom: point.y + MOUSE_FALLBACK_OFFSET_Y,
+    };
+    let work = work_area(HWND::default(), &anchor);
     if work.right > work.left && work.bottom > work.top {
-        x = x.clamp(work.left, work.right - 1);
-        y = y.clamp(work.top, work.bottom - 1);
+        let x = anchor.left.clamp(work.left, work.right - 1);
+        let y = anchor.top.clamp(work.top, work.bottom - 1);
+        Some(ScreenRect {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y,
+        })
+    } else {
+        Some(anchor)
     }
-    Some(ScreenRect {
-        left: x,
-        top: y,
-        right: x,
-        bottom: y,
-    })
 }
 
-/// The work area of the monitor the point is on.
-fn work_area(point: POINT) -> RECT {
+/// The work area of the monitor `window` is on, falling back to the monitor
+/// nearest `anchor` when there is no window.
+fn work_area(window: HWND, anchor: &ScreenRect) -> RECT {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    // SAFETY: the point is a value and the info structure is writable.
-    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    // SAFETY: handles and points are values and the info structure is writable.
+    let monitor = if !window.0.is_null() {
+        unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        let point = POINT {
+            x: anchor.left,
+            y: anchor.bottom,
+        };
+        unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
+    };
     if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         info.rcWork
     } else {
@@ -825,10 +926,10 @@ fn virtual_screen() -> RECT {
 /// Whether `rect` is a real caret rectangle rather than an empty or off-screen
 /// default.
 fn valid_caret(rect: &ScreenRect) -> bool {
-    if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
+    if rect.right < rect.left || rect.bottom < rect.top {
         return false;
     }
-    if rect.right < rect.left || rect.bottom < rect.top {
+    if rect.right == rect.left && rect.bottom == rect.top {
         return false;
     }
     let screen = virtual_screen();
@@ -843,23 +944,48 @@ fn valid_caret(rect: &ScreenRect) -> bool {
         && rect.bottom <= screen.bottom
 }
 
+/// Whether `rect` is a non-empty caret inside the foreground window, or inside
+/// a valid monitor work area when no foreground bounds are available.
+fn valid_caret_in(rect: &ScreenRect, bounds: Option<&ScreenRect>) -> bool {
+    if !valid_caret(rect) {
+        return false;
+    }
+    match bounds {
+        Some(bounds) => anchor_in_bounds(rect, bounds),
+        None => {
+            let work = work_area(HWND::default(), rect);
+            if work.right > work.left && work.bottom > work.top {
+                anchor_in_bounds(rect, &rect_to_screen(work))
+            } else {
+                true
+            }
+        }
+    }
+}
+
 /// The caret rectangle for placing a candidate window, with graceful
 /// fallbacks.
 ///
-/// First the focused thread's caret through `GetGUIThreadInfo`, then the mouse
-/// pointer offset below the cursor and clamped to its monitor's work area. A
-/// caret that reports the zero rectangle is rejected so the card never defaults
-/// to the screen origin; when even the pointer cannot be read there is no
-/// anchor to show beside.
+/// The priority is the focused thread's caret through `GetGUIThreadInfo` when
+/// it lies inside the foreground window, the foreground window's DPI-adjusted
+/// top-left corner for custom-rendered apps that expose no caret at all, and
+/// finally the mouse pointer offset below the cursor. A caret that reports the
+/// zero rectangle or a position outside the active window is rejected, so the
+/// card never defaults to a screen corner.
 #[must_use]
 pub fn caret_rect() -> Option<ScreenRect> {
-    if let Some(rect) = thread_caret() {
+    let foreground = foreground_window();
+    let bounds = window_bounds(foreground);
+    if let Some(rect) = thread_caret(bounds.as_ref()) {
         return Some(rect);
+    }
+    if let Some(anchor) = foreground_anchor(foreground, bounds.as_ref()) {
+        return Some(anchor);
     }
     mouse_anchor()
 }
 
-fn thread_caret() -> Option<ScreenRect> {
+fn thread_caret(bounds: Option<&ScreenRect>) -> Option<ScreenRect> {
     let mut info = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..GUITHREADINFO::default()
@@ -888,7 +1014,7 @@ fn thread_caret() -> Option<ScreenRect> {
         right: origin.x + (info.rcCaret.right - info.rcCaret.left),
         bottom: origin.y + (info.rcCaret.bottom - info.rcCaret.top),
     };
-    valid_caret(&rect).then_some(rect)
+    valid_caret_in(&rect, bounds).then_some(rect)
 }
 
 /// Whether the Avro TSF class is registered for the current user.
@@ -1197,10 +1323,17 @@ mod tests {
             bottom: 0,
         };
         assert!(!valid_caret(&zero), "the default rectangle");
-        let flat = ScreenRect {
+        let point = ScreenRect {
             left: 40,
             top: 40,
             right: 40,
+            bottom: 40,
+        };
+        assert!(!valid_caret(&point), "a zero-area point is not a caret");
+        let flat = ScreenRect {
+            left: 40,
+            top: 40,
+            right: 41,
             bottom: 40,
         };
         assert!(valid_caret(&flat), "a zero-height caret on screen");
@@ -1228,5 +1361,47 @@ mod tests {
             bottom: 100,
         };
         assert!(valid_caret(&caret), "a real caret on screen");
+    }
+
+    #[test]
+    fn a_caret_outside_the_foreground_window_is_rejected() {
+        let foreground = ScreenRect {
+            left: 100,
+            top: 100,
+            right: 800,
+            bottom: 600,
+        };
+        let inside = ScreenRect {
+            left: 240,
+            top: 220,
+            right: 241,
+            bottom: 244,
+        };
+        assert!(valid_caret_in(&inside, Some(&foreground)));
+        let stray = ScreenRect {
+            left: 40,
+            top: 40,
+            right: 41,
+            bottom: 60,
+        };
+        assert!(valid_caret(&stray), "the stray caret is on screen");
+        assert!(!valid_caret_in(&stray, Some(&foreground)));
+        assert!(!anchor_in_bounds(&stray, &foreground));
+    }
+
+    #[test]
+    fn the_foreground_fallback_anchor_is_inset_and_scaled_by_dpi() {
+        let bounds = ScreenRect {
+            left: 200,
+            top: 100,
+            right: 1200,
+            bottom: 800,
+        };
+        let at_96 = foreground_anchor_from(&bounds, 1.0);
+        assert_eq!((at_96.left, at_96.top), (212, 140));
+        assert_eq!((at_96.right, at_96.bottom), (212, 140));
+        let at_144 = foreground_anchor_from(&bounds, 1.5);
+        assert_eq!((at_144.left, at_144.top), (218, 160));
+        assert_eq!((at_144.right, at_144.bottom), (218, 160));
     }
 }
