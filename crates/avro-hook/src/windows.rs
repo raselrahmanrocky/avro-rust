@@ -39,13 +39,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, HHOOK,
-    KBDLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 use crate::arbitration::{self, Decision, Environment};
 use crate::candidates::{self, CardTheme};
@@ -455,6 +455,17 @@ impl Runtime {
         if hook_key.should_ignore() {
             return HookOutcome::Pass;
         }
+        // The desktop and its shell surfaces own no editable document. Letting
+        // the hook translate a key there starts a composition with no caret
+        // and leaves a candidate card at the screen origin.
+        if is_windows_desktop_focused() {
+            if hook_key.is_key_up() {
+                self.swallow_up = None;
+                return HookOutcome::Pass;
+            }
+            self.finish_composition_and_hide();
+            return HookOutcome::Pass;
+        }
         if hook_key.is_key_up() {
             if self.swallow_up == Some(hook_key.vk) {
                 self.swallow_up = None;
@@ -467,13 +478,6 @@ impl Runtime {
         // Modifier keys themselves always belong to the system: pressing
         // Shift or Ctrl must never be translated or swallowed.
         if is_modifier_key(hook_key.vk) {
-            return HookOutcome::Pass;
-        }
-        // The desktop and its shell surfaces own no editable document. Letting
-        // the hook translate a key there starts a composition with no caret
-        // and leaves a candidate card at the screen origin.
-        if shell_surface_has_focus() {
-            self.finish_composition_and_hide();
             return HookOutcome::Pass;
         }
         let Some((bytes, state)) = read_keyboard() else {
@@ -697,18 +701,36 @@ fn window_class(hwnd: HWND) -> Option<String> {
     (length > 0).then(|| String::from_utf16_lossy(&buffer[..length]))
 }
 
-/// Whether `hwnd` is a Windows shell surface that never accepts text.
+/// Whether a window class names the taskbar.
+fn is_taskbar_class(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// Whether a desktop top-level window (`Progman`/`WorkerW`) hosts the desktop
+/// view (`SHELLDLL_DefView`) or its icon list (`SysListView32`).
+fn contains_desktop_view(hwnd: HWND) -> bool {
+    // SAFETY: `hwnd` is live and both class names are NUL-terminated literals.
+    let defview = unsafe { FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), None) };
+    if defview.is_ok_and(|child| !child.0.is_null()) {
+        return true;
+    }
+    // SAFETY: as above.
+    let list = unsafe { FindWindowExW(Some(hwnd), None, w!("SysListView32"), None) };
+    list.is_ok_and(|child| !child.0.is_null())
+}
+
+/// Whether `hwnd` is the Windows desktop or taskbar rather than a text control.
 fn is_desktop_shell_window(hwnd: HWND) -> bool {
     let Some(class) = window_class(hwnd) else {
         return false;
     };
-    if matches!(
-        class.as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    ) {
+    if is_taskbar_class(&class) {
         return true;
     }
-    if matches!(class.as_str(), "SysListView32" | "SHELLDLL_DefView") {
+    if matches!(class.as_str(), "Progman" | "WorkerW") {
+        return contains_desktop_view(hwnd);
+    }
+    if matches!(class.as_str(), "SHELLDLL_DefView" | "SysListView32") {
         // SAFETY: `hwnd` is a live window handle from the focused thread.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         return window_class(root)
@@ -717,11 +739,13 @@ fn is_desktop_shell_window(hwnd: HWND) -> bool {
     false
 }
 
-/// Whether the foreground thread's focused window is a non-text shell surface.
+/// Whether the foreground thread is focused on the Windows desktop or another
+/// non-editable shell surface.
 ///
-/// The focused window is checked first so a desktop icon being renamed (an
-/// `Edit` child of the desktop list view) keeps working.
-fn shell_surface_has_focus() -> bool {
+/// The focused control wins over the foreground window so a desktop icon being
+/// renamed (an `Edit` child of the desktop list view) and the taskbar search
+/// box keep working.
+fn is_windows_desktop_focused() -> bool {
     let mut info = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..GUITHREADINFO::default()

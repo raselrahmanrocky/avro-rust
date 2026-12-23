@@ -33,9 +33,10 @@ use windows::Win32::UI::TextServices::{
     TF_SELECTIONSTYLE, TS_SD_READONLY, TS_SS_TRANSITORY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+    FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetGUIThreadInfo,
 };
-use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
+use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement, w};
 
 use super::candidates;
 use super::display;
@@ -282,22 +283,41 @@ fn window_class(hwnd: HWND) -> Option<String> {
     (length > 0).then(|| String::from_utf16_lossy(&buffer[..length]))
 }
 
-/// Whether `hwnd` is a Windows shell surface that never accepts text.
+/// Whether a window class names the taskbar.
+fn is_taskbar_class(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// Whether a desktop top-level window (`Progman`/`WorkerW`) hosts the desktop
+/// view (`SHELLDLL_DefView`) or its icon list (`SysListView32`).
+fn contains_desktop_view(hwnd: HWND) -> bool {
+    // SAFETY: `hwnd` is live and both class names are NUL-terminated literals.
+    let defview = unsafe { FindWindowExW(Some(hwnd), None, w!("SHELLDLL_DefView"), None) };
+    if defview.is_ok_and(|child| !child.0.is_null()) {
+        return true;
+    }
+    // SAFETY: as above.
+    let list = unsafe { FindWindowExW(Some(hwnd), None, w!("SysListView32"), None) };
+    list.is_ok_and(|child| !child.0.is_null())
+}
+
+/// Whether `hwnd` is the Windows desktop or taskbar rather than a text control.
 ///
-/// The desktop (`Progman`/`WorkerW`), its icon list (`SysListView32` under a
-/// desktop root) and the taskbar (`Shell_TrayWnd`) own no editable document, so
-/// starting a composition there only leaves a card at the screen origin.
+/// The desktop (`Progman`/`WorkerW` containing the desktop view), its list view
+/// (`SysListView32` whose root is the desktop) and the taskbar
+/// (`Shell_TrayWnd`) own no editable document, so starting a composition there
+/// only leaves a card at the screen origin.
 fn is_desktop_shell_window(hwnd: HWND) -> bool {
     let Some(class) = window_class(hwnd) else {
         return false;
     };
-    if matches!(
-        class.as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    ) {
+    if is_taskbar_class(&class) {
         return true;
     }
-    if matches!(class.as_str(), "SysListView32" | "SHELLDLL_DefView") {
+    if matches!(class.as_str(), "Progman" | "WorkerW") {
+        return contains_desktop_view(hwnd);
+    }
+    if matches!(class.as_str(), "SHELLDLL_DefView" | "SysListView32") {
         // SAFETY: `hwnd` is a live window handle from the focused thread.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         return window_class(root)
@@ -306,24 +326,31 @@ fn is_desktop_shell_window(hwnd: HWND) -> bool {
     false
 }
 
-/// Whether the focused window of the foreground thread belongs to the desktop
-/// shell rather than to an editable control.
+/// Whether the foreground thread is focused on the Windows desktop or another
+/// non-editable shell surface.
 ///
-/// A desktop icon being renamed is an `Edit` child of the desktop list view,
-/// so the focused window is checked first: only the shell surface itself is
-/// rejected, not a real edit box that happens to sit inside it.
-fn shell_surface_has_focus() -> bool {
+/// Both `GetForegroundWindow` and `GetGUIThreadInfo`'s `hwndFocus` are
+/// classified through their class names and root ancestors. A desktop icon
+/// being renamed focuses an `Edit` control while `Progman` remains the
+/// foreground window, so the focused control wins: only a shell surface itself
+/// (or a missing focus) is treated as the desktop.
+pub(crate) fn is_windows_desktop_focused() -> bool {
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: the structure is writable and its size field is set.
-    if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndFocus.0.is_null() {
-        return is_desktop_shell_window(info.hwndFocus);
-    }
+    let focus = if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() {
+        info.hwndFocus
+    } else {
+        HWND::default()
+    };
     // SAFETY: the call takes no arguments and returns null when there is no
     // foreground window.
     let foreground = unsafe { GetForegroundWindow() };
+    if !focus.0.is_null() {
+        return is_desktop_shell_window(focus);
+    }
     is_desktop_shell_window(foreground)
 }
 
@@ -334,7 +361,7 @@ fn shell_surface_has_focus() -> bool {
 /// with no valid caret. Transitory contexts are bypassed unless a composition
 /// is already open and must be finished.
 fn context_accepts_text(state: &State, context: &ITfContext, composing: bool) -> bool {
-    if shell_surface_has_focus() {
+    if is_windows_desktop_focused() {
         return false;
     }
     let Some(thread_mgr) = state.thread_mgr.as_ref() else {
@@ -1014,6 +1041,13 @@ impl EventSink {
         commit_and_dismiss(&Arc::downgrade(&self.state), None);
     }
 
+    fn has_open_composition(&self) -> bool {
+        lock(&self.state)
+            .contexts
+            .values()
+            .any(|context_state| context_state.composition.is_some())
+    }
+
     /// Reloads a published settings change and picks up a keyboard-mode switch,
     /// clearing every stale composition and candidate popup before the next key
     /// is processed.
@@ -1338,7 +1372,7 @@ impl EventSink {
 
 impl ITfKeyEventSink_Impl for EventSink_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
-        if !foreground.as_bool() {
+        if !foreground.as_bool() || is_windows_desktop_focused() {
             self.abandon();
         }
         Ok(())
@@ -1350,6 +1384,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
+        if is_windows_desktop_focused() {
+            return Ok(FALSE);
+        }
         let Some((_, keyboard)) = read_keyboard() else {
             return Ok(FALSE);
         };
@@ -1458,6 +1495,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         _wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
+        if is_windows_desktop_focused() && !self.has_open_composition() {
+            return Ok(FALSE);
+        }
         Ok(FALSE)
     }
 
@@ -1467,6 +1507,10 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<BOOL> {
+        if is_windows_desktop_focused() {
+            self.abandon();
+            return Ok(FALSE);
+        }
         let Some(context) = context.cloned() else {
             return Ok(FALSE);
         };
@@ -1953,6 +1997,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         _wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
+        if is_windows_desktop_focused() {
+            if self.has_open_composition() {
+                self.abandon();
+            }
+            return Ok(FALSE);
+        }
         // Every key this service owns is handled in the key-down phase, so
         // the release has nothing left to do.
         Ok(FALSE)
@@ -1979,6 +2029,10 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
         focus: Ref<'_, ITfDocumentMgr>,
         previous: Ref<'_, ITfDocumentMgr>,
     ) -> Result<()> {
+        if is_windows_desktop_focused() {
+            self.abandon();
+            return Ok(());
+        }
         // The focus left our document manager if it is now nothing at all or a
         // different one. `NULL` is the case a single-HWND host uses when the
         // user moves from a text box to a widget that owns no input: the Win32
@@ -2023,6 +2077,9 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
 
 impl ITfThreadFocusSink_Impl for EventSink_Impl {
     fn OnSetThreadFocus(&self) -> Result<()> {
+        if is_windows_desktop_focused() {
+            self.abandon();
+        }
         Ok(())
     }
 
