@@ -665,6 +665,38 @@ fn the_card_is_placed_under_the_caret_and_inside_the_work_area() {
 }
 
 #[test]
+fn a_zero_or_offscreen_anchor_is_never_a_caret() {
+    let zero = windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    assert!(!candidates::valid_anchor(&zero), "the default rectangle");
+    let flat = windows::Win32::Foundation::RECT {
+        left: 40,
+        top: 40,
+        right: 40,
+        bottom: 40,
+    };
+    assert!(!candidates::valid_anchor(&flat), "no line height");
+    let outside = windows::Win32::Foundation::RECT {
+        left: -100_000,
+        top: -100_000,
+        right: -99_990,
+        bottom: -99_980,
+    };
+    assert!(!candidates::valid_anchor(&outside), "off every monitor");
+    let caret = windows::Win32::Foundation::RECT {
+        left: 120,
+        top: 80,
+        right: 121,
+        bottom: 100,
+    };
+    assert!(candidates::valid_anchor(&caret), "a real caret on screen");
+}
+
+#[test]
 fn moving_the_highlight_rewrites_the_preedit() {
     // The list under "আলাহ্" is the word in progress, so taking a row has to
     // leave that row on screen instead of the word the keys spelled.

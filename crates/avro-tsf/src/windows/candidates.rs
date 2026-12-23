@@ -32,8 +32,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC,
-    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints, MonitorFromPoint, ReleaseDC,
-    SelectObject,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -46,14 +45,15 @@ use windows::Win32::UI::TextServices::{
     TF_ES_SYNC, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
-    GetWindowLongPtrW, GetWindowRect, HC_ACTION, HHOOK, IDC_ARROW, IsWindowVisible, KillTimer,
-    LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SetTimer, SetWindowLongPtrW, SetWindowsHookExW, ShowWindow, ULW_ALPHA, UnhookWindowsHookEx,
-    UpdateLayeredWindow, WH_GETMESSAGE, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN, WM_NULL,
-    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GUITHREADINFO, GWLP_USERDATA,
+    GetCursorPos, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HC_ACTION,
+    HHOOK, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE,
+    RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_HIDE, SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW, SetWindowsHookExW, ShowWindow,
+    ULW_ALPHA, UnhookWindowsHookEx, UpdateLayeredWindow, WH_GETMESSAGE, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN,
+    WM_NCRBUTTONDOWN, WM_NULL, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, implement, w};
 
@@ -68,6 +68,8 @@ const CARD_GAP: f32 = 4.0;
 /// The room a card leaves at each edge of the monitor's work area, in physical
 /// pixels, so an expanded card never sits flush against the screen edge.
 const WORK_AREA_MARGIN_PX: u32 = 12;
+/// How far below the pointer the mouse fallback anchor sits, in physical pixels.
+const MOUSE_FALLBACK_OFFSET_Y: i32 = 20;
 /// The window class the popup registers.
 const CLASS_NAME: &str = "AvroTsfCandidates";
 /// A page of words the warm-up card is built from. They are common Bengali
@@ -513,15 +515,11 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
             // SAFETY: the reference in the slot was initialized exactly once.
             unsafe { ManuallyDrop::drop(&mut selection[0].range) }
         }
-        if !found || rect.bottom <= rect.top {
-            // SAFETY: the view is live and answers with its own rectangle.
-            let Ok(screen) = (unsafe { view.GetScreenExt() }) else {
-                return Ok(());
-            };
-            if screen.bottom <= screen.top {
-                return Ok(());
-            }
-            rect = screen;
+        // A host without a layout, or one that reports the zero rectangle,
+        // has not given a usable caret. The caller falls back to the window
+        // caret and then to the pointer; the screen extent is never a caret.
+        if !found || !valid_anchor(&rect) {
+            return Ok(());
         }
         if let Ok(mut slot) = self.rect.lock() {
             *slot = Some(rect);
@@ -530,16 +528,64 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
     }
 }
 
+/// The virtual screen rectangle Windows reports, in physical pixels.
+fn virtual_screen() -> RECT {
+    // SAFETY: metric queries have no preconditions.
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+/// Whether `rect` is a real caret or text extent rather than an empty or
+/// off-screen default.
+#[must_use]
+pub(crate) fn valid_anchor(rect: &RECT) -> bool {
+    if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
+        return false;
+    }
+    if rect.right < rect.left || rect.bottom <= rect.top {
+        return false;
+    }
+    let screen = virtual_screen();
+    if screen.right <= screen.left || screen.bottom <= screen.top {
+        return true;
+    }
+    rect.left >= screen.left
+        && rect.left < screen.right
+        && rect.top >= screen.top
+        && rect.top < screen.bottom
+        && rect.bottom > screen.top
+        && rect.bottom <= screen.bottom
+}
+
 /// Asks the host where the caret is, in screen pixels.
 ///
-/// The window manager's caret is free to read, so it is asked first: a
-/// synchronous TSF edit session costs a host like Word tens of milliseconds,
-/// which is too much on a key. The context view is the fallback for hosts that
-/// draw no caret window (WPF, for one).
+/// The priority is the host's own text layout (`ITfContextView::GetTextExt`),
+/// then the window manager's caret (`GetGUIThreadInfo`), and finally the mouse
+/// pointer when neither reports a real position. A popup never falls back to
+/// the screen origin: when every probe fails there is no anchor to show beside.
 pub(crate) fn probe_anchor(context: &ITfContext, tid: u32) -> Option<RECT> {
+    if let Some(rect) = text_ext_anchor(context, tid) {
+        return Some(rect);
+    }
     if let Some(caret) = thread_caret() {
         return Some(caret);
     }
+    mouse_anchor()
+}
+
+/// The anchor from a synchronous TSF edit session over the selection.
+fn text_ext_anchor(context: &ITfContext, tid: u32) -> Option<RECT> {
     let rect = Arc::new(StdMutex::new(None));
     let probe: ITfEditSession = AnchorProbe {
         context: SendContext(context.clone()),
@@ -552,10 +598,9 @@ pub(crate) fn probe_anchor(context: &ITfContext, tid: u32) -> Option<RECT> {
     rect.lock().ok().and_then(|slot| *slot)
 }
 
-/// The caret rectangle the focused window reports for this thread.
+/// The caret rectangle the focused window reports for this thread, mapped
+/// from the caret window's client space to the screen.
 fn thread_caret() -> Option<RECT> {
-    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
-
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
@@ -564,28 +609,53 @@ fn thread_caret() -> Option<RECT> {
     if unsafe { GetGUIThreadInfo(0, &mut info) }.is_err() {
         return None;
     }
-    if info.hwndCaret.0.is_null() || info.rcCaret.bottom <= info.rcCaret.top {
+    if info.hwndCaret.0.is_null()
+        || info.rcCaret.right <= info.rcCaret.left
+        || info.rcCaret.bottom <= info.rcCaret.top
+    {
         return None;
     }
-    let mut points = [
-        POINT {
-            x: info.rcCaret.left,
-            y: info.rcCaret.top,
-        },
-        POINT {
-            x: info.rcCaret.right,
-            y: info.rcCaret.bottom,
-        },
-    ];
-    // SAFETY: both points are live and the handles name the caret window and
-    // the screen, so the call maps client coordinates to screen coordinates.
-    let _ = unsafe { MapWindowPoints(Some(info.hwndCaret), None, &mut points) };
-    Some(RECT {
-        left: points[0].x,
-        top: points[0].y,
-        right: points[1].x,
-        bottom: points[1].y,
-    })
+    let mut origin = POINT {
+        x: info.rcCaret.left,
+        y: info.rcCaret.top,
+    };
+    // SAFETY: the caret window is live and the point is writable.
+    if !unsafe { ClientToScreen(info.hwndCaret, &mut origin) }.as_bool() {
+        return None;
+    }
+    let rect = RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + (info.rcCaret.right - info.rcCaret.left),
+        bottom: origin.y + (info.rcCaret.bottom - info.rcCaret.top),
+    };
+    valid_anchor(&rect).then_some(rect)
+}
+
+/// The pointer's position, offset below it and kept inside the monitor's work
+/// area, as the last-resort anchor when no caret can be found.
+fn mouse_anchor() -> Option<RECT> {
+    let mut point = POINT::default();
+    // SAFETY: the out pointer names a live POINT.
+    if unsafe { GetCursorPos(&mut point) }.is_err() {
+        return None;
+    }
+    let mut anchor = RECT {
+        left: point.x,
+        top: point.y + MOUSE_FALLBACK_OFFSET_Y,
+        right: point.x,
+        bottom: point.y + MOUSE_FALLBACK_OFFSET_Y,
+    };
+    let work = work_area(&anchor);
+    if work.right > work.left && work.bottom > work.top {
+        let x = anchor.left.clamp(work.left, work.right - 1);
+        let y = anchor.top.clamp(work.top, work.bottom - 1);
+        anchor.left = x;
+        anchor.right = x;
+        anchor.top = y;
+        anchor.bottom = y;
+    }
+    Some(anchor)
 }
 
 /// The work area of the monitor the caret is on.
@@ -1236,6 +1306,16 @@ impl SuggestionWindow {
     /// Shows the list under the anchor, painting it without activating.
     pub(crate) fn show(&mut self, request: ShowRequest<'_>) {
         if request.items.len() < 2 {
+            self.hide();
+            return;
+        }
+        // A zero anchor is the unvalidated default, never a caret. Hiding is
+        // what keeps a suggestion card from appearing at the screen origin.
+        if request.anchor.left == 0
+            && request.anchor.top == 0
+            && request.anchor.right == 0
+            && request.anchor.bottom == 0
+        {
             self.hide();
             return;
         }

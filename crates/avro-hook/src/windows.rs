@@ -21,7 +21,9 @@ use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
 };
@@ -37,9 +39,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowRect, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, HHOOK,
+    KBDLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 use windows::core::PCWSTR;
 
@@ -465,6 +469,13 @@ impl Runtime {
         if is_modifier_key(hook_key.vk) {
             return HookOutcome::Pass;
         }
+        // The desktop and its shell surfaces own no editable document. Letting
+        // the hook translate a key there starts a composition with no caret
+        // and leaves a candidate card at the screen origin.
+        if shell_surface_has_focus() {
+            self.finish_composition_and_hide();
+            return HookOutcome::Pass;
+        }
         let Some((bytes, state)) = read_keyboard() else {
             return HookOutcome::Pass;
         };
@@ -674,27 +685,154 @@ fn is_modifier_key(vk: u32) -> bool {
     )
 }
 
+/// The class name of a live window, if Windows answers one.
+fn window_class(hwnd: HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut buffer = [0_u16; 64];
+    // SAFETY: the buffer is 64 wide and the handle may be null.
+    let length = unsafe { GetClassNameW(hwnd, &mut buffer) };
+    let length = usize::try_from(length).ok()?;
+    (length > 0).then(|| String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// Whether `hwnd` is a Windows shell surface that never accepts text.
+fn is_desktop_shell_window(hwnd: HWND) -> bool {
+    let Some(class) = window_class(hwnd) else {
+        return false;
+    };
+    if matches!(
+        class.as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    ) {
+        return true;
+    }
+    if matches!(class.as_str(), "SysListView32" | "SHELLDLL_DefView") {
+        // SAFETY: `hwnd` is a live window handle from the focused thread.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        return window_class(root)
+            .is_some_and(|root| matches!(root.as_str(), "Progman" | "WorkerW"));
+    }
+    false
+}
+
+/// Whether the foreground thread's focused window is a non-text shell surface.
+///
+/// The focused window is checked first so a desktop icon being renamed (an
+/// `Edit` child of the desktop list view) keeps working.
+fn shell_surface_has_focus() -> bool {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: the structure is writable and its size field is set.
+    if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndFocus.0.is_null() {
+        return is_desktop_shell_window(info.hwndFocus);
+    }
+    // SAFETY: no arguments; a null result is handled below.
+    let foreground = unsafe { GetForegroundWindow() };
+    is_desktop_shell_window(foreground)
+}
+
+/// The mouse pointer offset below itself and clamped to the work area of the
+/// monitor it is on, as the last-resort anchor when no caret exists.
+const MOUSE_FALLBACK_OFFSET_Y: i32 = 20;
+
+fn mouse_anchor() -> Option<ScreenRect> {
+    let mut point = POINT::default();
+    // SAFETY: the out pointer names a live POINT.
+    if unsafe { GetCursorPos(&mut point) }.is_err() {
+        return None;
+    }
+    let mut x = point.x;
+    let mut y = point.y + MOUSE_FALLBACK_OFFSET_Y;
+    let work = work_area(point);
+    if work.right > work.left && work.bottom > work.top {
+        x = x.clamp(work.left, work.right - 1);
+        y = y.clamp(work.top, work.bottom - 1);
+    }
+    Some(ScreenRect {
+        left: x,
+        top: y,
+        right: x,
+        bottom: y,
+    })
+}
+
+/// The work area of the monitor the point is on.
+fn work_area(point: POINT) -> RECT {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the point is a value and the info structure is writable.
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        info.rcWork
+    } else {
+        RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        }
+    }
+}
+
+/// The virtual screen rectangle Windows reports, in physical pixels.
+fn virtual_screen() -> RECT {
+    // SAFETY: metric queries have no preconditions.
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    // SAFETY: as above.
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+/// Whether `rect` is a real caret rectangle rather than an empty or off-screen
+/// default.
+fn valid_caret(rect: &ScreenRect) -> bool {
+    if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
+        return false;
+    }
+    if rect.right < rect.left || rect.bottom <= rect.top {
+        return false;
+    }
+    let screen = virtual_screen();
+    if screen.right <= screen.left || screen.bottom <= screen.top {
+        return true;
+    }
+    rect.left >= screen.left
+        && rect.left < screen.right
+        && rect.top >= screen.top
+        && rect.top < screen.bottom
+        && rect.bottom > screen.top
+        && rect.bottom <= screen.bottom
+}
+
 /// The caret rectangle for placing a candidate window, with graceful
 /// fallbacks.
 ///
 /// First the focused thread's caret through `GetGUIThreadInfo`, then the mouse
-/// position (as a zero-height point), then the foreground window's top-left
-/// corner. Every Win32 query is allowed to fail: a candidate card must still
-/// have somewhere to go.
+/// pointer offset below the cursor and clamped to its monitor's work area. A
+/// caret that reports the zero rectangle is rejected so the card never defaults
+/// to the screen origin; when even the pointer cannot be read there is no
+/// anchor to show beside.
 #[must_use]
 pub fn caret_rect() -> Option<ScreenRect> {
     if let Some(rect) = thread_caret() {
         return Some(rect);
     }
-    if let Some(point) = mouse_point() {
-        return Some(ScreenRect {
-            left: point.x,
-            top: point.y,
-            right: point.x,
-            bottom: point.y,
-        });
-    }
-    foreground_rect()
+    mouse_anchor()
 }
 
 fn thread_caret() -> Option<ScreenRect> {
@@ -706,52 +844,27 @@ fn thread_caret() -> Option<ScreenRect> {
     if unsafe { GetGUIThreadInfo(0, &mut info) }.is_err() {
         return None;
     }
-    if info.hwndCaret.0.is_null() || info.rcCaret.bottom <= info.rcCaret.top {
+    if info.hwndCaret.0.is_null()
+        || info.rcCaret.right <= info.rcCaret.left
+        || info.rcCaret.bottom <= info.rcCaret.top
+    {
         return None;
     }
-    let mut points = [
-        POINT {
-            x: info.rcCaret.left,
-            y: info.rcCaret.top,
-        },
-        POINT {
-            x: info.rcCaret.right,
-            y: info.rcCaret.bottom,
-        },
-    ];
-    // SAFETY: both points are live and the handles name the caret window and
-    // the screen, so the call maps client coordinates to screen coordinates.
-    let _ = unsafe { MapWindowPoints(Some(info.hwndCaret), None, &mut points) };
-    Some(ScreenRect {
-        left: points[0].x,
-        top: points[0].y,
-        right: points[1].x,
-        bottom: points[1].y,
-    })
-}
-
-fn mouse_point() -> Option<POINT> {
-    let mut point = POINT::default();
-    // SAFETY: the point is writable.
-    unsafe { GetCursorPos(&mut point) }.ok()?;
-    Some(point)
-}
-
-fn foreground_rect() -> Option<ScreenRect> {
-    // SAFETY: no arguments; a null result is handled below.
-    let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd.0.is_null() {
+    let mut origin = POINT {
+        x: info.rcCaret.left,
+        y: info.rcCaret.top,
+    };
+    // SAFETY: the caret window is live and the point is writable.
+    if !unsafe { ClientToScreen(info.hwndCaret, &mut origin) }.as_bool() {
         return None;
     }
-    let mut rect = RECT::default();
-    // SAFETY: the rect is writable and the window is the foreground window.
-    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
-    Some(ScreenRect {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    })
+    let rect = ScreenRect {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + (info.rcCaret.right - info.rcCaret.left),
+        bottom: origin.y + (info.rcCaret.bottom - info.rcCaret.top),
+    };
+    valid_caret(&rect).then_some(rect)
 }
 
 /// Whether the Avro TSF class is registered for the current user.
@@ -1049,5 +1162,37 @@ mod tests {
         assert!(runtime.suggestion.is_none());
         assert!(!runtime.session.is_composing());
         assert_eq!(recorded.lock().unwrap().hides, hides_before + 1);
+    }
+
+    #[test]
+    fn a_zero_or_offscreen_caret_is_rejected() {
+        let zero = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        assert!(!valid_caret(&zero), "the default rectangle");
+        let flat = ScreenRect {
+            left: 40,
+            top: 40,
+            right: 40,
+            bottom: 40,
+        };
+        assert!(!valid_caret(&flat), "no line height");
+        let outside = ScreenRect {
+            left: -100_000,
+            top: -100_000,
+            right: -99_990,
+            bottom: -99_980,
+        };
+        assert!(!valid_caret(&outside), "off every monitor");
+        let caret = ScreenRect {
+            left: 120,
+            top: 80,
+            right: 121,
+            bottom: 100,
+        };
+        assert!(valid_caret(&caret), "a real caret on screen");
     }
 }

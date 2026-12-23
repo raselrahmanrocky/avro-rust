@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use avro_core::dispatch::{self, KeyboardMode};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::{Phase, Session, SuggestionOptions};
-use windows::Win32::Foundation::{E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, FALSE, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -30,9 +30,11 @@ use windows::Win32::UI::TextServices::{
     ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
     TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE,
     TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    TF_SELECTIONSTYLE, TS_SD_READONLY, TS_SS_TRANSITORY,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+};
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
 
 use super::candidates;
@@ -266,6 +268,97 @@ impl State {
 
 fn context_id(context: &ITfContext) -> usize {
     context.as_raw() as usize
+}
+
+/// The class name of a live window, if Windows answers one.
+fn window_class(hwnd: HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut buffer = [0_u16; 64];
+    // SAFETY: the buffer is 64 wide and the handle may be null.
+    let length = unsafe { GetClassNameW(hwnd, &mut buffer) };
+    let length = usize::try_from(length).ok()?;
+    (length > 0).then(|| String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// Whether `hwnd` is a Windows shell surface that never accepts text.
+///
+/// The desktop (`Progman`/`WorkerW`), its icon list (`SysListView32` under a
+/// desktop root) and the taskbar (`Shell_TrayWnd`) own no editable document, so
+/// starting a composition there only leaves a card at the screen origin.
+fn is_desktop_shell_window(hwnd: HWND) -> bool {
+    let Some(class) = window_class(hwnd) else {
+        return false;
+    };
+    if matches!(
+        class.as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    ) {
+        return true;
+    }
+    if matches!(class.as_str(), "SysListView32" | "SHELLDLL_DefView") {
+        // SAFETY: `hwnd` is a live window handle from the focused thread.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        return window_class(root)
+            .is_some_and(|root| matches!(root.as_str(), "Progman" | "WorkerW"));
+    }
+    false
+}
+
+/// Whether the focused window of the foreground thread belongs to the desktop
+/// shell rather than to an editable control.
+///
+/// A desktop icon being renamed is an `Edit` child of the desktop list view,
+/// so the focused window is checked first: only the shell surface itself is
+/// rejected, not a real edit box that happens to sit inside it.
+fn shell_surface_has_focus() -> bool {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the structure is writable and its size field is set.
+    if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndFocus.0.is_null() {
+        return is_desktop_shell_window(info.hwndFocus);
+    }
+    // SAFETY: the call takes no arguments and returns null when there is no
+    // foreground window.
+    let foreground = unsafe { GetForegroundWindow() };
+    is_desktop_shell_window(foreground)
+}
+
+/// Whether the focused context can receive text and may be intercepted.
+///
+/// A key sink is still called for shell and read-only documents; claiming
+/// their keys would swallow desktop icon type-ahead and start a composition
+/// with no valid caret. Transitory contexts are bypassed unless a composition
+/// is already open and must be finished.
+fn context_accepts_text(state: &State, context: &ITfContext, composing: bool) -> bool {
+    if shell_surface_has_focus() {
+        return false;
+    }
+    let Some(thread_mgr) = state.thread_mgr.as_ref() else {
+        return false;
+    };
+    // SAFETY: the key sink runs on the apartment thread that owns the manager.
+    let Ok(document) = (unsafe { thread_mgr.GetFocus() }) else {
+        return false;
+    };
+    // SAFETY: the document manager belongs to the same focused thread.
+    if unsafe { document.GetTop() }.is_err() {
+        return false;
+    }
+    // SAFETY: the context is live for the duration of the key callback.
+    let Ok(status) = (unsafe { context.GetStatus() }) else {
+        return false;
+    };
+    if status.dwDynamicFlags & TS_SD_READONLY != 0 {
+        return false;
+    }
+    if status.dwStaticFlags & TS_SS_TRANSITORY != 0 && !composing {
+        return false;
+    }
+    true
 }
 
 /// An activated-looking [`State`] with no contexts, for the tests that only
@@ -1275,6 +1368,13 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(FALSE);
             }
             let id = context_id(&context);
+            let composing = state
+                .contexts
+                .get(&id)
+                .is_some_and(|context_state| context_state.composition_units > 0);
+            if !context_accepts_text(&state, &context, composing) {
+                return Ok(FALSE);
+            }
             let Some(context_state) = state.contexts.get(&id) else {
                 // The first key event can arrive before OnKeyDown has created
                 // the context state. There is no composition to boundary yet,
@@ -1393,6 +1493,13 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         let (mut candidate, mut composition, tid, pending_punctuation) = {
             let mut state = lock(&self.state);
             if !state.active || !avro_profile_is_active(&state) || !state.bangla_mode {
+                return Ok(FALSE);
+            }
+            let composing = state
+                .contexts
+                .get(&id)
+                .is_some_and(|context_state| context_state.composition_units > 0);
+            if !context_accepts_text(&state, &context, composing) {
                 return Ok(FALSE);
             }
             let tid = state.tid;

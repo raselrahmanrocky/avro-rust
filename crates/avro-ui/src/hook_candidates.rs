@@ -879,6 +879,15 @@ impl Popup {
             self.hide();
             return;
         }
+        // An anchor at the origin is the unvalidated default, not a caret.
+        if card.anchor.left == 0
+            && card.anchor.top == 0
+            && card.anchor.right == 0
+            && card.anchor.bottom == 0
+        {
+            self.hide();
+            return;
+        }
         if !self.create() {
             return;
         }
