@@ -828,7 +828,7 @@ fn valid_caret(rect: &ScreenRect) -> bool {
     if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
         return false;
     }
-    if rect.right < rect.left || rect.bottom <= rect.top {
+    if rect.right < rect.left || rect.bottom < rect.top {
         return false;
     }
     let screen = virtual_screen();
@@ -839,7 +839,7 @@ fn valid_caret(rect: &ScreenRect) -> bool {
         && rect.left < screen.right
         && rect.top >= screen.top
         && rect.top < screen.bottom
-        && rect.bottom > screen.top
+        && rect.bottom >= screen.top
         && rect.bottom <= screen.bottom
 }
 
@@ -870,7 +870,7 @@ fn thread_caret() -> Option<ScreenRect> {
     }
     if info.hwndCaret.0.is_null()
         || info.rcCaret.right <= info.rcCaret.left
-        || info.rcCaret.bottom <= info.rcCaret.top
+        || info.rcCaret.bottom < info.rcCaret.top
     {
         return None;
     }
@@ -1203,7 +1203,7 @@ mod tests {
             right: 40,
             bottom: 40,
         };
-        assert!(!valid_caret(&flat), "no line height");
+        assert!(valid_caret(&flat), "a zero-height caret on screen");
         let outside = ScreenRect {
             left: -100_000,
             top: -100_000,
@@ -1211,6 +1211,16 @@ mod tests {
             bottom: -99_980,
         };
         assert!(!valid_caret(&outside), "off every monitor");
+        let outside_flat = ScreenRect {
+            left: -100_000,
+            top: -100_000,
+            right: -100_000,
+            bottom: -100_000,
+        };
+        assert!(
+            !valid_caret(&outside_flat),
+            "a zero-height caret off every monitor"
+        );
         let caret = ScreenRect {
             left: 120,
             top: 80,

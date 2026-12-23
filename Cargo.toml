@@ -3,6 +3,21 @@
 # resolver 3; see docs/DECISIONS.md R-D6 before changing this.
 resolver = "2"
 members = ["crates/*"]
+# Local builds default to the active crates; the Phase 4 Linux/macOS stubs stay
+# in `members` so `--workspace` and CI still resolve them.
+default-members = [
+    "crates/avro-core",
+    "crates/avro-layout",
+    "crates/avro-ansi",
+    "crates/avro-phonetic",
+    "crates/avro-dict",
+    "crates/avro-config",
+    "crates/avro-ipc",
+    "crates/avro-hook",
+    "crates/avro-ffi",
+    "crates/avro-tsf",
+    "crates/avro-ui",
+]
 
 [workspace.package]
 version = "0.0.0"
@@ -52,7 +67,7 @@ missing_docs = "deny"
 # whole-program optimisation and a single codegen unit.
 [profile.release]
 opt-level = 3
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 # `avro-ffi` turns a panic into an error code with `catch_unwind`; aborting
 # would kill the host process that loaded the text service instead.

@@ -679,7 +679,10 @@ fn a_zero_or_offscreen_anchor_is_never_a_caret() {
         right: 40,
         bottom: 40,
     };
-    assert!(!candidates::valid_anchor(&flat), "no line height");
+    assert!(
+        candidates::valid_anchor(&flat),
+        "a zero-height caret on screen"
+    );
     let outside = windows::Win32::Foundation::RECT {
         left: -100_000,
         top: -100_000,
@@ -687,6 +690,16 @@ fn a_zero_or_offscreen_anchor_is_never_a_caret() {
         bottom: -99_980,
     };
     assert!(!candidates::valid_anchor(&outside), "off every monitor");
+    let outside_flat = windows::Win32::Foundation::RECT {
+        left: -100_000,
+        top: -100_000,
+        right: -100_000,
+        bottom: -100_000,
+    };
+    assert!(
+        !candidates::valid_anchor(&outside_flat),
+        "a zero-height caret off every monitor"
+    );
     let caret = windows::Win32::Foundation::RECT {
         left: 120,
         top: 80,
@@ -694,6 +707,22 @@ fn a_zero_or_offscreen_anchor_is_never_a_caret() {
         bottom: 100,
     };
     assert!(candidates::valid_anchor(&caret), "a real caret on screen");
+}
+
+#[test]
+fn a_composition_anchor_sits_at_the_end_of_its_extent() {
+    let extent = windows::Win32::Foundation::RECT {
+        left: 100,
+        top: 80,
+        right: 260,
+        bottom: 104,
+    };
+    let end = candidates::anchor_at_end(&extent);
+    assert_eq!(end.left, 260);
+    assert_eq!(end.right, 260);
+    assert_eq!(end.top, 80);
+    assert_eq!(end.bottom, 104);
+    assert!(candidates::valid_anchor(&end));
 }
 
 #[test]

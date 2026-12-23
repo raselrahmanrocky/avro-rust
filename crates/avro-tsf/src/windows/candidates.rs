@@ -41,8 +41,8 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::TextServices::{
-    ITfContext, ITfEditSession, ITfEditSession_Impl, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ,
-    TF_ES_SYNC, TF_SELECTION,
+    ITfComposition, ITfContext, ITfEditSession, ITfEditSession_Impl, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    TF_ES_READ, TF_ES_SYNC, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GUITHREADINFO, GWLP_USERDATA,
@@ -485,10 +485,20 @@ unsafe impl Send for SendContext {}
 // SAFETY: as above.
 unsafe impl Sync for SendContext {}
 
+/// A composition that may travel into the edit session that probes it.
+struct SendComposition(ITfComposition);
+
+// SAFETY: as with `SendContext`, the interface is only used on the apartment
+// thread that owns it.
+unsafe impl Send for SendComposition {}
+// SAFETY: as above.
+unsafe impl Sync for SendComposition {}
+
 /// One read-only edit session that answers where the caret is.
 #[implement(ITfEditSession)]
 struct AnchorProbe {
     context: SendContext,
+    composition: Option<SendComposition>,
     rect: Arc<StdMutex<Option<RECT>>>,
 }
 
@@ -515,6 +525,27 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
             // SAFETY: the reference in the slot was initialized exactly once.
             unsafe { ManuallyDrop::drop(&mut selection[0].range) }
         }
+        // Some hosts lay out an active composition but answer the selection
+        // with an empty rectangle. The composition range describes the same
+        // preedit, so its extent supplies the anchor; the popup belongs at the
+        // preedit's end, not its start.
+        if !found || !valid_anchor(&rect) {
+            if let Some(composition) = self.composition.as_ref() {
+                // SAFETY: the composition is live in this edit session.
+                if let Ok(range) = unsafe { composition.0.GetRange() } {
+                    let mut extent = RECT::default();
+                    let mut clipped = BOOL(0);
+                    // SAFETY: the range and view belong to the same context and
+                    // the cookie is the one the framework passed in.
+                    if unsafe { view.GetTextExt(ec, &range, &mut extent, &mut clipped) }.is_ok()
+                        && valid_anchor(&extent)
+                    {
+                        rect = anchor_at_end(&extent);
+                        found = true;
+                    }
+                }
+            }
+        }
         // A host without a layout, or one that reports the zero rectangle,
         // has not given a usable caret. The caller falls back to the window
         // caret and then to the pointer; the screen extent is never a caret.
@@ -525,6 +556,16 @@ impl ITfEditSession_Impl for AnchorProbe_Impl {
             *slot = Some(rect);
         }
         Ok(())
+    }
+}
+
+/// The anchor at the far edge of a range extent, keeping its vertical span.
+pub(crate) fn anchor_at_end(extent: &RECT) -> RECT {
+    RECT {
+        left: extent.right,
+        top: extent.top,
+        right: extent.right,
+        bottom: extent.bottom,
     }
 }
 
@@ -553,7 +594,7 @@ pub(crate) fn valid_anchor(rect: &RECT) -> bool {
     if rect.left == 0 && rect.top == 0 && rect.right == 0 && rect.bottom == 0 {
         return false;
     }
-    if rect.right < rect.left || rect.bottom <= rect.top {
+    if rect.right < rect.left || rect.bottom < rect.top {
         return false;
     }
     let screen = virtual_screen();
@@ -564,18 +605,23 @@ pub(crate) fn valid_anchor(rect: &RECT) -> bool {
         && rect.left < screen.right
         && rect.top >= screen.top
         && rect.top < screen.bottom
-        && rect.bottom > screen.top
+        && rect.bottom >= screen.top
         && rect.bottom <= screen.bottom
 }
 
 /// Asks the host where the caret is, in screen pixels.
 ///
-/// The priority is the host's own text layout (`ITfContextView::GetTextExt`),
-/// then the window manager's caret (`GetGUIThreadInfo`), and finally the mouse
-/// pointer when neither reports a real position. A popup never falls back to
-/// the screen origin: when every probe fails there is no anchor to show beside.
-pub(crate) fn probe_anchor(context: &ITfContext, tid: u32) -> Option<RECT> {
-    if let Some(rect) = text_ext_anchor(context, tid) {
+/// The priority is the host's own text layout (`ITfContextView::GetTextExt`)
+/// over the selection and then over an active composition, the window
+/// manager's caret (`GetGUIThreadInfo`), and finally the mouse pointer when
+/// neither reports a real position. A popup never falls back to the screen
+/// origin: when every probe fails there is no anchor to show beside.
+pub(crate) fn probe_anchor(
+    context: &ITfContext,
+    tid: u32,
+    composition: Option<&ITfComposition>,
+) -> Option<RECT> {
+    if let Some(rect) = text_ext_anchor(context, tid, composition) {
         return Some(rect);
     }
     if let Some(caret) = thread_caret() {
@@ -584,11 +630,17 @@ pub(crate) fn probe_anchor(context: &ITfContext, tid: u32) -> Option<RECT> {
     mouse_anchor()
 }
 
-/// The anchor from a synchronous TSF edit session over the selection.
-fn text_ext_anchor(context: &ITfContext, tid: u32) -> Option<RECT> {
+/// The anchor from a synchronous TSF edit session over the selection, or over
+/// the active composition when the selection has no valid extent.
+fn text_ext_anchor(
+    context: &ITfContext,
+    tid: u32,
+    composition: Option<&ITfComposition>,
+) -> Option<RECT> {
     let rect = Arc::new(StdMutex::new(None));
     let probe: ITfEditSession = AnchorProbe {
         context: SendContext(context.clone()),
+        composition: composition.map(|composition| SendComposition(composition.clone())),
         rect: Arc::clone(&rect),
     }
     .into();
@@ -611,7 +663,7 @@ fn thread_caret() -> Option<RECT> {
     }
     if info.hwndCaret.0.is_null()
         || info.rcCaret.right <= info.rcCaret.left
-        || info.rcCaret.bottom <= info.rcCaret.top
+        || info.rcCaret.bottom < info.rcCaret.top
     {
         return None;
     }
@@ -1037,7 +1089,13 @@ unsafe fn follow_caret(hwnd: HWND, data: *mut WindowData) {
     let Some(context) = data.context.as_ref() else {
         return;
     };
-    if let Some(anchor) = probe_anchor(&context.0, data.tid) {
+    let composition = data.service.upgrade().and_then(|service| {
+        service
+            .lock()
+            .ok()
+            .and_then(|state| state.composition(data.id))
+    });
+    if let Some(anchor) = probe_anchor(&context.0, data.tid, composition.as_ref()) {
         data.anchor = anchor;
     }
     let scale = data.scale(hwnd);

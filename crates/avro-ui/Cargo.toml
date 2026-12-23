@@ -64,6 +64,8 @@ windows = { version = "0.101", optional = true, features = [
 # feature is on: a build script cannot be feature-gated by Cargo, so the gate is
 # the `CARGO_FEATURE_TOPBAR` environment variable it reads. A build dependency is
 # not linked into the artefact, so this costs the text service no binary size.
+# 1.17 rejects `default-features = false` in its source (compile_error!), even
+# though its `default` feature is empty.
 slint-build = "1.17"
 
 [dev-dependencies]
