@@ -749,6 +749,11 @@ export global Settings {
     in-out property <bool> auto-change-input-locale: false;
     in-out property <int> bangla-locale: 1;
 
+    // Enabled language-bar profiles (3)
+    in-out property <bool> enable-profile-phonetic: true;
+    in-out property <bool> enable-profile-fixed: true;
+    in-out property <bool> enable-profile-ansi: true;
+
     // Avro Phonetic (7)
     in-out property <bool> show-preview-window: true;
     in-out property <int> phonetic-suggestion-mode: 0;
@@ -1425,6 +1430,29 @@ export component SettingsWindow inherits Window {
                             FluentCheck {
                                 text: "Automatically change \"Input Locale\" (Input Language) with Keyboard Mode";
                                 checked <=> Settings.auto-change-input-locale;
+                            }
+
+                            FluentGroupBox {
+                                title: "Enabled Profiles (Language Bar)";
+
+                                FluentCheck {
+                                    text: "Avro Keyboard - Phonetic (bn-BD)";
+                                    checked <=> Settings.enable-profile-phonetic;
+                                }
+
+                                FluentCheck {
+                                    text: "Avro Keyboard - Fixed (bn-BD)";
+                                    checked <=> Settings.enable-profile-fixed;
+                                }
+
+                                FluentCheck {
+                                    text: "Avro Keyboard - ANSI (en-US)";
+                                    checked <=> Settings.enable-profile-ansi;
+                                }
+
+                                Muted {
+                                    text: "Selected profiles appear in the Windows Language Bar while Avro Keyboard is running.";
+                                }
                             }
 
                             VerticalLayout {

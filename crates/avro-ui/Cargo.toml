@@ -105,3 +105,8 @@ required-features = ["settings-shot"]
 name = "settings_live"
 path = "examples/settings_live.rs"
 required-features = ["settings"]
+
+[[example]]
+name = "tsf_state"
+path = "examples/tsf_state.rs"
+required-features = ["settings-file"]

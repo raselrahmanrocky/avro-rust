@@ -2,35 +2,43 @@
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use avro_core::dispatch::{self, KeyboardMode};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::{Phase, Session, SuggestionOptions};
+use avro_ipc::{
+    IpcMessage, KeyboardLayout, OutputMode as IpcOutputMode, PipeClient, PipeWriter,
+    WindowsProfileKind, apply_activated_profile, resolve_target_profile,
+};
 use windows::Win32::Foundation::{E_FAIL, FALSE, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
-    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, ToUnicodeEx,
+    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, GUID_TFCAT_TIP_KEYBOARD,
-    IEnumTfDisplayAttributeInfo, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
-    ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditRecord,
-    ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfInsertAtSelection,
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    GUID_PROP_ATTRIBUTE, GUID_PROP_LANGID, GUID_TFCAT_TIP_KEYBOARD, IEnumTfDisplayAttributeInfo,
+    ITfCompartmentMgr, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
+    ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditRecord, ITfEditSession,
+    ITfEditSession_Impl, ITfInputProcessorProfileActivationSink,
+    ITfInputProcessorProfileActivationSink_Impl, ITfInputProcessorProfileMgr, ITfInsertAtSelection,
     ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfProperty, ITfRange, ITfSource,
     ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
     ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadFocusSink,
     ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_INPUTPROCESSORPROFILE, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    TF_CONVERSIONMODE_NATIVE, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY,
+    TF_INPUTPROCESSORPROFILE, TF_IPSINK_FLAG_ACTIVE, TF_PROFILETYPE_INPUTPROCESSOR,
+    TF_PROFILETYPE_KEYBOARDLAYOUT, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow,
@@ -38,15 +46,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement, w};
 
+use super::LANGID;
 use super::candidates;
 use super::display;
 use super::registration::category_manager;
-use super::{CLSID, PROFILE};
 use crate::key::{self, KeyboardState};
 use crate::plan::{self, CompositionAction, RangePlan};
+use crate::profile_filter;
 use crate::store;
 
 const PHONETIC_ID: &str = dispatch::PHONETIC_LAYOUT_ID;
+/// How long a programmatic profile switch ignores intermediate activations.
+const PENDING_PROFILE_SETTLE: Duration = Duration::from_millis(1500);
 
 /// The TSF modifier bits for the pressed modifiers (`TF_MOD_*`).
 ///
@@ -137,7 +148,8 @@ fn printable(vk: u32) -> bool {
             | 0x41..=0x5A // Letters
             | 0x60..=0x6F // Numpad
             | 0xBA..=0xC0 // OEM punctuation and tilde
-            | 0xDB..=0xDE // Brackets, backslash and quotes
+            | 0xDB..=0xDF // Brackets, backslash, quotes and OEM_8
+            | 0xE2 // ISO extra key; backslash on many European layouts
             | 0x08 // Backspace
             | 0x0D // Enter
     )
@@ -151,6 +163,22 @@ pub(crate) fn variant_from_flag(value: bool) -> VARIANT {
         let inner = &mut *variant.Anonymous.Anonymous;
         inner.vt = VT_I4;
         inner.Anonymous.lVal = i32::from(value);
+    }
+    variant
+}
+/// A VARIANT holding a language id, the form `GUID_PROP_LANGID` accepts.
+pub(crate) fn variant_from_langid(langid: u16) -> VARIANT {
+    variant_from_i32(i32::from(langid))
+}
+
+/// A VARIANT holding an integer compartment value.
+pub(crate) fn variant_from_i32(value: i32) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: the union member is written together with its type tag.
+    unsafe {
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_I4;
+        inner.Anonymous.lVal = value;
     }
     variant
 }
@@ -197,6 +225,18 @@ struct ContextState {
     /// applied. TSF offers no cheap length query, and this is exact as long as
     /// every composition edit goes through this shell.
     composition_units: u32,
+    /// The text currently shown in the composition, so an update can rewrite
+    /// the whole range instead of appending at its end. Word gives text
+    /// appended to a collapsed range the theme Complex Script font; replacing
+    /// the existing run keeps the user's custom font on punctuation and on
+    /// text typed after it.
+    composition_text: String,
+    /// Leading host text wrapped into the composition to keep its formatting
+    /// when a new word starts after ASCII punctuation.
+    composition_prefix: String,
+    /// The trailing character to wrap into the next composition, when the
+    /// previous one ended on ASCII punctuation.
+    format_anchor: Option<String>,
     /// A canonical punctuation sequence waiting for its partner key.
     pending_punctuation: Option<key::PendingPunctuation>,
     /// Whether the text-edit sink is advised on this context (R-D45).
@@ -242,6 +282,29 @@ pub(crate) struct State {
     /// The autocorrect entries and the words the user picked (R-D36). Shared
     /// with the commit paths so a pick is written without this lock.
     store: Arc<store::Store>,
+    /// The engine state shared with the Top Bar through the Named Pipe.
+    output_mode: IpcOutputMode,
+    keyboard_layout: KeyboardLayout,
+    /// The last UI sequence number applied.
+    seq_id: u64,
+    /// The last shared config version this activation reloaded for.
+    seen_config_version: u64,
+    /// Monotonic revision incremented on every config reload, used to refresh
+    /// open sessions even when the file's own version lags the shared page.
+    config_revision: u64,
+    /// A session layout/output change that has not reached open sessions yet.
+    engine_dirty: bool,
+    /// The Windows profile the engine state represents, with the time its
+    /// programmatic switch stops being considered pending.
+    pending_profile: Option<(WindowsProfileKind, Instant)>,
+    /// Set while the service itself is activating a Windows profile.
+    syncing_from_ui: Arc<AtomicBool>,
+    /// The last profile reported by the activation sink, to drop duplicates.
+    last_activated: Option<WindowsProfileKind>,
+    /// The UI pipe writer, shared with the activation sink.
+    ipc_writer: Option<Arc<Mutex<PipeWriter>>>,
+    /// Stops the UI reader thread when this activation ends.
+    ipc_stop: Option<Arc<AtomicBool>>,
 }
 
 impl State {
@@ -258,6 +321,9 @@ impl State {
             context.session.reset();
             context.composition = None;
             context.composition_units = 0;
+            context.composition_text.clear();
+            context.composition_prefix.clear();
+            context.format_anchor = None;
             context.pending_punctuation = None;
             context.suggestion = None;
             context.suggestion_moved = false;
@@ -383,6 +449,17 @@ pub(crate) fn empty_state_for_tests() -> Arc<Mutex<State>> {
         display_atom: None,
         candidates: candidates::SuggestionWindow::new(),
         store: Arc::new(store::Store::default()),
+        output_mode: IpcOutputMode::Unicode,
+        keyboard_layout: KeyboardLayout::Phonetic,
+        seq_id: 0,
+        seen_config_version: avro_ipc::current_version(),
+        config_revision: 0,
+        engine_dirty: false,
+        pending_profile: None,
+        syncing_from_ui: Arc::new(AtomicBool::new(false)),
+        last_activated: None,
+        ipc_writer: None,
+        ipc_stop: None,
     }))
 }
 
@@ -443,6 +520,9 @@ pub(crate) fn commit_and_dismiss(service: &Weak<Mutex<State>>, id: Option<usize>
             if let Some(context_state) = guard.contexts.get_mut(&context_key) {
                 context_state.composition = None;
                 context_state.composition_units = 0;
+                context_state.composition_text.clear();
+                context_state.composition_prefix.clear();
+                context_state.format_anchor = None;
             }
             guard.candidates.hide_for(context_key);
         }
@@ -472,8 +552,7 @@ fn avro_profile_is_active(state: &State) -> bool {
             .GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
     }
     .is_ok()
-        && profile.clsid == CLSID
-        && profile.guidProfile == PROFILE
+        && profile_filter::identify_tsf_profile(&profile).is_some()
 }
 
 fn lock(state: &Arc<Mutex<State>>) -> MutexGuard<'_, State> {
@@ -492,11 +571,15 @@ fn new_session(
     learned: &avro_core::LearnedWords,
     store: &store::Store,
     bangla_mode: bool,
+    output_mode: IpcOutputMode,
+    keyboard_layout: KeyboardLayout,
 ) -> Session {
     let layout = Layout::new(LayoutId::from(PHONETIC_ID), "Avro Phonetic");
     let mut session = Session::new(layout).expect("the phonetic layout is always valid");
-    // The stored configuration drives layout, style, output mode and flags.
+    // The stored configuration drives style, flags and ANSI mappings; the
+    // active Windows profile decides the layout family and output mode.
     store.apply_to(&mut session);
+    apply_engine_state(&mut session, output_mode, keyboard_layout);
     // Follow the shared Top Bar mode, defaulting to Bangla so an activated
     // input method starts ready to type Bengali.
     session.set_keyboard_mode(mode_from_bangla(bangla_mode));
@@ -505,6 +588,287 @@ fn new_session(
     // and the shared store together.
     session.set_learned_words(learned.clone());
     session
+}
+
+/// Forces the session's layout family and output mode to match the active
+/// Windows profile, keeping the stored fixed layout when one is configured.
+fn apply_engine_state(
+    session: &mut Session,
+    output_mode: IpcOutputMode,
+    keyboard_layout: KeyboardLayout,
+) {
+    match keyboard_layout {
+        KeyboardLayout::Phonetic => {
+            if !session.is_phonetic() {
+                let layout = Layout::new(LayoutId::from(PHONETIC_ID), "Avro Phonetic");
+                let _ = session.set_layout(layout);
+            }
+        }
+        KeyboardLayout::Fixed => {
+            if session.is_phonetic()
+                && let Some(document) = avro_config::shipped_layout_document("probhat-modern")
+                && let Ok(layout) = avro_core::layout::load_json(document.as_bytes())
+            {
+                let _ = session.set_layout(layout);
+            }
+        }
+    }
+    session.set_mode(match output_mode {
+        IpcOutputMode::Ansi => avro_core::OutputMode::Ansi,
+        IpcOutputMode::Unicode | IpcOutputMode::English => avro_core::OutputMode::Unicode,
+    });
+}
+
+/// Resets the UI-sync guard even if the activation call returns early or panics.
+struct SyncGuard<'a>(&'a AtomicBool);
+
+impl<'a> SyncGuard<'a> {
+    fn enter(flag: &'a AtomicBool) -> Self {
+        flag.store(true, AtomicOrdering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for SyncGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, AtomicOrdering::SeqCst);
+    }
+}
+
+/// Sends a message to the UI without holding the state lock.
+fn send_to_ui(writer: &Option<Arc<Mutex<PipeWriter>>>, message: &IpcMessage) -> bool {
+    let Some(writer) = writer else {
+        return false;
+    };
+    let mut writer = writer.lock().unwrap_or_else(|poison| poison.into_inner());
+    writer.send(message).is_ok()
+}
+
+/// Asks the UI for the current engine state, used when a document gains focus.
+fn query_ui_state(state: &Arc<Mutex<State>>) {
+    let (writer, seq_id) = {
+        let state = lock(state);
+        (state.ipc_writer.clone(), state.seq_id)
+    };
+    let _ = send_to_ui(&writer, &IpcMessage::QueryCurrentState { seq_id });
+}
+
+/// Activates the target Windows profile while suppressing its activation echo.
+fn activate_windows_profile(
+    manager: &ITfInputProcessorProfileMgr,
+    kind: WindowsProfileKind,
+    syncing: &AtomicBool,
+) -> bool {
+    let _guard = SyncGuard::enter(syncing);
+    profile_filter::activate_on_manager(manager, kind).is_ok()
+}
+
+/// Activates the pending Windows profile from the TSF apartment thread.
+fn activate_pending_profile(state: &Arc<Mutex<State>>, kind: WindowsProfileKind) {
+    let (manager, flag) = {
+        let state = lock(state);
+        let Some(manager) = state.profile_manager.as_ref() else {
+            return;
+        };
+        (manager.0.clone(), Arc::clone(&state.syncing_from_ui))
+    };
+    let activated = activate_windows_profile(&manager, kind, &flag);
+    let mut state = lock(state);
+    if state
+        .pending_profile
+        .is_some_and(|(pending, _)| pending == kind)
+    {
+        state.pending_profile = None;
+        if activated {
+            state.last_activated = Some(kind);
+        }
+    }
+}
+
+/// Applies an engine state received from the UI. Only an explicit UI change
+/// activates the target Windows profile; a sync response updates the engine
+/// state without overriding the user's current Windows selection.
+fn apply_ui_engine_state(
+    state: &Arc<Mutex<State>>,
+    incoming_seq: Option<u64>,
+    output_mode: IpcOutputMode,
+    keyboard_layout: KeyboardLayout,
+    kind: WindowsProfileKind,
+    activate_profile: bool,
+) {
+    {
+        let mut state = lock(state);
+        if !state.active {
+            return;
+        }
+        if let Some(seq_id) = incoming_seq
+            && seq_id < state.seq_id
+        {
+            return;
+        }
+        if let Some(seq_id) = incoming_seq {
+            state.seq_id = seq_id;
+        }
+        let changed = state.output_mode != output_mode || state.keyboard_layout != keyboard_layout;
+        state.output_mode = output_mode;
+        state.keyboard_layout = keyboard_layout;
+        state.bangla_mode = output_mode != IpcOutputMode::English;
+        if changed {
+            state.engine_dirty = true;
+        }
+        if activate_profile {
+            state.pending_profile = Some((kind, Instant::now() + PENDING_PROFILE_SETTLE));
+        }
+    }
+    avro_ipc::publish_keyboard_mode(output_mode != IpcOutputMode::English);
+}
+
+/// Spawns the pipe reader that receives Top Bar state changes.
+fn start_ipc_worker(state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+    let _ = std::thread::Builder::new()
+        .name(String::from("avro-tsf-ipc"))
+        .spawn(move || {
+            while !stop.load(AtomicOrdering::SeqCst) {
+                let Ok(client) = PipeClient::connect() else {
+                    std::thread::sleep(Duration::from_millis(400));
+                    continue;
+                };
+                if stop.load(AtomicOrdering::SeqCst) {
+                    break;
+                }
+                let (mut reader, writer) = client.split();
+                let writer = Arc::new(Mutex::new(writer));
+                let query_seq = {
+                    let mut state = lock(&state);
+                    if stop.load(AtomicOrdering::SeqCst) {
+                        break;
+                    }
+                    state.ipc_writer = Some(Arc::clone(&writer));
+                    state.seq_id
+                };
+                let _ = send_to_ui(
+                    &Some(Arc::clone(&writer)),
+                    &IpcMessage::QueryCurrentState { seq_id: query_seq },
+                );
+                loop {
+                    match reader.recv_stoppable(&stop) {
+                        Ok(message) => {
+                            if stop.load(AtomicOrdering::SeqCst) {
+                                break;
+                            }
+                            match message {
+                                IpcMessage::SetEngineStateFromUi {
+                                    seq_id,
+                                    output_mode,
+                                    keyboard_layout,
+                                    target_profile,
+                                } => apply_ui_engine_state(
+                                    &state,
+                                    Some(seq_id),
+                                    output_mode,
+                                    keyboard_layout,
+                                    target_profile,
+                                    true,
+                                ),
+                                IpcMessage::SyncStateResponse {
+                                    seq_id,
+                                    output_mode,
+                                    keyboard_layout,
+                                } => {
+                                    let target =
+                                        resolve_target_profile(output_mode, keyboard_layout);
+                                    apply_ui_engine_state(
+                                        &state,
+                                        Some(seq_id),
+                                        output_mode,
+                                        keyboard_layout,
+                                        target,
+                                        false,
+                                    );
+                                }
+                                IpcMessage::QueryCurrentState { .. } => {
+                                    let (seq_id, output_mode, keyboard_layout) = {
+                                        let state = lock(&state);
+                                        (state.seq_id, state.output_mode, state.keyboard_layout)
+                                    };
+                                    let _ = send_to_ui(
+                                        &Some(Arc::clone(&writer)),
+                                        &IpcMessage::SyncStateResponse {
+                                            seq_id,
+                                            output_mode,
+                                            keyboard_layout,
+                                        },
+                                    );
+                                }
+                                IpcMessage::WindowsProfileActivated { .. } => {}
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => break,
+                        Err(_) => break,
+                    }
+                }
+                let cleared = {
+                    let mut state = lock(&state);
+                    if state
+                        .ipc_writer
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &writer))
+                    {
+                        state.ipc_writer = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if cleared {
+                    commit_and_dismiss(&Arc::downgrade(&state), None);
+                }
+            }
+        });
+}
+
+/// Records a Windows profile activation observed by the activation sink.
+fn handle_activation_event(state: &Arc<Mutex<State>>, kind: WindowsProfileKind, seq_hint: u64) {
+    let (send, seq_id) = {
+        let mut state = lock(state);
+        if !state.active || state.syncing_from_ui.load(AtomicOrdering::SeqCst) {
+            return;
+        }
+        state.seq_id = state.seq_id.max(seq_hint);
+        // This callback answers our own UI-requested activation: record it
+        // without echoing the state back to the UI.
+        if let Some((expected, deadline)) = state.pending_profile {
+            if Instant::now() >= deadline {
+                state.pending_profile = None;
+            } else if kind == expected {
+                state.pending_profile = None;
+                state.last_activated = Some(kind);
+                return;
+            } else {
+                return;
+            }
+        }
+        if state.last_activated == Some(kind) {
+            return;
+        }
+        state.last_activated = Some(kind);
+        state.pending_profile = None;
+        let (output_mode, keyboard_layout) =
+            apply_activated_profile(state.output_mode, state.keyboard_layout, kind);
+        state.output_mode = output_mode;
+        state.keyboard_layout = keyboard_layout;
+        state.bangla_mode = output_mode != IpcOutputMode::English;
+        state.engine_dirty = true;
+        (state.ipc_writer.clone(), state.seq_id)
+    };
+    avro_ipc::publish_keyboard_mode(kind != WindowsProfileKind::SystemEnglish);
+    if send.is_some() {
+        let message = IpcMessage::WindowsProfileActivated {
+            seq_id,
+            activated_profile: kind,
+        };
+        let _ = send_to_ui(&send, &message);
+    }
 }
 
 /// Records the row the user picked: the pick table, the learned store, and the
@@ -544,6 +908,22 @@ const fn end_plan() -> RangePlan {
         insert: String::new(),
         composition: CompositionAction::End,
         pass_to_host: false,
+        anchor: false,
+    }
+}
+
+/// A plan for standalone punctuation or a symbol typed outside a word.
+///
+/// It runs in a short composition so `ITfRange::SetText` writes the character
+/// in the same run as the adjacent Bengali text, stamps `GUID_PROP_LANGID`
+/// before ending the composition, and collapses the caret to `TF_ANCHOR_END`.
+fn transient_plan(text: String) -> RangePlan {
+    RangePlan {
+        erase: 0,
+        insert: text,
+        composition: CompositionAction::Transient,
+        pass_to_host: false,
+        anchor: true,
     }
 }
 
@@ -606,6 +986,7 @@ pub(super) fn commit_plan(erase: u32, insert: String) -> RangePlan {
         insert,
         composition: CompositionAction::Commit,
         pass_to_host: false,
+        anchor: false,
     }
 }
 
@@ -665,12 +1046,37 @@ pub(super) fn preview_replacement(shown: &str, wanted: &str) -> Option<RangePlan
         insert: wanted.to_owned(),
         composition: CompositionAction::Update,
         pass_to_host: false,
+        anchor: false,
     })
 }
 
 /// A string's length in UTF-16 code units, the unit the engine erases in.
 fn units(text: &str) -> u32 {
     u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// Drops `count` UTF-16 code units from the end of `text`.
+fn truncate_units(text: &mut String, count: u32) {
+    let keep = text.encode_utf16().count().saturating_sub(count as usize);
+    let mut units = 0usize;
+    let mut cut = 0usize;
+    for (index, ch) in text.char_indices() {
+        let width = ch.len_utf16();
+        if units + width > keep {
+            break;
+        }
+        units += width;
+        cut = index + ch.len_utf8();
+    }
+    text.truncate(cut);
+}
+
+/// The trailing character of a composition whose formatting Word drops when
+/// the next composition starts after ASCII punctuation.
+fn format_anchor(text: &str) -> Option<String> {
+    let last = text.chars().last()?;
+    let punctuation = text.trim_end_matches(' ').chars().last()?;
+    (punctuation.is_ascii() && !punctuation.is_ascii_alphanumeric()).then(|| last.to_string())
 }
 
 /// What the shell has on screen for `text` in the session's output mode.
@@ -716,6 +1122,17 @@ impl TextService {
                 display_atom: None,
                 candidates: candidates::SuggestionWindow::new(),
                 store: Arc::new(store::Store::default()),
+                output_mode: IpcOutputMode::Unicode,
+                keyboard_layout: KeyboardLayout::Phonetic,
+                seq_id: 0,
+                seen_config_version: avro_ipc::current_version(),
+                config_revision: 0,
+                engine_dirty: false,
+                pending_profile: None,
+                syncing_from_ui: Arc::new(AtomicBool::new(false)),
+                last_activated: None,
+                ipc_writer: None,
+                ipc_stop: None,
             })),
             lifecycle: Mutex::new(Lifecycle::default()),
         }
@@ -727,6 +1144,8 @@ impl TextService {
     /// registered there, because a password field must never see an engine key.
     fn activate(&self, thread_mgr: Ref<'_, ITfThreadMgr>, tid: u32, read_only: bool) -> Result<()> {
         let thread_mgr = thread_mgr.ok()?;
+        let ipc_stop = Arc::new(AtomicBool::new(false));
+        let mut reconcile = None;
         {
             let mut life = self
                 .lifecycle
@@ -741,6 +1160,14 @@ impl TextService {
                 // SAFETY: the profile manager is a registered in-process COM class.
                 unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)? };
             let profile_manager: ITfInputProcessorProfileMgr = profiles.cast()?;
+            let initial_kind = {
+                let mut profile = TF_INPUTPROCESSORPROFILE::default();
+                // SAFETY: the manager is live and the output record is writable.
+                unsafe { profile_manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile) }
+                    .ok()
+                    .and_then(|()| profile_filter::identify_tsf_profile(&profile))
+                    .map(profile_filter::AvroProfileId::kind)
+            };
             let key_sink: ITfKeyEventSink = EventSink::new(self.state.clone()).into();
             // SAFETY: the thread manager and tid identify this activation.
             unsafe { keystroke.AdviseKeyEventSink(tid, &key_sink, true)? };
@@ -774,6 +1201,18 @@ impl TextService {
                         return Err(error);
                     }
                 };
+            let monitor = match attach_activation_monitor(tid, &source, &self.state) {
+                Ok(monitor) => monitor,
+                Err(error) => {
+                    // SAFETY: undo the advises and the key sink made above.
+                    unsafe {
+                        let _ = source.UnadviseSink(focus_cookie);
+                        let _ = source.UnadviseSink(event_cookie);
+                        let _ = keystroke.UnadviseKeyEventSink(tid);
+                    }
+                    return Err(error);
+                }
+            };
 
             // The candidate window and the system's fonts are built here,
             // while the service starts, rather than on the first suggestion's
@@ -788,7 +1227,29 @@ impl TextService {
             // The user's tables are read once per activation, so a file edited
             // while the service sat idle is honoured on the next one.
             state.store.reload(store::default_dir());
+            state.seen_config_version = avro_ipc::current_version();
+            state.config_revision = 0;
             state.bangla_mode = avro_ipc::keyboard_mode_or_bangla();
+            state.output_mode = if state.bangla_mode {
+                IpcOutputMode::Unicode
+            } else {
+                IpcOutputMode::English
+            };
+            state.keyboard_layout = KeyboardLayout::Phonetic;
+            if let Some(kind) = initial_kind {
+                let (output_mode, keyboard_layout) =
+                    apply_activated_profile(state.output_mode, state.keyboard_layout, kind);
+                state.output_mode = output_mode;
+                state.keyboard_layout = keyboard_layout;
+                state.bangla_mode = output_mode != IpcOutputMode::English;
+                reconcile = Some((kind, Arc::clone(&monitor)));
+            }
+            state.seq_id = monitor.seq_id.load(AtomicOrdering::SeqCst);
+            state.engine_dirty = false;
+            state.pending_profile = None;
+            state.last_activated = initial_kind;
+            state.ipc_writer = None;
+            state.ipc_stop = Some(Arc::clone(&ipc_stop));
             // The host reads this atom from GUID_PROP_ATTRIBUTE and asks the
             // display attribute manager for the style it names. The atom is
             // only valid in this process, which is the host's own: a TSF text
@@ -810,6 +1271,13 @@ impl TextService {
             life.focus_cookie = Some(focus_cookie);
             life.pending_compartments = Some((Apartment(thread_mgr.clone()), tid, read_only));
         }
+
+        if let Some((kind, monitor)) = reconcile {
+            avro_ipc::publish_keyboard_mode(kind != WindowsProfileKind::SystemEnglish);
+            monitor.send_windows_profile(kind);
+        }
+
+        start_ipc_worker(Arc::clone(&self.state), Arc::clone(&ipc_stop));
 
         // The language-bar compartments are published outside the lock. A
         // document that opens during activation asks for the same manager
@@ -847,6 +1315,7 @@ impl TextService {
                 let _ = keystroke.UnadviseKeyEventSink(life.tid);
             }
         }
+        let tid_active = life.tid;
         let source = life.source.as_ref().cloned();
         let event_cookie = life.event_cookie.take();
         let focus_cookie = life.focus_cookie.take();
@@ -861,6 +1330,7 @@ impl TextService {
                 }
             }
         }
+        clear_activation_monitor(tid_active);
         life.active = false;
         life.tid = 0;
         life.thread_mgr = None;
@@ -871,7 +1341,7 @@ impl TextService {
         // Every document may still hold a composition: tell each one to
         // finish rather than leaving a range that no service owns. The state
         // lock must be released before a synchronous edit session asks for it.
-        let (stale, tid) = {
+        let (stale, tid, ipc_stop) = {
             let mut state = lock(&self.state);
             // The popup belongs to this activation: the window is destroyed on
             // the thread that made it while that thread still owns the state.
@@ -881,8 +1351,11 @@ impl TextService {
                 .values()
                 .map(|context| context.context.clone())
                 .collect::<Vec<_>>();
-            (stale, state.tid)
+            (stale, state.tid, state.ipc_stop.take())
         };
+        if let Some(stop) = ipc_stop {
+            stop.store(true, AtomicOrdering::SeqCst);
+        }
         for context in stale {
             let session: ITfEditSession = EditSession {
                 state: self.state.clone(),
@@ -898,6 +1371,10 @@ impl TextService {
         state.thread_mgr = None;
         state.profile_manager = None;
         state.display_atom = None;
+        state.ipc_writer = None;
+        state.pending_profile = None;
+        state.last_activated = None;
+        state.engine_dirty = false;
         state.reset_typing();
         state.contexts.clear();
         Ok(())
@@ -928,12 +1405,18 @@ impl TextService {
         let manager: ITfCompartmentMgr = thread_mgr.cast()?;
         let open_close = unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) }?;
         let disabled = unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) }?;
+        let conversion =
+            unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) }?;
 
         let on = variant_from_flag(true);
         // A secure desktop is told that the ordinary keyboard is disabled, so
         // the framework does not offer the text service there.
         let off = variant_from_flag(read_only);
-        // SAFETY: both compartments exist and the values are flag VARIANTs
+        // Native conversion mode tells the thread manager and the host that
+        // the active profile is an input method, not an alphanumeric fallback
+        // to the base keyboard layout.
+        let native = variant_from_i32(TF_CONVERSIONMODE_NATIVE as i32);
+        // SAFETY: all compartments exist and the values are flag VARIANTs
         // that stay alive for the calls.
         unsafe {
             open_close.SetValue(tid, &on)?;
@@ -941,6 +1424,9 @@ impl TextService {
             // the value carries. It only matters on a secure desktop, and
             // letting the error escape would fail activation.
             let _ = disabled.SetValue(tid, &off);
+            // Some hosts reject the conversion compartment on a secure
+            // desktop; a failure there must not undo the activation.
+            let _ = conversion.SetValue(tid, &native);
         }
         Ok(())
     }
@@ -950,15 +1436,17 @@ impl TextService {
         let Ok(manager) = thread_mgr.cast::<ITfCompartmentMgr>() else {
             return;
         };
-        let Ok(compartment) =
-            (unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) })
-        else {
-            return;
-        };
         let empty = VARIANT::default();
-        // SAFETY: an empty VARIANT clears a compartment that held a boolean.
-        unsafe {
-            let _ = compartment.SetValue(tid, &empty);
+        // SAFETY: an empty VARIANT clears the compartments that held values.
+        for id in [
+            GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+            GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        ] {
+            if let Ok(compartment) = unsafe { manager.GetCompartment(&id) } {
+                unsafe {
+                    let _ = compartment.SetValue(tid, &empty);
+                }
+            }
         }
     }
 }
@@ -999,6 +1487,275 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     }
 }
 
+/// The per-thread profile monitor that stays advised for the life of a host.
+///
+/// A TSF text service is deactivated when Windows selects another profile, so
+/// its own activation callback would never see the profile that replaced it.
+/// The monitor keeps the activation sink advised past `Deactivate` and owns
+/// its UI bridge, letting a third-party profile stand Avro down without
+/// touching that selection.
+struct ActivationMonitor {
+    state: Mutex<Option<Weak<Mutex<State>>>>,
+    seq_id: AtomicU64,
+    writer: Mutex<Option<Arc<Mutex<PipeWriter>>>>,
+    standby_pending: AtomicBool,
+}
+
+impl ActivationMonitor {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(None),
+            seq_id: AtomicU64::new(0),
+            writer: Mutex::new(None),
+            standby_pending: AtomicBool::new(false),
+        }
+    }
+
+    fn set_active(&self, state: &Arc<Mutex<State>>) {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::downgrade(state));
+        self.standby_pending.store(false, AtomicOrdering::SeqCst);
+    }
+
+    fn clear_active(&self) {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+
+    fn active_state(&self) -> Option<Arc<Mutex<State>>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    fn observe_seq(&self, seq_id: u64) {
+        let mut current = self.seq_id.load(AtomicOrdering::SeqCst);
+        while seq_id > current {
+            match self.seq_id.compare_exchange(
+                current,
+                seq_id,
+                AtomicOrdering::SeqCst,
+                AtomicOrdering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    fn send_windows_profile(&self, kind: WindowsProfileKind) {
+        let seq_id = self.seq_id.load(AtomicOrdering::SeqCst);
+        let message = IpcMessage::WindowsProfileActivated {
+            seq_id,
+            activated_profile: kind,
+        };
+        let writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        if let Some(writer) = writer {
+            let mut writer = writer.lock().unwrap_or_else(|poison| poison.into_inner());
+            let _ = writer.send(&message);
+        }
+    }
+
+    fn notify_standby(&self) {
+        avro_ipc::publish_keyboard_mode(false);
+        let connected = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_some();
+        if connected {
+            self.standby_pending.store(false, AtomicOrdering::SeqCst);
+            self.send_windows_profile(WindowsProfileKind::SystemEnglish);
+        } else {
+            self.standby_pending.store(true, AtomicOrdering::SeqCst);
+        }
+    }
+}
+
+fn activation_monitors() -> &'static Mutex<HashMap<u32, Arc<ActivationMonitor>>> {
+    static MONITORS: OnceLock<Mutex<HashMap<u32, Arc<ActivationMonitor>>>> = OnceLock::new();
+    MONITORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn attach_activation_monitor(
+    tid: u32,
+    source: &ITfSource,
+    state: &Arc<Mutex<State>>,
+) -> Result<Arc<ActivationMonitor>> {
+    let mut monitors = activation_monitors()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(monitor) = monitors.get(&tid) {
+        monitor.set_active(state);
+        return Ok(Arc::clone(monitor));
+    }
+    let monitor = Arc::new(ActivationMonitor::new());
+    monitor.set_active(state);
+    let sink: ITfInputProcessorProfileActivationSink = ProfileActivationSink {
+        monitor: Arc::clone(&monitor),
+    }
+    .into();
+    let unknown = sink.cast::<windows::core::IUnknown>()?;
+    // The thread manager keeps the sink alive for the process lifetime; the
+    // monitor never unadvises it so it keeps observing profile changes after
+    // this text service is deactivated.
+    unsafe {
+        source.AdviseSink(&ITfInputProcessorProfileActivationSink::IID, &unknown)?;
+    }
+    let worker_monitor = Arc::clone(&monitor);
+    let _ = std::thread::Builder::new()
+        .name(String::from("avro-tsf-monitor"))
+        .spawn(move || monitor_ipc_worker(worker_monitor));
+    monitors.insert(tid, Arc::clone(&monitor));
+    Ok(monitor)
+}
+
+fn clear_activation_monitor(tid: u32) {
+    if let Some(monitor) = activation_monitors()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&tid)
+    {
+        monitor.clear_active();
+    }
+}
+
+fn monitor_ipc_worker(monitor: Arc<ActivationMonitor>) {
+    loop {
+        let Ok(client) = PipeClient::connect() else {
+            std::thread::sleep(Duration::from_millis(400));
+            continue;
+        };
+        let (mut reader, writer) = client.split();
+        let writer = Arc::new(Mutex::new(writer));
+        *monitor
+            .writer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::clone(&writer));
+        let _ = send_to_ui(
+            &Some(Arc::clone(&writer)),
+            &IpcMessage::QueryCurrentState {
+                seq_id: monitor.seq_id.load(AtomicOrdering::SeqCst),
+            },
+        );
+        while let Ok(message) = reader.recv() {
+            match message {
+                IpcMessage::SetEngineStateFromUi { seq_id, .. }
+                | IpcMessage::SyncStateResponse { seq_id, .. } => {
+                    monitor.observe_seq(seq_id);
+                    if monitor.standby_pending.swap(false, AtomicOrdering::SeqCst) {
+                        monitor.send_windows_profile(WindowsProfileKind::SystemEnglish);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let clear = monitor
+            .writer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &writer));
+        if clear {
+            *monitor
+                .writer
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = None;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn handle_inactive_activation(monitor: &ActivationMonitor, kind: WindowsProfileKind) {
+    if kind == WindowsProfileKind::SystemEnglish {
+        monitor.notify_standby();
+    }
+}
+
+/// The object advised for Windows profile activation events.
+#[implement(ITfInputProcessorProfileActivationSink)]
+struct ProfileActivationSink {
+    monitor: Arc<ActivationMonitor>,
+}
+
+impl ITfInputProcessorProfileActivationSink_Impl for ProfileActivationSink_Impl {
+    fn OnActivated(
+        &self,
+        dwprofiletype: u32,
+        langid: u16,
+        clsid: *const GUID,
+        catid: *const GUID,
+        guidprofile: *const GUID,
+        _hkl: windows::Win32::UI::Input::KeyboardAndMouse::HKL,
+        dwflags: u32,
+    ) -> Result<()> {
+        let hkl = _hkl;
+        if dwflags & TF_IPSINK_FLAG_ACTIVE == 0 {
+            return Ok(());
+        }
+        // SAFETY: the framework passes valid pointers for this callback.
+        let (catid, clsid, guidprofile) = unsafe {
+            (
+                catid.as_ref().copied(),
+                clsid.as_ref().copied(),
+                guidprofile.as_ref().copied(),
+            )
+        };
+        if catid.is_some_and(|catid| catid != GUID_TFCAT_TIP_KEYBOARD) {
+            return Ok(());
+        }
+        let profile = TF_INPUTPROCESSORPROFILE {
+            dwProfileType: dwprofiletype,
+            langid,
+            clsid: clsid.unwrap_or_else(GUID::zeroed),
+            guidProfile: guidprofile.unwrap_or_else(GUID::zeroed),
+            catid: catid.unwrap_or_else(GUID::zeroed),
+            hklSubstitute: windows::Win32::UI::Input::KeyboardAndMouse::HKL::default(),
+            dwCaps: 0,
+            hkl,
+            dwFlags: 0,
+        };
+        let kind = if let Some(id) = profile_filter::identify_tsf_profile(&profile) {
+            id.kind()
+        } else if clsid == Some(profile_filter::AVRO_TEXT_SERVICE_CLSID) {
+            // A profile under our class id that is not one of the three
+            // registered GUIDs is not ours to interpret.
+            return Ok(());
+        } else if dwprofiletype == TF_PROFILETYPE_INPUTPROCESSOR {
+            if clsid.is_none() {
+                return Ok(());
+            }
+            // Another input processor, such as a third-party layout, becomes
+            // active. Stand Avro down without trying to switch it back.
+            WindowsProfileKind::SystemEnglish
+        } else if dwprofiletype == TF_PROFILETYPE_KEYBOARDLAYOUT {
+            WindowsProfileKind::SystemEnglish
+        } else {
+            return Ok(());
+        };
+        let active = self.monitor.active_state();
+        if let Some(state) = active
+            && lock(&state).active
+        {
+            let seq_hint = self.monitor.seq_id.load(AtomicOrdering::SeqCst);
+            handle_activation_event(&state, kind, seq_hint);
+        } else {
+            handle_inactive_activation(&self.monitor, kind);
+        }
+        Ok(())
+    }
+}
+
 /// The object advised for key, thread and focus events.
 #[implement(ITfKeyEventSink, ITfThreadMgrEventSink, ITfThreadFocusSink)]
 struct EventSink {
@@ -1025,23 +1782,63 @@ impl EventSink {
             .any(|context_state| context_state.composition.is_some())
     }
 
+    /// Passes every key through when the Top Bar host pipe is gone.
+    ///
+    /// A crashed or closed `Avro Keyboard.exe` leaves the TSF profile
+    /// registered, but no UI owns the shared mode/config. Letting the host type
+    /// normally is safer than swallowing keys into a dead session.
+    fn pass_through_without_ui(&self) -> bool {
+        let disconnected = lock(&self.state).ipc_writer.is_none();
+        if disconnected && self.has_open_composition() {
+            self.abandon();
+        }
+        disconnected
+    }
+
     /// Reloads a published settings change and picks up a keyboard-mode switch,
     /// clearing every stale composition and candidate popup before the next key
     /// is processed.
     fn reload_config_if_changed(&self) {
-        let (reload, bangla_mode) = {
-            let state = lock(&self.state);
+        let (reload, bangla_mode, output_mode, keyboard_layout, dirty, pending) = {
+            let mut state = lock(&self.state);
             if !state.active || !avro_profile_is_active(&state) {
                 return;
             }
-            let reload = avro_ipc::changed_since(state.store.config_version()).is_some();
+            let shared_version = avro_ipc::current_version();
+            let reload =
+                avro_ipc::newer_version(shared_version, state.seen_config_version).is_some();
+            if reload {
+                state.seen_config_version = shared_version;
+                state.config_revision = state.config_revision.wrapping_add(1);
+            }
             let bangla_mode = avro_ipc::keyboard_mode_or_bangla();
-            if !reload && state.bangla_mode == bangla_mode {
+            let dirty = state.engine_dirty;
+            let pending = match state.pending_profile {
+                Some((kind, deadline)) if Instant::now() < deadline => Some(kind),
+                Some(_) => {
+                    state.pending_profile = None;
+                    None
+                }
+                None => None,
+            };
+            if !reload && state.bangla_mode == bangla_mode && !dirty && pending.is_none() {
                 return;
             }
-            (reload, bangla_mode)
+            (
+                reload,
+                bangla_mode,
+                state.output_mode,
+                state.keyboard_layout,
+                dirty,
+                pending,
+            )
         };
-        commit_and_dismiss(&Arc::downgrade(&self.state), None);
+        if let Some(kind) = pending {
+            activate_pending_profile(&self.state, kind);
+        }
+        if reload || dirty {
+            commit_and_dismiss(&Arc::downgrade(&self.state), None);
+        }
         let store = {
             let state = lock(&self.state);
             state.store.clone()
@@ -1049,7 +1846,7 @@ impl EventSink {
         if reload {
             store.reload(store::default_dir());
         }
-        let version = store.config_version();
+        let version = lock(&self.state).config_revision;
         let mode = mode_from_bangla(bangla_mode);
         let mut state = lock(&self.state);
         for context in state.contexts.values_mut() {
@@ -1057,9 +1854,15 @@ impl EventSink {
                 store.apply_to(&mut context.session);
                 context.applied_version = version;
             }
+            if reload || dirty {
+                apply_engine_state(&mut context.session, output_mode, keyboard_layout);
+            }
             context.session.set_keyboard_mode(mode);
         }
         state.bangla_mode = bangla_mode;
+        if state.output_mode == output_mode && state.keyboard_layout == keyboard_layout {
+            state.engine_dirty = false;
+        }
         state.candidates.hide();
     }
 }
@@ -1241,6 +2044,7 @@ impl EventSink {
         let mut state = lock(&self.state);
         if let Some(context_state) = state.contexts.get_mut(&id) {
             context_state.session = candidate;
+            context_state.pending_punctuation = None;
             context_state.suggestion = None;
             context_state.suggestion_moved = false;
             context_state.previewed = None;
@@ -1370,6 +2174,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if is_windows_desktop_focused() {
             return Ok(FALSE);
         }
+        if self.pass_through_without_ui() {
+            return Ok(FALSE);
+        }
         let Some((_, keyboard)) = read_keyboard() else {
             return Ok(FALSE);
         };
@@ -1384,7 +2191,11 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
 
         let (id, tid, candidate, composition) = {
             let state = lock(&self.state);
-            if !state.active || !avro_profile_is_active(&state) || !state.bangla_mode {
+            if !state.active
+                || !avro_profile_is_active(&state)
+                || !state.bangla_mode
+                || state.ipc_writer.is_none()
+            {
                 return Ok(FALSE);
             }
             let id = context_id(&context);
@@ -1468,10 +2279,20 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
     fn OnTestKeyUp(
         &self,
         _context: Ref<'_, ITfContext>,
-        _wparam: WPARAM,
+        wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
-        Ok(FALSE)
+        if is_windows_desktop_focused() || self.pass_through_without_ui() {
+            return Ok(FALSE);
+        }
+        let Some((_, keyboard)) = read_keyboard() else {
+            return Ok(FALSE);
+        };
+        Ok(BOOL::from(claims_bangla_symbol_up(
+            &self.state,
+            wparam.0 as u32,
+            keyboard,
+        )))
     }
 
     fn OnKeyDown(
@@ -1482,6 +2303,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
     ) -> Result<BOOL> {
         if is_windows_desktop_focused() {
             self.abandon();
+            return Ok(FALSE);
+        }
+        if self.pass_through_without_ui() {
             return Ok(FALSE);
         }
         let Some(context) = context.cloned() else {
@@ -1509,7 +2333,11 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         let id = context_id(&context);
         let (mut candidate, mut composition, tid, pending_punctuation) = {
             let mut state = lock(&self.state);
-            if !state.active || !avro_profile_is_active(&state) || !state.bangla_mode {
+            if !state.active
+                || !avro_profile_is_active(&state)
+                || !state.bangla_mode
+                || state.ipc_writer.is_none()
+            {
                 return Ok(FALSE);
             }
             let tid = state.tid;
@@ -1517,20 +2345,29 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             // after writing the config file atomically. Seeing a newer version
             // reloads the store once, so every open session picks up new
             // settings on the next keystroke without restarting the host.
-            if avro_ipc::changed_since(state.store.config_version()).is_some() {
+            let shared_version = avro_ipc::current_version();
+            if avro_ipc::newer_version(shared_version, state.seen_config_version).is_some() {
+                state.seen_config_version = shared_version;
+                state.config_revision = state.config_revision.wrapping_add(1);
                 state.store.reload(store::default_dir());
             }
             let learned = state.store.learned();
-            let version = state.store.config_version();
+            let version = state.config_revision;
             let bangla_mode = state.bangla_mode;
             let target_mode = mode_from_bangla(bangla_mode);
+            let output_mode = state.output_mode;
+            let keyboard_layout = state.keyboard_layout;
+            let engine_dirty = state.engine_dirty;
             let store = Arc::clone(&state.store);
             let context_state = state.contexts.entry(id).or_insert_with(|| ContextState {
                 context: Apartment(context.clone()),
-                session: new_session(&learned, &store, bangla_mode),
+                session: new_session(&learned, &store, bangla_mode, output_mode, keyboard_layout),
                 applied_version: version,
                 composition: None,
                 composition_units: 0,
+                composition_text: String::new(),
+                composition_prefix: String::new(),
+                format_anchor: None,
                 pending_punctuation: None,
                 edit_advised: false,
                 suggestion: None,
@@ -1541,6 +2378,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 store.apply_to(&mut context_state.session);
                 context_state.applied_version = version;
             }
+            if engine_dirty || context_state.applied_version != version {
+                apply_engine_state(&mut context_state.session, output_mode, keyboard_layout);
+            }
             context_state.session.set_keyboard_mode(target_mode);
             (
                 context_state.session.clone(),
@@ -1549,6 +2389,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.pending_punctuation,
             )
         };
+
         let list_shown = self.list_shown(id);
         if !candidate.is_phonetic() {
             // A fixed layout has no candidate list. Drop any list left over
@@ -1570,20 +2411,63 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             if !shortcut_allowed(vk, modifiers) {
                 return Ok(FALSE);
             }
-            let character = produced(vk, scan, &bytes);
+            let symbol_key = key::is_symbol_key(vk, keyboard);
+            let mut character = produced(vk, scan, &bytes);
+            if symbol_key && character.is_none() {
+                character = key::fallback_character(vk, keyboard);
+            }
             if is_dead_key_position(vk, keyboard) && character.is_none() {
+                if symbol_key {
+                    // Never let a dead punctuation key reach the host raw.
+                    store_context_session(&self.state, id, candidate, None);
+                    return Ok(TRUE);
+                }
                 return Ok(FALSE);
             }
             let event = key::event(vk, character, keyboard, Phase::Down);
             let edit = candidate.key(event);
-            let plan = plan::plan_fixed(&edit);
+            let mut plan = plan::plan_fixed(&edit);
+            if symbol_key {
+                plan.pass_to_host = false;
+                let symbol_text = if edit.insert.is_empty() {
+                    character.map(|ch| ch.to_string())
+                } else {
+                    Some(edit.insert.clone())
+                };
+                if let Some(text) = symbol_text.filter(|text| is_neutral_ascii_symbol(text)) {
+                    // Word puts neutral ASCII symbols inserted through SetText
+                    // in the Latin run, even with the Bengali language tag.
+                    // Apply any fixed-layout erase first, then deliver the
+                    // symbol as a key event so Word keeps it in the complex run.
+                    if edit.erase > 0 {
+                        plan.insert.clear();
+                        plan.pass_to_host = false;
+                        if !request_plan(&self.state, &context, tid, plan) {
+                            return Ok(TRUE);
+                        }
+                    }
+                    store_context_session(&self.state, id, candidate, None);
+                    self.clear_candidates();
+                    if !send_unicode_text(&text) {
+                        let _ = request_plan(&self.state, &context, tid, transient_plan(text));
+                    }
+                    return Ok(TRUE);
+                }
+                if edit.is_noop() {
+                    let Some(text) = character.map(|ch| ch.to_string()) else {
+                        store_context_session(&self.state, id, candidate, None);
+                        return Ok(TRUE);
+                    };
+                    plan = transient_plan(text);
+                }
+            }
             let pass_to_host = plan.pass_to_host;
-            if edit.is_noop() {
+            if edit.is_noop() && !plan.replaces_text() {
                 store_context_session(&self.state, id, candidate, None);
                 return Ok(BOOL::from(!pass_to_host));
             }
             if !request_plan(&self.state, &context, tid, plan) {
-                return Ok(FALSE);
+                return Ok(if symbol_key { TRUE } else { FALSE });
             }
             store_context_session(&self.state, id, candidate, None);
             return Ok(BOOL::from(!pass_to_host));
@@ -1692,8 +2576,17 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         }
 
-        let character = produced(vk, scan, &bytes);
+        let symbol_key = key::is_symbol_key(vk, keyboard);
+        let mut character = produced(vk, scan, &bytes);
+        if symbol_key && character.is_none() {
+            character = key::fallback_character(vk, keyboard);
+        }
         if is_dead_key_position(vk, keyboard) && character.is_none() {
+            if symbol_key {
+                // Never pass a punctuation key raw in Bengali mode. Without a
+                // character there is nothing to write, so only eat the key.
+                return Ok(TRUE);
+            }
             // Nothing to compose: keep the accent dead. Letting the
             // application see the key would make its own conversion the
             // first call for that accent, which is where dead keys go
@@ -1701,6 +2594,71 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         }
         let event = key::event(vk, character, keyboard, Phase::Down);
+        let starts_pending = key::starts_pending_punctuation(vk, character, keyboard);
+
+        if symbol_key
+            && key::ends_phonetic_composition(vk, keyboard)
+            && composition > 0
+            && pending_punctuation.is_none()
+            && starts_pending.is_none()
+        {
+            let mut sampler = candidate.clone();
+            let edit = sampler.key(event);
+            let text = if edit.insert.is_empty() {
+                character.map(|ch| ch.to_string())
+            } else {
+                Some(edit.insert)
+            };
+            if let Some(text) = text.filter(|text| is_neutral_ascii_symbol(text)) {
+                if !request_plan(&self.state, &context, tid, end_plan()) {
+                    let mut state = lock(&self.state);
+                    state.reset_context(id);
+                    return Ok(TRUE);
+                }
+                candidate.finish_word();
+                store_context_session(&self.state, id, candidate, None);
+                self.clear_candidates();
+                if !send_unicode_text(&text) {
+                    let _ = request_plan(&self.state, &context, tid, transient_plan(text));
+                }
+                return Ok(TRUE);
+            }
+        }
+
+        // A standalone punctuation or symbol outside an active word is a
+        // transient insertion, not a composition: SetText writes the
+        // character, the edit session stamps the Bengali language property,
+        // and the caret collapses to TF_ANCHOR_END so Word keeps the Complex
+        // Script font slot. Canonical starts such as `.`, `,` and `:` stay in a
+        // real composition so their partner key can still extend the sequence.
+        if composition == 0 && symbol_key && starts_pending.is_none() {
+            let text = character.map(|ch| {
+                let mut sampler = candidate.clone();
+                let edit = sampler.key(event);
+                if edit.insert.is_empty() {
+                    ch.to_string()
+                } else {
+                    edit.insert
+                }
+            });
+            let Some(text) = text else {
+                return Ok(TRUE);
+            };
+            if is_neutral_ascii_symbol(&text) {
+                store_context_session(&self.state, id, candidate, None);
+                self.clear_candidates();
+                if !send_unicode_text(&text) {
+                    let _ = request_plan(&self.state, &context, tid, transient_plan(text));
+                }
+                return Ok(TRUE);
+            }
+            if !request_plan(&self.state, &context, tid, transient_plan(text)) {
+                return Ok(TRUE);
+            }
+            store_context_session(&self.state, id, candidate, None);
+            self.clear_candidates();
+            return Ok(TRUE);
+        }
 
         // A pending punctuation sequence keeps its composition open while it
         // can still grow. The state machine decides whether the key extends
@@ -1709,18 +2667,19 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             match key::transition_pending_punctuation(pending, vk, character, keyboard) {
                 Some(key::PendingTransition::Extend(next)) => {
                     let edit = candidate.key(event);
-                    let plan = match plan::plan(&edit, composition) {
+                    let mut plan = match plan::plan(&edit, composition) {
                         Ok(plan) => plan,
                         Err(_) => {
                             let mut state = lock(&self.state);
                             state.reset_context(id);
-                            return Ok(FALSE);
+                            return Ok(TRUE);
                         }
                     };
+                    plan.pass_to_host = false;
                     if !request_plan(&self.state, &context, tid, plan) {
                         let mut state = lock(&self.state);
                         state.reset_context(id);
-                        return Ok(FALSE);
+                        return Ok(TRUE);
                     }
                     store_context_session(&self.state, id, candidate, Some(next));
                     self.refresh_candidates(&context, id, tid);
@@ -1728,23 +2687,25 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 }
                 Some(key::PendingTransition::Complete(next)) => {
                     let edit = candidate.key(event);
-                    let plan = match plan::plan(&edit, composition) {
+                    let mut plan = match plan::plan(&edit, composition) {
                         Ok(plan) => plan,
                         Err(_) => {
                             let mut state = lock(&self.state);
                             state.reset_context(id);
-                            return Ok(FALSE);
+                            return Ok(TRUE);
                         }
                     };
+                    if next.is_none() {
+                        // Write the final punctuation and end the composition
+                        // in one edit session, with the language property set
+                        // before EndComposition.
+                        plan.composition = CompositionAction::End;
+                    }
+                    plan.pass_to_host = false;
                     if !request_plan(&self.state, &context, tid, plan) {
                         let mut state = lock(&self.state);
                         state.reset_context(id);
-                        return Ok(FALSE);
-                    }
-                    if next.is_none() && !request_plan(&self.state, &context, tid, end_plan()) {
-                        let mut state = lock(&self.state);
-                        state.reset_context(id);
-                        return Ok(FALSE);
+                        return Ok(TRUE);
                     }
                     if next.is_none() {
                         candidate.finish_word();
@@ -1755,18 +2716,19 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 }
                 Some(key::PendingTransition::Continue) => {
                     let edit = candidate.key(event);
-                    let plan = match plan::plan(&edit, composition) {
+                    let mut plan = match plan::plan(&edit, composition) {
                         Ok(plan) => plan,
                         Err(_) => {
                             let mut state = lock(&self.state);
                             state.reset_context(id);
-                            return Ok(FALSE);
+                            return Ok(TRUE);
                         }
                     };
+                    plan.pass_to_host = false;
                     if !request_plan(&self.state, &context, tid, plan) {
                         let mut state = lock(&self.state);
                         state.reset_context(id);
-                        return Ok(FALSE);
+                        return Ok(TRUE);
                     }
                     store_context_session(&self.state, id, candidate, None);
                     self.refresh_candidates(&context, id, tid);
@@ -1833,13 +2795,13 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 return Ok(BOOL::from(!pass_to_host));
             }
 
-            // An ordinary letter after a pending punctuation sequence starts
-            // a fresh Bengali grammar word, but it still belongs to the same
-            // visible TSF composition. Keep that composition open and append
-            // the new word to it; ending and restarting a composition in two
-            // synchronous edit sessions in one key callback is rejected by
-            // some hosts. Other punctuation ends the composition as usual.
-            if key::ordinary_key(vk) {
+            // Any word key after a pending punctuation sequence starts a fresh
+            // Bengali grammar word, but it still belongs to the same visible
+            // TSF composition. Keeping punctuation in that composition avoids
+            // ending and restarting it in two synchronous edit sessions in one
+            // key callback, which Word rejects and which lets its caret fall
+            // back to the Latin font. Non-text keys still end the composition.
+            if key::starts_word(vk) {
                 candidate.finish_word();
             } else {
                 if !request_plan(&self.state, &context, tid, end_plan()) {
@@ -1879,18 +2841,9 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         } else {
             (None, 0)
         };
-        let mut edit = candidate.key(event);
-        let starts_pending = key::starts_pending_punctuation(vk, character, keyboard);
-        if key::is_punctuation(vk) && starts_pending.is_none() {
-            // The engine chooses the punctuation text (the phonetic converter
-            // maps a period to the Bengali danda), but the shell owns the
-            // composition boundary: ordinary punctuation ends it. A canonical
-            // two-key sequence stays open until its partner arrives. A period
-            // also stays open for `./`; backtick and backslash are engine keys
-            // and never end the composition.
-            edit.commit = true;
-            edit.composing = false;
-        }
+        let edit = candidate.key(event);
+        let ends_punctuation =
+            key::ends_phonetic_composition(vk, keyboard) && starts_pending.is_none();
 
         let mut plan = match plan::plan(&edit, composition) {
             Ok(plan) => plan,
@@ -1899,9 +2852,29 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 // do not erase text outside it. Start over on the next key.
                 let mut state = lock(&self.state);
                 state.reset_context(id);
-                return Ok(FALSE);
+                return Ok(BOOL::from(symbol_key));
             }
         };
+        if symbol_key {
+            // A claimed symbol never reaches the host raw.
+            plan.pass_to_host = false;
+        }
+        if composition == 0 && starts_pending.is_some() {
+            // A canonical punctuation sequence can start its own composition.
+            // Include the nearest preceding Bengali run so the neutral-script
+            // danda/visarga keeps the Complex Script font slot.
+            plan.anchor = true;
+        }
+        if ends_punctuation && composition > 0 {
+            // Keep the punctuation and the commit in one edit session so the
+            // committed range carries GUID_PROP_LANGID before EndComposition.
+            plan.composition = CompositionAction::End;
+            if symbol_key && plan.insert.is_empty() && plan.erase == 0 {
+                if let Some(ch) = character {
+                    plan.insert.push(ch);
+                }
+            }
+        }
         if let Some(word) = chosen {
             // The word and the key's own space go in one edit: the word the
             // composition shows is replaced in its range and the composition
@@ -1944,12 +2917,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if !request_plan(&self.state, &context, tid, plan) {
             let mut state = lock(&self.state);
             state.reset_context(id);
-            return Ok(FALSE);
+            return Ok(BOOL::from(symbol_key));
         }
 
-        if starts_pending.is_none() && key::is_punctuation(vk) {
-            // The punctuation is now committed to the host. The next key
-            // starts a new grammar word rather than extending this one.
+        if ends_punctuation {
+            // The punctuation is committed together with the composition.
+            // The next key starts a new grammar word.
             candidate.finish_word();
         }
         store_context_session(&self.state, id, candidate, starts_pending);
@@ -1960,7 +2933,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
     fn OnKeyUp(
         &self,
         _context: Ref<'_, ITfContext>,
-        _wparam: WPARAM,
+        wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
         if is_windows_desktop_focused() {
@@ -1969,9 +2942,19 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             }
             return Ok(FALSE);
         }
-        // Every key this service owns is handled in the key-down phase, so
-        // the release has nothing left to do.
-        Ok(FALSE)
+        if self.pass_through_without_ui() {
+            return Ok(FALSE);
+        }
+        let keyboard = match read_keyboard() {
+            Some((_, keyboard)) => keyboard,
+            None => {
+                return Ok(FALSE);
+            }
+        };
+        // A punctuation or symbol key the key-down phase owned stays owned on
+        // release too, so no host can turn the release into raw text.
+        let answer = claims_bangla_symbol_up(&self.state, wparam.0 as u32, keyboard);
+        Ok(BOOL::from(answer))
     }
 
     fn OnPreservedKey(&self, _context: Ref<'_, ITfContext>, _rguid: *const GUID) -> Result<BOOL> {
@@ -2015,6 +2998,7 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
         if left {
             self.abandon();
         }
+        query_ui_state(&self.state);
         Ok(())
     }
 
@@ -2045,6 +3029,8 @@ impl ITfThreadFocusSink_Impl for EventSink_Impl {
     fn OnSetThreadFocus(&self) -> Result<()> {
         if is_windows_desktop_focused() {
             self.abandon();
+        } else {
+            query_ui_state(&self.state);
         }
         Ok(())
     }
@@ -2085,6 +3071,9 @@ impl ITfCompositionSink_Impl for CompositionSink_Impl {
             }
             context.composition = None;
             context.composition_units = 0;
+            context.composition_text.clear();
+            context.composition_prefix.clear();
+            context.format_anchor = None;
             context.pending_punctuation = None;
             context.suggestion = None;
             context.suggestion_moved = false;
@@ -2341,6 +3330,57 @@ fn mark_composition(context: &ITfContext, ec: u32, range: &ITfRange, atom: u32) 
     unsafe { property.SetValue(ec, range, &value) }
 }
 
+/// Whether a punctuation or symbol key release belongs to the active Bengali
+/// input mode, matching the key-down decision so the host never sees it raw.
+fn claims_bangla_symbol_up(state: &Arc<Mutex<State>>, vk: u32, keyboard: KeyboardState) -> bool {
+    // Shift may be released before a shifted digit's own key-up, so a digit
+    // stays claimed on release even when the shift bit is already gone.
+    let symbol = key::is_symbol_key(vk, keyboard) || matches!(vk, 0x30..=0x39);
+    if !symbol || !key::wants_key(vk, keyboard) {
+        return false;
+    }
+    let state = lock(state);
+    state.active
+        && avro_profile_is_active(&state)
+        && state.bangla_mode
+        && state.ipc_writer.is_some()
+}
+
+/// Tags `range` with the Bengali language id.
+///
+/// Word and other rich editors choose the Latin or Complex Script font from
+/// the language of the text. A range written through `ITfRange::SetText` has no
+/// language until the service sets it, so Word falls back to the thread's
+/// primary keyboard layout (usually en-US) and a danda or a later word is
+/// formatted in the Latin font. Every range this service writes carries the
+/// Bengali id so the host keeps the complex script font across the composition
+/// and commit boundary.
+fn tag_language(context: &ITfContext, ec: u32, range: &ITfRange) {
+    let Ok(property) = (unsafe { context.GetProperty(&GUID_PROP_LANGID) }) else {
+        return;
+    };
+    let value = variant_from_langid(LANGID);
+    // SAFETY: the range belongs to the context and the cookie is valid inside
+    // the edit session that owns this range.
+    let _ = unsafe { property.SetValue(ec, range, &value) };
+}
+
+/// Tags the composition's text as Bengali and ends the composition.
+///
+/// The range outlives the composition as committed document text, so it has to
+/// carry the Bengali language property before the host turns it into ordinary
+/// content.
+fn finish_composition(context: &ITfContext, ec: u32, composition: &ITfComposition) {
+    // SAFETY: the composition belongs to this context and edit cookie.
+    if let Ok(range) = unsafe { composition.GetRange() } {
+        tag_language(context, ec, &range);
+    }
+    unmark_composition(context, ec, composition);
+    // SAFETY: the cookie is the edit session's and the composition was started
+    // by this shell in this document.
+    let _ = unsafe { composition.EndComposition(ec) };
+}
+
 /// Removes the preedit style before the composition ends.
 ///
 /// A composition's range outlives the composition as committed text, so
@@ -2519,6 +3559,50 @@ fn send_key(vk: u32, keyboard: KeyboardState) {
 /// a replayed keystroke as a fresh global hotkey.
 const INJECTED_TAG: usize = 0x4F52_5641;
 
+/// Whether `text` is a neutral ASCII symbol that Word only keeps in the
+/// complex-script run when it arrives as a key event.
+pub(crate) fn is_neutral_ascii_symbol(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|ch| ch.is_ascii_punctuation())
+}
+
+/// Injects Unicode text as synthetic key events and answers whether every
+/// event was accepted.
+fn send_unicode_text(text: &str) -> bool {
+    let mut inputs = Vec::new();
+    for ch in text.chars() {
+        let mut buffer = [0u16; 2];
+        for unit in ch.encode_utf16(&mut buffer) {
+            inputs.push(unicode_input(*unit, KEYEVENTF_UNICODE.0));
+            inputs.push(unicode_input(
+                *unit,
+                KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0,
+            ));
+        }
+    }
+    if inputs.is_empty() {
+        return false;
+    }
+    let expected = inputs.len();
+    // SAFETY: the slice owns every input and the size is the struct's.
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    sent == expected
+}
+
+fn unicode_input(unit: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: KEYBD_EVENT_FLAGS(flags),
+                time: 0,
+                dwExtraInfo: INJECTED_TAG,
+            },
+        },
+    }
+}
+
 fn key_input(vk: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -2674,6 +3758,7 @@ fn commit_candidate_text(
     let mut state = lock(state);
     if let Some(context) = state.contexts.get_mut(&id) {
         context.session.reset();
+        context.pending_punctuation = None;
         context.suggestion = None;
         context.suggestion_moved = false;
         context.previewed = None;
@@ -2847,6 +3932,23 @@ fn set_range_text(range: &ITfRange, ec: u32, text: &[u16]) -> Result<()> {
     unsafe { (vtbl.SetText)(Interface::as_raw(range), ec, 0, PCWSTR(empty.as_ptr()), 0) }.ok()
 }
 
+/// Reads the text covered by a range inside the current edit session.
+fn range_text(range: &ITfRange, ec: u32) -> String {
+    let mut buffer = [0u16; 128];
+    let mut copied = 0u32;
+    // SAFETY: the range belongs to this edit session, the buffer is writable
+    // and TF_TF_MIRROR is zero.
+    unsafe { range.GetText(ec, 0, &mut buffer, &mut copied) }
+        .ok()
+        .map(|()| {
+            let len = (copied as usize).min(buffer.len());
+            String::from_utf16_lossy(&buffer[..len])
+        })
+        .unwrap_or_default()
+        .trim_end_matches('\0')
+        .to_owned()
+}
+
 fn apply_plan(
     state_arc: &Arc<Mutex<State>>,
     state: &mut State,
@@ -2862,7 +3964,11 @@ fn apply_plan(
         .ok_or_else(|| Error::from(E_FAIL))?;
     let mut range_after_composition = None;
     let text: Vec<u16> = plan.insert.encode_utf16().collect();
-    let range = if plan.composition == CompositionAction::Start {
+    let open_composition = context_state.composition.is_some();
+    let range = if matches!(
+        plan.composition,
+        CompositionAction::Start | CompositionAction::Transient
+    ) {
         // Firefox/Gecko needs the composition to exist before its first text
         // notification. Inserting the text first and then starting a
         // composition over it leaves the first character invisible until the
@@ -2877,16 +3983,95 @@ fn apply_plan(
         // SAFETY: the edit cookie is valid inside this edit session. Query-only
         // mode does not modify the document, and the text buffer owns its UTF-16
         // data for the call.
-        let range = unsafe { insertion.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &text)? };
+        let anchored_range =
+            unsafe { insertion.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &text)? };
+        let mut prefix = String::new();
+        if let Some(anchor) = context_state.format_anchor.take() {
+            let anchor_units = units(&anchor);
+            if anchor_units > 0 {
+                let mut shifted = 0i32;
+                // SAFETY: the query range belongs to this edit session, the
+                // shift is bounded by the short anchor and a null halt
+                // condition stops at the document start.
+                let shift_result = unsafe {
+                    anchored_range.ShiftStart(
+                        ec,
+                        -(anchor_units as i32),
+                        &mut shifted,
+                        std::ptr::null(),
+                    )
+                };
+                if shift_result.is_ok() && shifted < 0 {
+                    let moved = shifted.unsigned_abs().min(anchor_units) as usize;
+                    let actual = range_text(&anchored_range, ec);
+                    if !actual.is_empty() {
+                        prefix = actual;
+                    } else {
+                        let units: Vec<u16> = anchor.encode_utf16().collect();
+                        let tail = &units[units.len().saturating_sub(moved)..];
+                        prefix = String::from_utf16_lossy(tail);
+                    }
+                }
+            }
+        }
+        // A symbol or space inserted on its own would start a new run and let
+        // Word choose the script font again. For a transient insertion (for
+        // example a standalone danda, which is not ASCII) walk the query range
+        // back to the nearest non-ASCII context so the symbol stays in the
+        // same complex-script composition and run. The range is only
+        // rewritten with the text it already contains plus the new symbol.
+        if (plan.anchor || plan.insert.is_ascii()) && prefix.is_ascii() {
+            const ASCII_ANCHOR_LIMIT: usize = 48;
+            let mut scan_units = 0usize;
+            let mut actual = range_text(&anchored_range, ec);
+            loop {
+                let has_non_ascii = !actual.is_ascii();
+                let continue_left = if has_non_ascii {
+                    actual.chars().next().is_some_and(|ch| !ch.is_ascii())
+                } else {
+                    true
+                };
+                if !continue_left || scan_units >= ASCII_ANCHOR_LIMIT {
+                    break;
+                }
+                let mut shifted = 0i32;
+                // SAFETY: the query range belongs to this edit session; a null
+                // halt condition stops at the document start.
+                let shifted_left =
+                    unsafe { anchored_range.ShiftStart(ec, -1, &mut shifted, std::ptr::null()) };
+                if shifted_left.is_err() || shifted >= 0 {
+                    break;
+                }
+                scan_units += shifted.unsigned_abs() as usize;
+                actual = range_text(&anchored_range, ec);
+                if actual.is_empty() {
+                    break;
+                }
+            }
+            prefix = actual;
+        }
         let composition_context: ITfContextComposition = context.cast()?;
         let sink: ITfCompositionSink = CompositionSink {
             state: state_arc.clone(),
             context_id: id,
         }
         .into();
-        // SAFETY: the range is the insertion point and the sink is live for
+        // SAFETY: the range is the insertion range and the sink is live for
         // the duration of the call.
-        let composition = unsafe { composition_context.StartComposition(ec, &range, &sink)? };
+        let composition =
+            match unsafe { composition_context.StartComposition(ec, &anchored_range, &sink) } {
+                Ok(composition) => composition,
+                Err(_) if !prefix.is_empty() => {
+                    prefix.clear();
+                    // SAFETY: as above; retrying without the anchor keeps the key
+                    // inside a composition instead of leaking it to the host.
+                    let plain_range =
+                        unsafe { insertion.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &text)? };
+                    // SAFETY: as above.
+                    unsafe { composition_context.StartComposition(ec, &plain_range, &sink)? }
+                }
+                Err(error) => return Err(error),
+            };
         // Use the composition's range for the first text update. Firefox's
         // text store associates that text with the composition immediately.
         // SAFETY: the composition belongs to this context and edit cookie.
@@ -2901,7 +4086,11 @@ fn apply_plan(
                 return Err(error);
             }
         };
-        if let Err(error) = set_range_text(&composition_range, ec, &text) {
+        let mut composed_text = prefix.clone();
+        composed_text.push_str(&plan.insert);
+        let composed: Vec<u16> = composed_text.encode_utf16().collect();
+        tag_language(context, ec, &composition_range);
+        if let Err(error) = set_range_text(&composition_range, ec, &composed) {
             // End the empty composition in this edit session. The query-only
             // insertion did not change the document, so a failed SetText leaves
             // no Bengali text to remove; ending the composition keeps the
@@ -2909,6 +4098,7 @@ fn apply_plan(
             let _ = unsafe { composition.EndComposition(ec) };
             return Err(error);
         }
+        tag_language(context, ec, &composition_range);
         // The caret belongs after the text the composition now holds. The
         // range the query-only insertion returned is the point *before* that
         // text, so the composition's own range is the one the caret has to be
@@ -2918,62 +4108,124 @@ fn apply_plan(
             Err(_) => composition_range,
         };
         context_state.composition = Some(Apartment(composition));
-        context_state.composition_units = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        context_state.composition_units = units(&plan.insert);
+        context_state.composition_prefix = prefix;
+        context_state.composition_text = composed_text;
         // The host's own edits are now interesting: one that moves the caret out
         // of this range ends the word (R-D45). Advised once per context.
         advise_edit_sink(context_state, state_arc, id);
-        caret_range
+        if plan.composition == CompositionAction::Transient {
+            // Finish the short composition in the same edit session. Keeping
+            // the independent caret range before EndComposition keeps the
+            // insertion point after the symbol.
+            let caret = unsafe { caret_range.Clone() }?;
+            // SAFETY: the clone is independent of the composition range.
+            unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
+            context_state.composition_units = 0;
+            context_state.composition_text.clear();
+            context_state.composition_prefix.clear();
+            if let Some(composition) = context_state.composition.take() {
+                finish_composition(context, ec, &composition);
+            }
+            range_after_composition = Some(unsafe { caret.Clone() }?);
+            caret
+        } else {
+            caret_range
+        }
+    } else if let Some(composition) = context_state.composition.as_ref() {
+        // SAFETY: the composition belongs to this context and edit cookie.
+        let range = unsafe { composition.GetRange() }?;
+        if matches!(
+            plan.composition,
+            CompositionAction::Update
+                | CompositionAction::Clear
+                | CompositionAction::End
+                | CompositionAction::Commit
+                | CompositionAction::Transient
+        ) {
+            // Rewrite the whole composition range instead of appending at its
+            // end. Word creates a new run with the theme Complex Script font
+            // when text is inserted into a collapsed end range, which drops a
+            // custom Bengali font on punctuation and on the words typed after
+            // it. Replacing the existing range keeps its run formatting.
+            let next = if plan.composition == CompositionAction::Clear {
+                context_state.composition_prefix.clone()
+            } else {
+                let mut composed = context_state.composition_text.clone();
+                truncate_units(&mut composed, plan.erase);
+                composed.push_str(&plan.insert);
+                composed
+            };
+            if next != context_state.composition_text {
+                let replacement: Vec<u16> = next.encode_utf16().collect();
+                tag_language(context, ec, &range);
+                set_range_text(&range, ec, &replacement)?;
+                tag_language(context, ec, &range);
+                context_state.composition_text = next;
+            }
+            if matches!(
+                plan.composition,
+                CompositionAction::Clear
+                    | CompositionAction::End
+                    | CompositionAction::Commit
+                    | CompositionAction::Transient
+            ) {
+                // Ending a composition may invalidate the range it owns. Keep
+                // an independent caret range before that happens.
+                let after = unsafe { range.Clone() }?;
+                // SAFETY: the clone is independent of the composition range.
+                unsafe { after.Collapse(ec, TF_ANCHOR_END)? };
+                range_after_composition = Some(after);
+            }
+        } else if plan.replaces_text() {
+            let mut composed = context_state.composition_text.clone();
+            truncate_units(&mut composed, plan.erase);
+            composed.push_str(&plan.insert);
+            context_state.composition_text = composed;
+            // SAFETY: the cookie is valid inside this edit session.
+            unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
+            if plan.erase > 0 {
+                let mut shifted = 0i32;
+                // SAFETY: the erase count is bounded by the composition length
+                // checked by the plan, and a null halt condition stops at the
+                // range end.
+                unsafe {
+                    range.ShiftStart(ec, -(plan.erase as i32), &mut shifted, std::ptr::null())?;
+                }
+            }
+            tag_language(context, ec, &range);
+            set_range_text(&range, ec, &text)?;
+            tag_language(context, ec, &range);
+        }
+        range
     } else {
-        let range = match context_state.composition.as_ref() {
-            Some(composition) => {
-                // SAFETY: the composition belongs to this context and edit cookie.
-                let range = unsafe { composition.GetRange() }?;
-                // The range is only shortened here; an `End` plan appends its
-                // text after the composition and a `Commit` plan writes it into
-                // the shortened range when the composition ends below.
-                if matches!(
-                    plan.composition,
-                    CompositionAction::End | CompositionAction::Commit
-                ) {
-                    // Ending a composition may invalidate the range it owns. Keep
-                    // an independent, collapsed range for terminal text and the
-                    // caret before that happens.
-                    let after = unsafe { range.Clone() }?;
-                    unsafe { after.Collapse(ec, TF_ANCHOR_END)? };
-                    range_after_composition = Some(after);
-                }
-                // SAFETY: the cookie is valid inside this edit session.
-                unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
-                range
+        let range = {
+            let mut selection = [TF_SELECTION::default()];
+            let mut fetched = 0u32;
+            // SAFETY: one selection slot is provided and fetched is writable.
+            unsafe { context.GetSelection(ec, 0, &mut selection, &mut fetched)? };
+            if fetched == 0 {
+                return Err(Error::from(E_FAIL));
             }
-            None => {
-                let mut selection = [TF_SELECTION::default()];
-                let mut fetched = 0u32;
-                // SAFETY: one selection slot is provided and fetched is writable.
-                unsafe { context.GetSelection(ec, 0, &mut selection, &mut fetched)? };
-                if fetched == 0 {
-                    return Err(Error::from(E_FAIL));
-                }
-                // SAFETY: the slot was filled by GetSelection and is taken once;
-                // the array is not used afterwards, so it will not double-drop.
-                let range = unsafe { ManuallyDrop::take(&mut selection[0].range) }
-                    .ok_or_else(|| Error::from(E_FAIL))?;
-                // Typing replaces a selected range, then leaves the caret at the
-                // end of that replacement. Collapsing to START would insert before
-                // text already committed in this context.
-                // SAFETY: the cookie is valid inside this edit session.
-                unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
-                if matches!(
-                    plan.composition,
-                    CompositionAction::End | CompositionAction::Commit
-                ) {
-                    // There is no composition to invalidate this range, but the
-                    // terminal text still needs an independent range after the
-                    // end action.
-                    range_after_composition = Some(unsafe { range.Clone() }?);
-                }
-                range
+            // SAFETY: the slot was filled by GetSelection and is taken once;
+            // the array is not used afterwards, so it will not double-drop.
+            let range = unsafe { ManuallyDrop::take(&mut selection[0].range) }
+                .ok_or_else(|| Error::from(E_FAIL))?;
+            // Typing replaces a selected range, then leaves the caret at the
+            // end of that replacement. Collapsing to START would insert before
+            // text already committed in this context.
+            // SAFETY: the cookie is valid inside this edit session.
+            unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
+            if matches!(
+                plan.composition,
+                CompositionAction::End | CompositionAction::Commit
+            ) {
+                // There is no composition to invalidate this range, but the
+                // terminal text still needs an independent range after the
+                // end action.
+                range_after_composition = Some(unsafe { range.Clone() }?);
             }
+            range
         };
 
         if plan.erase > 0 {
@@ -2995,28 +4247,37 @@ fn apply_plan(
             // replace the shifted range. Skipping SetText leaves the visible text
             // in place while the engine and composition length move forward.
             set_range_text(&range, ec, &text)?;
+            tag_language(context, ec, &range);
         }
         range
     };
 
     match plan.composition {
         CompositionAction::Start => {}
-        CompositionAction::Clear => {
-            // The replacement above erased the tracked composition range.
-            // End the now-empty composition and forget its length.
-            context_state.composition_units = 0;
+        CompositionAction::Transient => {
             if let Some(composition) = context_state.composition.take() {
-                unmark_composition(context, ec, &composition);
-                // SAFETY: the cookie is the edit session's and the
-                // composition was started by this shell in this document.
-                let _ = unsafe { composition.EndComposition(ec) };
+                finish_composition(context, ec, &composition);
+                context_state.composition_units = 0;
+                context_state.composition_text.clear();
+                context_state.composition_prefix.clear();
+            }
+        }
+        CompositionAction::Clear => {
+            // The replacement above erased the tracked composition word. End
+            // the now-prefix-only composition and forget its length.
+            let prefix = context_state.composition_prefix.clone();
+            context_state.composition_units = 0;
+            context_state.composition_text.clear();
+            context_state.composition_prefix.clear();
+            context_state.format_anchor = prefix.chars().last().map(|last| last.to_string());
+            if let Some(composition) = context_state.composition.take() {
+                finish_composition(context, ec, &composition);
             }
         }
         CompositionAction::Update => {
-            context_state.composition_units = context_state
-                .composition_units
-                .saturating_sub(plan.erase)
-                .saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX));
+            let prefix_units = units(&context_state.composition_prefix);
+            context_state.composition_units =
+                units(&context_state.composition_text).saturating_sub(prefix_units);
             if context_state.composition_units == 0 {
                 // The last visible unit was deleted. End the empty composition
                 // so the next text key starts a fresh one instead of updating a
@@ -3025,53 +4286,77 @@ fn apply_plan(
                 let caret = unsafe { range.Clone() }?;
                 unsafe { caret.Collapse(ec, TF_ANCHOR_END)? };
                 range_after_composition = Some(caret);
+                context_state.format_anchor = context_state
+                    .composition_prefix
+                    .chars()
+                    .last()
+                    .map(|last| last.to_string());
+                context_state.composition_text.clear();
+                context_state.composition_prefix.clear();
                 if let Some(composition) = context_state.composition.take() {
-                    unmark_composition(context, ec, &composition);
-                    // SAFETY: the cookie is the edit session's and the
-                    // composition was started by this shell in this document.
-                    let _ = unsafe { composition.EndComposition(ec) };
+                    finish_composition(context, ec, &composition);
                 }
             }
         }
         CompositionAction::End => {
+            let ended_text = context_state.composition_text.clone();
+            let boundary_insert = plan.insert.chars().last().is_some_and(|last| {
+                last == ' ' || (last.is_ascii() && !last.is_ascii_alphanumeric())
+            });
+            let anchor = boundary_insert
+                .then(|| format_anchor(&ended_text))
+                .flatten()
+                .or_else(|| {
+                    plan.insert
+                        .is_empty()
+                        .then(|| format_anchor(&ended_text))
+                        .flatten()
+                });
             if let Some(composition) = context_state.composition.take() {
-                unmark_composition(context, ec, &composition);
-                // SAFETY: the cookie is the edit session's and the composition
-                // was started by this shell in this document.
-                let _ = unsafe { composition.EndComposition(ec) };
+                finish_composition(context, ec, &composition);
             }
             context_state.composition_units = 0;
-            if !text.is_empty() {
-                // The host did not synthesize Space after the key sink
-                // returned FALSE, or punctuation contributes its own text.
-                // Use the independent range captured before ending the
-                // composition; the composition-owned range may now be stale.
+            context_state.composition_text.clear();
+            context_state.composition_prefix.clear();
+            context_state.format_anchor = anchor;
+            if !open_composition && !text.is_empty() {
+                // No composition owned the text: the host did not synthesize
+                // Space after the key sink returned FALSE, or punctuation
+                // contributes its own text. Use the independent range captured
+                // before the end action.
                 let after = range_after_composition
                     .as_ref()
                     .ok_or_else(|| Error::from(E_FAIL))?;
                 set_range_text(after, ec, &text)?;
+                tag_language(context, ec, after);
             }
         }
         CompositionAction::Commit => {
-            // A candidate commit: the composition's range was shortened to the
-            // units being replaced, so the chosen word is written there and the
-            // composition ends in this same session. The word, its trailing
-            // space and the end of the composition all reach the host as one
-            // edit.
+            // A candidate commit: with an open composition its whole range was
+            // rewritten with the chosen word and its trailing space before
+            // ending, so the host sees one edit with the run formatting intact.
+            let ended_text = context_state.composition_text.clone();
+            let boundary_insert = plan.insert.chars().last().is_some_and(|last| {
+                last == ' ' || (last.is_ascii() && !last.is_ascii_alphanumeric())
+            });
+            let anchor = boundary_insert
+                .then(|| format_anchor(&ended_text))
+                .flatten();
             let mut caret = range_after_composition.take();
-            if plan.replaces_text() {
+            if !open_composition && plan.replaces_text() {
                 set_range_text(&range, ec, &text)?;
+                tag_language(context, ec, &range);
                 let end = unsafe { range.Clone() }?;
                 // SAFETY: the clone is this session's own range.
                 unsafe { end.Collapse(ec, TF_ANCHOR_END)? };
                 caret = Some(end);
             }
             context_state.composition_units = 0;
+            context_state.composition_text.clear();
+            context_state.composition_prefix.clear();
+            context_state.format_anchor = if open_composition { anchor } else { None };
             if let Some(composition) = context_state.composition.take() {
-                unmark_composition(context, ec, &composition);
-                // SAFETY: the cookie is the edit session's and the composition
-                // was started by this shell in this document.
-                let _ = unsafe { composition.EndComposition(ec) };
+                finish_composition(context, ec, &composition);
             }
             range_after_composition = caret;
         }
@@ -3087,6 +4372,7 @@ fn apply_plan(
     if let Some(composition) = context_state.composition.as_ref() {
         // SAFETY: the composition belongs to this context and edit cookie.
         if let Ok(range) = unsafe { composition.GetRange() } {
+            tag_language(context, ec, &range);
             if let Some(atom) = atom {
                 let _ = mark_composition(context, ec, &range, atom);
             }
@@ -3186,4 +4472,22 @@ fn produced(vk: u32, scan: u32, bytes: &[u8; 256]) -> Option<char> {
     String::from_utf16_lossy(&buffer[..count as usize])
         .chars()
         .next()
+}
+
+#[cfg(test)]
+mod neutral_symbol_tests {
+    use super::is_neutral_ascii_symbol;
+
+    #[test]
+    fn neutral_ascii_symbols_use_typed_key_insertion() {
+        for text in ["@", ";", "?", "..."] {
+            assert!(is_neutral_ascii_symbol(text), "{text} is a neutral symbol");
+        }
+        for text in ["", " ", "\t", "a", "0", "।", "আমি@"] {
+            assert!(
+                !is_neutral_ascii_symbol(text),
+                "{text:?} is not a neutral ASCII symbol"
+            );
+        }
+    }
 }

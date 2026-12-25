@@ -1219,14 +1219,29 @@ candidate is committed only after the synchronous edit request succeeds; a
 failed request resets only that context. `EndComposition` is re-entrant safe:
 its sink does not wait for a state lock already held by the edit session.
 
-Ordinary punctuation commits the pending phonetic word and is inserted as
-literal text. The canonical special sequences are the exception: the shell
-keeps a small per-context pending state so `,,`, `,.` and `,..` can become
-Borno's hasanta forms, a colon run can become repeated visargas, and a
-backtick can turn the final visarga into an ASCII colon. The `,,`, `,.` and
-`,..` forms keep the composition open for the following consonant, forming a
-conjunct. An ordinary letter after a single `:` or `,` starts a fresh Bengali
-grammar word while the visible TSF composition stays open.
+Every punctuation and symbol key is claimed in Bengali mode (both key-down and
+key-up stay consumed), so the host never sees the raw physical key. Ordinary
+punctuation finishes the pending phonetic word in one TSF edit session: the
+range keeps its run formatting, is tagged with `GUID_PROP_LANGID` (`0x0845`),
+and ends with `EndComposition`. A canonical sequence keeps the composition open
+while it can still grow: `.` -> `।`, `..` -> `॥`, `...` -> `.`,
+`,,`/`,.`/`,..` -> hasanta forms, a colon run -> repeated visargas, and a
+backtick turns the final visarga into an ASCII colon.
+
+MS Word's TSF host classifies neutral ASCII symbols (`@`, `;`, `?`, ...) as
+Latin when they arrive through `ITfRange::SetText` or
+`ITfInsertAtSelection`, even when the range already carries the Bengali
+language property: it splits the symbol into a separate run without `<w:cs/>`,
+reports language 1033, applies the Latin font, and shows `Language English
+(United States)`. The service therefore commits the displayed phonetic word
+through the tagged TSF range, ends the composition, and delivers the neutral
+ASCII symbol as a synthetic Unicode key event. Word's own typing path applies
+the active Bangla (Bangladesh) profile, so the symbol joins the same complex
+script run with language 2117 and the complex font. Standalone neutral ASCII
+symbols outside a word use the same key-event path, and fixed layouts use it
+for every neutral ASCII punctuation or symbol they output. Non-ASCII symbols
+and canonical sequences still use a short transient composition anchored to
+the nearest non-ASCII context.
 
 The special-sequence output itself belongs to the grammar overlay in
 `avro-phonetic`; the Windows shell owns only the physical-key boundary and
@@ -1271,6 +1286,24 @@ reach the planners and the platform helpers, not a live text framework.
   that capability. The user can still choose the profile with `Win+Space` or
   the input indicator, and the manual checklist, not the example, decides
   whether the shell works.
+
+**Profile lifecycle optimization (2026-12-24).** The per-user profile helper
+(`crates/avro-ui/src/tsf_lifecycle.rs`) follows the Keyman layout notes:
+
+* `RegisterProfile` writes `HKLM` and is idempotent, so it runs only while the
+  profile is missing from TSF enumeration and not already registered by this
+  process. It registers the profile disabled and enables it per user with
+  `EnableLanguageProfile` and `InstallLayoutOrTip`, because the notes warn that
+  `bEnabledByDefault` shows a profile in the language switch without installing
+  it in Language Preferences.
+* `InstallLayoutOrTip` rewrites the whole user language list, so the module
+  caches each tip's last known language-list state per process and skips the
+  call when the entry already matches. A fresh process starts unknown, so the
+  first reconcile still repairs what a crash left behind; the Top Bar's state
+  broadcasts and every ANSI switch no longer rewrite the list.
+* Reconciliation enumerates both languages once, reuses the profile manager,
+  and sends `WM_SETTINGCHANGE` once per changed batch instead of once per
+  profile.
 
 **What would change it.** A host that delivers keys on a different thread would
 replace `Apartment` with a marshalled queue; a candidate window would add its
@@ -1365,7 +1398,8 @@ consumed; a later one is the copy and is passed on. `OnKeyDown` keeps the
 same classification as a fallback for a host that calls it directly. A cancel
 returns `TRUE` as well, but nothing is sent back, because a key the host
 also handles would undo or delete the text the composition has just cleared.
-`OnKeyUp` does nothing.
+`OnKeyUp` and `OnTestKeyUp` claim a punctuation or symbol release while
+Bengali mode is active, so the host cannot turn a release into raw text.
 
 **Why.** The sequence has to be commit first, key second. A host that
 receives `Ctrl+V` while a composition is still open pastes into the

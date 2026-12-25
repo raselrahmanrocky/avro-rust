@@ -28,6 +28,12 @@ pub enum CompositionAction {
     None,
     /// Start a composition over the inserted text.
     Start,
+    /// Insert text in a short composition and end it in the same edit session.
+    ///
+    /// Standalone punctuation and symbols use this so the insertion shares a
+    /// tagged composition range with nearby Bengali text and keeps the Complex
+    /// Script font slot, without leaving an open composition behind.
+    Transient,
     /// The edit updates the composition already open.
     Update,
     /// The composition ends after the edit; the text stays on screen.
@@ -55,6 +61,9 @@ pub struct RangePlan {
     pub composition: CompositionAction,
     /// Whether the host must also process the key (`!edit.swallow`).
     pub pass_to_host: bool,
+    /// Whether a new composition should include the nearest preceding non-ASCII
+    /// host text so a format-neutral symbol keeps the Bengali run's font slot.
+    pub anchor: bool,
 }
 
 impl RangePlan {
@@ -144,6 +153,7 @@ pub fn plan(edit: &Edit, composition: u32) -> Result<RangePlan, PlanError> {
         insert: edit.insert.clone(),
         composition,
         pass_to_host: !edit.swallow,
+        anchor: false,
     })
 }
 
@@ -162,6 +172,7 @@ pub fn plan_fixed(edit: &Edit) -> RangePlan {
         insert: edit.insert.clone(),
         composition: CompositionAction::None,
         pass_to_host: !edit.swallow,
+        anchor: false,
     }
 }
 
@@ -178,6 +189,7 @@ pub fn clear(composition: u32) -> RangePlan {
         insert: String::new(),
         composition: CompositionAction::Clear,
         pass_to_host: false,
+        anchor: false,
     }
 }
 

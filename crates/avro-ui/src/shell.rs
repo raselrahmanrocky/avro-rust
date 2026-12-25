@@ -54,15 +54,7 @@ fn wait_locale_target(weak: std::rc::Weak<Shell>, target: isize, remaining: u8) 
             return;
         }
         if crate::window_mode::foreground_app_window() == target {
-            let is_bangla = shell.bar.window().get_is_bangla();
-            if crate::locale_sync::active_windows_bangla() != Some(is_bangla) {
-                shell.bar.note_locale_switch();
-                let _ = crate::system_settings::switch_input_locale(
-                    true,
-                    options.bangla_locale,
-                    is_bangla,
-                );
-            }
+            shell.sync_windows_profile_if_available();
             return;
         }
         wait_locale_target(next, target, remaining - 1);
@@ -113,6 +105,9 @@ impl Shell {
         });
         shell.bind_shell_callbacks();
         shell.bind_session_callbacks();
+        if desktop {
+            shell.bar.start_ipc_sync();
+        }
         Ok(shell)
     }
 
@@ -180,15 +175,10 @@ impl Shell {
                     crate::system_settings::apply(&options);
                 }
                 shell.apply_options_state(&options);
-                if shell.desktop && options.auto_change_input_locale {
-                    shell.bar.note_locale_switch();
-                    let is_bangla = shell.bar.window().get_is_bangla();
-                    if crate::locale_sync::active_windows_bangla() != Some(is_bangla) {
-                        let _ = crate::system_settings::switch_input_locale(
-                            true,
-                            options.bangla_locale,
-                            is_bangla,
-                        );
+                if shell.desktop {
+                    let _ = crate::tsf_lifecycle::reconcile_profiles(&options.enabled_profiles);
+                    if options.auto_change_input_locale {
+                        shell.sync_windows_profile_if_available();
                     }
                 }
                 if reverted {
@@ -240,9 +230,45 @@ impl Shell {
         self.bar.apply_options(options);
     }
 
+    /// Switches Windows to the profile matching the bar's current state.
+    ///
+    /// If the bar asks for a profile the user disabled in Settings, it is
+    /// enabled for this switch so the explicit Top Bar choice still works.
+    fn sync_windows_profile(&self) {
+        if !self.desktop {
+            return;
+        }
+        let options = self.options();
+        let profile = self.bar.target_profile();
+        if let Some(managed) = crate::tsf_lifecycle::AvroProfile::from_kind(profile) {
+            if !managed.enabled_in(&options.enabled_profiles) {
+                let _ = crate::tsf_lifecycle::enable_avro_profile(managed);
+            }
+        }
+        self.bar.note_profile_switch(profile);
+        let _ = crate::locale_sync::switch_windows_profile(profile, options.bangla_locale);
+    }
+
+    /// Switches Windows only when the target profile is enabled in Settings.
+    fn sync_windows_profile_if_available(&self) {
+        if !self.desktop {
+            return;
+        }
+        let options = self.options();
+        let profile = self.bar.target_profile();
+        if !crate::tsf_lifecycle::kind_is_enabled(profile, &options.enabled_profiles) {
+            return;
+        }
+        self.bar.note_profile_switch(profile);
+        let _ = crate::locale_sync::switch_windows_profile(profile, options.bangla_locale);
+    }
+
     /// Applies and persists options changed outside the dialog.
     fn commit_options(&self, options: AvroSettingsState) {
         self.apply_options_state(&options);
+        if self.desktop {
+            self.sync_windows_profile();
+        }
         save(self.path.as_deref(), &options);
     }
 
@@ -552,28 +578,14 @@ impl Shell {
         let path = self.path.clone();
         let layout_path = path.clone();
         let output_path = path.clone();
+        let layout_shell = Rc::downgrade(self);
         self.bar.bind_session_callbacks(
             move |is_bangla| {
                 trace!("Mode => {}", if is_bangla { "Bangla" } else { "English" });
                 let Some(shell) = mode_shell.upgrade() else {
                     return;
                 };
-                let options = shell.options();
-                if !options.auto_change_input_locale {
-                    return;
-                }
-                shell.bar.note_locale_switch();
-                // An external change (Win+Space, the taskbar flyout) already
-                // moved Windows to this language; echoing it back would fight
-                // the foreground thread.
-                if crate::locale_sync::active_windows_bangla() == Some(is_bangla) {
-                    return;
-                }
-                let _ = crate::system_settings::switch_input_locale(
-                    true,
-                    options.bangla_locale,
-                    is_bangla,
-                );
+                shell.sync_windows_profile();
             },
             move |layout| {
                 trace!("Layout => {layout}");
@@ -591,6 +603,15 @@ impl Shell {
                 if let Err(error) = settings_file::save_layout(path, &entry.slug, &name) {
                     eprintln!("Layout was not saved to {}: {error}", path.display());
                 }
+                if !layout_shell
+                    .upgrade()
+                    .as_ref()
+                    .is_some_and(|shell| shell.bar.is_applying_remote())
+                {
+                    if let Some(shell) = layout_shell.upgrade() {
+                        shell.sync_windows_profile();
+                    }
+                }
             },
             move |unicode| {
                 trace!("Output => {}", if unicode { "Unicode" } else { "ANSI" });
@@ -606,6 +627,7 @@ impl Shell {
                 }
                 options.output_as_ansi = !unicode;
                 shell.apply_options_state(&options);
+                shell.sync_windows_profile();
                 save(output_path.as_deref(), &options);
             },
             move |ignore_caps| {

@@ -396,6 +396,28 @@ impl Default for LocaleConfig {
     }
 }
 
+/// Which Avro language-bar profiles are enabled while the app runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnabledProfilesConfig {
+    /// Enable `Avro Keyboard - Phonetic` under `bn-BD`.
+    pub phonetic: bool,
+    /// Enable `Avro Keyboard - Fixed` under `bn-BD`.
+    pub fixed: bool,
+    /// Enable `Avro Keyboard - ANSI` under `en-US`.
+    pub ansi: bool,
+}
+
+impl Default for EnabledProfilesConfig {
+    fn default() -> Self {
+        Self {
+            phonetic: true,
+            fixed: true,
+            ansi: true,
+        }
+    }
+}
+
 /// The `Avro Phonetic` page options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -543,6 +565,8 @@ pub struct AvroConfig {
     pub hotkeys: HotkeyConfig,
     /// The `Locale/Language` page.
     pub locale: LocaleConfig,
+    /// The language-bar profiles enabled while the app runs.
+    pub enabled_profiles: EnabledProfilesConfig,
     /// The `Avro Phonetic` page.
     pub phonetic: PhoneticConfig,
     /// The `Fixed Layouts` page.
@@ -559,6 +583,7 @@ impl Default for AvroConfig {
             interface: InterfaceConfig::default(),
             hotkeys: HotkeyConfig::default(),
             locale: LocaleConfig::default(),
+            enabled_profiles: EnabledProfilesConfig::default(),
             phonetic: PhoneticConfig::default(),
             fixed_layouts: FixedLayoutsConfig::default(),
             output: OutputConfig::default(),
@@ -752,6 +777,24 @@ fn push_issue(issues: &mut Vec<ConfigIssue>, field: &'static str, message: impl 
         field,
         message: message.into(),
     });
+}
+
+fn enabled_profiles_from_dialog(
+    dialog: &Value,
+    defaults: EnabledProfilesConfig,
+) -> EnabledProfilesConfig {
+    let nested = dialog.get("enabled_profiles").and_then(Value::as_object);
+    let enabled = |key: &str, fallback: bool| {
+        nested
+            .and_then(|profiles| profiles.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(fallback)
+    };
+    EnabledProfilesConfig {
+        phonetic: enabled("phonetic", defaults.phonetic),
+        fixed: enabled("fixed", defaults.fixed),
+        ansi: enabled("ansi", defaults.ansi),
+    }
 }
 
 impl AvroConfig {
@@ -1008,6 +1051,7 @@ impl AvroConfig {
         self.interface = interface;
         self.hotkeys = hotkeys;
         self.locale = locale;
+        self.enabled_profiles = mapped.enabled_profiles;
         self.phonetic = phonetic;
         self.fixed_layouts = fixed_layouts;
         self.output = output;
@@ -1145,6 +1189,7 @@ impl AvroConfig {
                 auto_switch_on_focus: defaults.locale.auto_switch_on_focus,
                 initial_locale_behavior: defaults.locale.initial_locale_behavior,
             },
+            enabled_profiles: enabled_profiles_from_dialog(dialog, defaults.enabled_profiles),
             phonetic: PhoneticConfig {
                 suggestion_mode: match index("phonetic_suggestion_mode", 0) {
                     1 => SuggestionMode::Character,
@@ -1390,6 +1435,14 @@ impl AvroConfig {
             }),
         );
         dialog.insert(
+            "enabled_profiles".into(),
+            json!({
+                "phonetic": self.enabled_profiles.phonetic,
+                "fixed": self.enabled_profiles.fixed,
+                "ansi": self.enabled_profiles.ansi,
+            }),
+        );
+        dialog.insert(
             "show_hotkeys_on_menu".into(),
             json!(self.interface.show_hotkeys_on_menu),
         );
@@ -1426,6 +1479,24 @@ mod tests {
         let parsed = AvroConfig::from_json(&json).expect("parses");
         assert_eq!(parsed, config);
         assert_eq!(parsed.engine_settings(), config.engine_settings());
+    }
+
+    #[test]
+    fn enabled_profiles_default_to_all_three_and_round_trip() {
+        let defaults = EnabledProfilesConfig::default();
+        assert!(defaults.phonetic);
+        assert!(defaults.fixed);
+        assert!(defaults.ansi);
+        let config = AvroConfig {
+            enabled_profiles: EnabledProfilesConfig {
+                phonetic: true,
+                fixed: false,
+                ansi: true,
+            },
+            ..AvroConfig::default()
+        };
+        let json = config.to_json().expect("serializes");
+        assert_eq!(AvroConfig::from_json(&json).expect("parses"), config);
     }
 
     #[test]
@@ -1554,7 +1625,15 @@ mod tests {
         let config = AvroConfig::default();
         let dialog = config.to_dialog_value();
         let object = dialog.as_object().expect("an object");
-        assert_eq!(object.len(), 36, "35 legacy fields plus input_backend_mode");
+        assert_eq!(
+            object.len(),
+            37,
+            "36 legacy fields plus input_backend_mode and enabled_profiles"
+        );
+        assert_eq!(
+            object["enabled_profiles"],
+            json!({"phonetic": true, "fixed": true, "ansi": true})
+        );
         assert_eq!(object["input_backend_mode"], json!(0));
         assert_eq!(object["hotkey_mode_switch"], json!("F9"));
         assert_eq!(object["fixed_typing_style"], json!(0));
@@ -1570,6 +1649,8 @@ mod tests {
         changed.hotkeys.toggle_keyboard_mode = "CTRL+SHIFT+B".to_owned();
         changed.locale.bangla_locale = BanglaLocale::India;
         changed.locale.mode_switch_scope = ModeSwitchScope::PerApplication;
+        changed.enabled_profiles.phonetic = false;
+        changed.enabled_profiles.ansi = false;
         changed.phonetic.suggestion_mode = SuggestionMode::ClassicOnly;
         changed.phonetic.show_suggestion_window = false;
         changed.phonetic.auto_correct = false;

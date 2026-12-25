@@ -1,5 +1,5 @@
 //! The "Customize Avro Keyboard" dialog (`ui/settings_fluent_light.slint`) and
-//! the 36 options it edits.
+//! the 37 options it edits.
 //!
 //! [`crate::settings_file`] reads and writes the options as data. This module is
 //! the bridge: [`apply`] copies an [`AvroSettingsState`] into the window,
@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use avro_config::EnabledProfilesConfig;
 use slint::{ComponentHandle as _, Global as _, SharedString};
 
 use crate::hotkey;
@@ -85,6 +86,9 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_enable_bangla_in_numpad(options.enable_bangla_in_numpad);
     settings.set_output_as_ansi(options.output_as_ansi);
     settings.set_mode_switch_scope_idx(options.mode_switch_scope_idx);
+    settings.set_enable_profile_phonetic(options.enabled_profiles.phonetic);
+    settings.set_enable_profile_fixed(options.enabled_profiles.fixed);
+    settings.set_enable_profile_ansi(options.enabled_profiles.ansi);
     settings.set_show_hotkeys_on_menu(options.show_hotkeys_on_menu);
     settings.set_show_ansi_warning(options.show_ansi_warning);
     settings.set_enable_ctrl_alt_v_unicode(options.enable_ctrl_alt_v_unicode);
@@ -128,6 +132,11 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         enable_bangla_in_numpad: settings.get_enable_bangla_in_numpad(),
         output_as_ansi: settings.get_output_as_ansi(),
         mode_switch_scope_idx: clamp_choice(settings.get_mode_switch_scope_idx(), 2),
+        enabled_profiles: EnabledProfilesConfig {
+            phonetic: settings.get_enable_profile_phonetic(),
+            fixed: settings.get_enable_profile_fixed(),
+            ansi: settings.get_enable_profile_ansi(),
+        },
         show_hotkeys_on_menu: settings.get_show_hotkeys_on_menu(),
         show_ansi_warning: settings.get_show_ansi_warning(),
         enable_ctrl_alt_v_unicode: settings.get_enable_ctrl_alt_v_unicode(),

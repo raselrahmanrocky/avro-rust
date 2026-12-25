@@ -1,10 +1,12 @@
 //! The Windows TSF shell: COM wiring around the pure key and range planners.
 //!
-//! Only this module may contain platform code. `key` and `plan` stay free of
-//! Windows types so they can be tested on any host.
+//! Only this module and the crate-root `profile_filter` module may contain
+//! platform code. `key` and `plan` stay free of Windows types so they can be
+//! tested on any host.
 
 mod candidates;
 mod display;
+pub(crate) mod profiles;
 mod registration;
 mod service;
 #[cfg(test)]
@@ -26,7 +28,8 @@ pub(crate) const PROFILE: GUID = GUID::from_u128(0xa3e1d6b2_8c4f_4f0a_b7d2_1e9c6
 pub(crate) const LANGID: u16 = 0x0845;
 /// `CLSID` in the registry's brace form.
 pub(crate) const CLSID_STRING: &str = "{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}";
-/// `PROFILE` in the registry's brace form.
+/// `PROFILE` in the registry's brace form, used by the registration tests.
+#[cfg(test)]
 pub(crate) const PROFILE_STRING: &str = "{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}";
 
 /// The class factory hand-out for `service::TextService`.

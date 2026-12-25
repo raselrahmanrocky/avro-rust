@@ -6,7 +6,8 @@
 //!
 //! * **Avro to Windows:** [`switch_windows_input_language`] selects the Avro
 //!   Bengali text-service profile through `ITfInputProcessorProfileMgr` for
-//!   Bangla, and the installed English keyboard layout for English. When the
+//!   Bangla, and the genuine native US keyboard layout for English, ignoring
+//!   third-party layouts registered under the same languages. When the
 //!   profile manager cannot move the foreground thread (notably the English
 //!   keyboard layout on Windows 10), it posts `WM_INPUTLANGCHANGEREQUEST` to
 //!   the target window as the direct fallback.
@@ -120,6 +121,14 @@ pub fn switch_windows_input_language(to_bangla: bool, bangla_locale: i32) -> boo
     imp::switch_language(to_bangla, bangla_locale)
 }
 
+/// Switches the foreground application to one of the registered Windows
+/// profiles or the native US keyboard layout.
+///
+/// Returns whether a TSF activation or a language-change request was sent.
+pub fn switch_windows_profile(kind: avro_ipc::WindowsProfileKind, bangla_locale: i32) -> bool {
+    imp::switch_profile(kind, bangla_locale)
+}
+
 /// Reads whether the foreground application is typing in a Bangla language
 /// right now, or `None` when there is no foreground application to inspect.
 #[must_use]
@@ -130,8 +139,10 @@ pub fn active_windows_bangla() -> Option<bool> {
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
+    use avro_ipc::WindowsProfileKind;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -142,8 +153,9 @@ mod imp {
         LoadKeyboardLayoutW,
     };
     use windows::Win32::UI::TextServices::{
-        CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfileMgr, TF_INPUTPROCESSORPROFILE,
-        TF_IPPMF_FORSESSION, TF_PROFILETYPE_INPUTPROCESSOR, TF_PROFILETYPE_KEYBOARDLAYOUT,
+        CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
+        TF_INPUTPROCESSORPROFILE, TF_IPPMF_FORPROCESS, TF_IPPMF_FORSESSION,
+        TF_PROFILETYPE_INPUTPROCESSOR, TF_PROFILETYPE_KEYBOARDLAYOUT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW,
@@ -154,15 +166,21 @@ mod imp {
     /// The Avro text service's class and profile identifiers.
     const AVRO_CLSID: GUID = GUID::from_u128(0x7c0a_4b9e_2d61_4f8a_9b3e_5a1d_8c7f_2e40);
     const AVRO_PROFILE: GUID = GUID::from_u128(0xa3e1_d6b2_8c4f_4f0a_b7d2_1e9c_6a5f_3b21);
-    /// Bengali (Bangladesh), the language id the Avro profile is registered
+    const AVRO_FIXED_PROFILE: GUID = GUID::from_u128(0xb4f2_e7c3_9d50_4a1b_8c6e_2f0d_7b6a_4c32);
+    const AVRO_ANSI_PROFILE: GUID = GUID::from_u128(0xc5a3_f8d4_ae61_4b2c_9d7f_3a1e_8c7b_5d43);
+    /// Bengali (Bangladesh), the language id the Avro profiles are registered
     /// under.
     const BANGLA_LANGID: u16 = 0x0845;
     const ENGLISH_LANGID: u16 = 0x0409;
     const ENGLISH_KLID: &str = "00000409";
-
-    /// The last non-Bangla layout a switch to Bangla left behind, so the
-    /// English switch can restore the user's own layout.
-    static PREVIOUS_LAYOUT: AtomicIsize = AtomicIsize::new(0);
+    const NATIVE_US_HKL: usize = 0x0409_0409;
+    const ACTIVATION_FLAGS: u32 = TF_IPPMF_FORPROCESS | TF_IPPMF_FORSESSION;
+    /// How long after enabling and listing the ANSI profile Windows takes to
+    /// accept its activation from another process.
+    const ANSI_ACTIVATION_SETTLE: Duration = Duration::from_millis(700);
+    /// Identifies the latest profile switch so a deferred ANSI activation stops
+    /// once a newer switch has been requested.
+    static SWITCH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
     /// Keeps COM initialized for one switch call.
     struct Com {
@@ -209,30 +227,53 @@ mod imp {
         .ok()
     }
 
-    /// Finds the Avro profile under Bengali, falling back to the known
-    /// identifiers when enumeration is unavailable.
-    fn avro_profile(manager: &ITfInputProcessorProfileMgr) -> (u16, GUID, GUID) {
-        // SAFETY: the manager is live; enumeration asks for the Bengali list.
-        if let Ok(profiles) = unsafe { manager.EnumProfiles(BANGLA_LANGID) } {
-            loop {
-                let mut entries = [TF_INPUTPROCESSORPROFILE::default()];
-                let mut fetched = 0_u32;
-                // SAFETY: `entries` is writable for its whole length and
-                // `fetched` is a live out-pointer.
-                let result = unsafe { profiles.Next(&mut entries, &raw mut fetched) };
-                if result.is_err() || fetched == 0 {
-                    break;
-                }
-                let profile = entries[0];
-                if profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
-                    && profile.clsid == AVRO_CLSID
-                    && profile.guidProfile == AVRO_PROFILE
-                {
-                    return (profile.langid, profile.clsid, profile.guidProfile);
-                }
+    fn hkl_value(hkl: HKL) -> usize {
+        hkl.0 as usize
+    }
+
+    fn is_native_us_keyboard(profile: &TF_INPUTPROCESSORPROFILE) -> bool {
+        profile.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT
+            && profile.langid == ENGLISH_LANGID
+            && profile.clsid == GUID::zeroed()
+            && hkl_value(profile.hkl) == NATIVE_US_HKL
+    }
+
+    fn is_standard_os_layout(profile: &TF_INPUTPROCESSORPROFILE) -> bool {
+        if profile.dwProfileType != TF_PROFILETYPE_KEYBOARDLAYOUT || profile.clsid != GUID::zeroed()
+        {
+            return false;
+        }
+        let value = hkl_value(profile.hkl);
+        let language = value & 0xFFFF;
+        language != 0 && language == (value >> 16) & 0xFFFF
+    }
+
+    /// Finds the genuine native US keyboard profile, falling back to the first
+    /// standard OS layout under `en-US` when native US is not installed.
+    fn find_native_us_keyboard(
+        manager: &ITfInputProcessorProfileMgr,
+    ) -> Option<TF_INPUTPROCESSORPROFILE> {
+        // SAFETY: the manager is live; enumeration asks for the en-US list.
+        let profiles = unsafe { manager.EnumProfiles(ENGLISH_LANGID) }.ok()?;
+        let mut fallback = None;
+        loop {
+            let mut entries = [TF_INPUTPROCESSORPROFILE::default()];
+            let mut fetched = 0_u32;
+            // SAFETY: `entries` is writable for its whole length and `fetched`
+            // is a live out-pointer.
+            let result = unsafe { profiles.Next(&mut entries, &raw mut fetched) };
+            if result.is_err() || fetched == 0 {
+                break;
+            }
+            let profile = entries[0];
+            if is_native_us_keyboard(&profile) {
+                return Some(profile);
+            }
+            if fallback.is_none() && is_standard_os_layout(&profile) {
+                fallback = Some(profile);
             }
         }
-        (BANGLA_LANGID, AVRO_CLSID, AVRO_PROFILE)
+        fallback
     }
 
     fn klid_langid(klid: &str) -> u16 {
@@ -255,6 +296,31 @@ mod imp {
             .iter()
             .copied()
             .find(|hkl| (hkl.0 as usize & 0xFFFF) as u16 == langid)
+    }
+
+    fn installed_standard_hkl(langid: u16) -> Option<HKL> {
+        // SAFETY: a null list asks for the number of layouts.
+        let count = unsafe { GetKeyboardLayoutList(None) };
+        if count <= 0 {
+            return None;
+        }
+        let mut layouts = vec![HKL::default(); usize::try_from(count).unwrap_or(0)];
+        // SAFETY: the buffer holds `layouts.len()` entries.
+        let filled = unsafe { GetKeyboardLayoutList(Some(layouts.as_mut_slice())) };
+        let filled = usize::try_from(filled).unwrap_or(0).min(layouts.len());
+        layouts[..filled].iter().copied().find(|hkl| {
+            let value = hkl_value(*hkl);
+            (value & 0xFFFF) as u16 == langid && (value & 0xFFFF) == (value >> 16) & 0xFFFF
+        })
+    }
+
+    fn system_english_hkl(manager: Option<&ITfInputProcessorProfileMgr>) -> Option<HKL> {
+        if let Some(manager) = manager
+            && let Some(profile) = find_native_us_keyboard(manager)
+        {
+            return Some(profile.hkl);
+        }
+        installed_standard_hkl(ENGLISH_LANGID).or_else(|| load_layout(ENGLISH_KLID, ENGLISH_LANGID))
     }
 
     fn load_layout(klid: &str, langid: u16) -> Option<HKL> {
@@ -333,6 +399,91 @@ mod imp {
     }
 
     pub(super) fn switch_language(to_bangla: bool, bangla_locale: i32) -> bool {
+        if to_bangla {
+            switch_profile(WindowsProfileKind::AvroPhonetic, bangla_locale)
+        } else {
+            switch_profile(WindowsProfileKind::SystemEnglish, bangla_locale)
+        }
+    }
+
+    fn activate_tip_profile(
+        manager: &ITfInputProcessorProfileMgr,
+        langid: u16,
+        guid: GUID,
+    ) -> bool {
+        let clsid = AVRO_CLSID;
+        // SAFETY: the manager is live and the identifiers are the exact
+        // profile this service registered.
+        let result = unsafe {
+            manager.ActivateProfile(
+                TF_PROFILETYPE_INPUTPROCESSOR,
+                langid,
+                &raw const clsid,
+                &raw const guid,
+                HKL::default(),
+                ACTIVATION_FLAGS,
+            )
+        };
+        result.is_ok()
+    }
+
+    fn active_profile(manager: &ITfInputProcessorProfileMgr) -> Option<TF_INPUTPROCESSORPROFILE> {
+        let mut profile = TF_INPUTPROCESSORPROFILE::default();
+        // SAFETY: the manager is live and the output record is writable.
+        unsafe { manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile) }
+            .ok()
+            .map(|()| profile)
+    }
+
+    fn deactivate_ansi_profile(manager: &ITfInputProcessorProfileMgr) -> bool {
+        let clsid = AVRO_CLSID;
+        let guid = AVRO_ANSI_PROFILE;
+        // SAFETY: the manager is live and the identifiers are the exact ANSI
+        // profile this service registered.
+        unsafe {
+            manager
+                .DeactivateProfile(
+                    TF_PROFILETYPE_INPUTPROCESSOR,
+                    ENGLISH_LANGID,
+                    &raw const clsid,
+                    &raw const guid,
+                    HKL::default(),
+                    ACTIVATION_FLAGS,
+                )
+                .is_ok()
+        }
+    }
+
+    /// Schedules ANSI activation after Windows has accepted the newly listed
+    /// profile; an immediate activation is acknowledged before the session sees
+    /// it and leaves the foreground application on the previous profile.
+    fn schedule_ansi_activation(generation: u64) {
+        let _ = std::thread::Builder::new()
+            .name(String::from("avro-ansi-switch"))
+            .spawn(move || {
+                std::thread::sleep(ANSI_ACTIVATION_SETTLE);
+                if SWITCH_GENERATION.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let Some(_com) = Com::init() else {
+                    return;
+                };
+                let Some(manager) = profile_manager() else {
+                    return;
+                };
+                let _ = activate_tip_profile(&manager, ENGLISH_LANGID, AVRO_ANSI_PROFILE);
+            });
+    }
+
+    pub(super) fn switch_profile(kind: WindowsProfileKind, bangla_locale: i32) -> bool {
+        let generation = SWITCH_GENERATION
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        // Keep the single `en-US` language-list entry unless ANSI is actually
+        // selected; default English otherwise shows stacked `ENG / US`.
+        if kind != WindowsProfileKind::AvroAnsi {
+            let _ = crate::tsf_lifecycle::set_ansi_tip_visible(false);
+        }
         let foreground = crate::window_mode::foreground_app_window();
         let target = if foreground != 0 {
             foreground
@@ -346,80 +497,108 @@ mod imp {
         let _com = Com::init();
         let manager = _com.as_ref().and_then(|_| profile_manager());
 
-        if to_bangla {
-            let klid = super::bangla_klid(bangla_locale);
-            let langid = klid_langid(klid);
-            if let Some(current) = focused_layout(window) {
-                let current_hkl = current.0 as isize;
-                if !super::is_bangla_hkl(current_hkl) {
-                    PREVIOUS_LAYOUT.store(current_hkl, Ordering::Release);
+        match kind {
+            WindowsProfileKind::AvroPhonetic | WindowsProfileKind::AvroFixed => {
+                let klid = super::bangla_klid(bangla_locale);
+                let langid = klid_langid(klid);
+                let mut changed = false;
+                if foreground == target
+                    && langid == BANGLA_LANGID
+                    && let Some(manager) = manager.as_ref()
+                {
+                    let guid = if kind == WindowsProfileKind::AvroFixed {
+                        AVRO_FIXED_PROFILE
+                    } else {
+                        AVRO_PROFILE
+                    };
+                    changed |= activate_tip_profile(manager, BANGLA_LANGID, guid);
                 }
-            }
-            let mut changed = false;
-            if foreground == target
-                && langid == BANGLA_LANGID
-                && let Some(manager) = manager.as_ref()
-            {
-                let (profile_langid, clsid, guid) = avro_profile(manager);
-                // SAFETY: the profile manager is live and the identifiers are
-                // valid for this call.
-                let activated = unsafe {
-                    manager.ActivateProfile(
-                        TF_PROFILETYPE_INPUTPROCESSOR,
-                        profile_langid,
-                        &raw const clsid,
-                        &raw const guid,
-                        HKL::default(),
-                        TF_IPPMF_FORSESSION,
-                    )
+                let already_bangla =
+                    focused_layout(window).is_some_and(|hkl| super::is_bangla_hkl(hkl.0 as isize));
+                if !already_bangla && let Some(hkl) = layout_hkl(klid, langid) {
+                    changed |= post_language(window, hkl);
                 }
-                .is_ok();
-                changed |= activated;
+                changed
             }
-            let already_bangla =
-                focused_layout(window).is_some_and(|hkl| super::is_bangla_hkl(hkl.0 as isize));
-            if !already_bangla && let Some(hkl) = layout_hkl(klid, langid) {
-                changed |= post_language(window, hkl);
+            WindowsProfileKind::AvroAnsi => {
+                let mut changed = false;
+                if foreground == target && manager.is_some() {
+                    let _ = crate::tsf_lifecycle::set_ansi_tip_visible(true);
+                    let _ = crate::tsf_lifecycle::enable_avro_profile(
+                        crate::tsf_lifecycle::AvroProfile::Ansi,
+                    );
+                    changed = true;
+                    schedule_ansi_activation(generation);
+                }
+                if !changed && let Some(hkl) = system_english_hkl(manager.as_ref()) {
+                    changed |= post_language(window, hkl);
+                }
+                changed
             }
-            changed
-        } else {
-            let previous = PREVIOUS_LAYOUT.swap(0, Ordering::AcqRel);
-            let preferred = if previous != 0 && !super::is_bangla_hkl(previous) {
-                Some(HKL(previous as *mut c_void))
-            } else {
-                None
-            };
-            let Some(hkl) = preferred
-                .or_else(|| installed_hkl_for(ENGLISH_LANGID))
-                .or_else(|| load_layout(ENGLISH_KLID, ENGLISH_LANGID))
-            else {
-                return false;
-            };
-            let mut changed = false;
-            if let Some(manager) = manager.as_ref() {
-                let empty = GUID::zeroed();
-                // Best-effort: Windows 10 reports S_OK for a keyboard-layout
-                // profile but does not move the foreground thread, so the
-                // posted request below is the one that changes the indicator.
-                // SAFETY: the manager is live and the empty identifiers are the
-                // documented form for a keyboard layout.
-                let _ = unsafe {
-                    manager.ActivateProfile(
-                        TF_PROFILETYPE_KEYBOARDLAYOUT,
-                        ENGLISH_LANGID,
-                        &raw const empty,
-                        &raw const empty,
-                        hkl,
-                        TF_IPPMF_FORSESSION,
-                    )
+            WindowsProfileKind::SystemEnglish => {
+                let mut changed = false;
+                let mut bridge_switched = false;
+                if let Some(manager) = manager.as_ref()
+                    && let Some(active) = active_profile(manager)
+                    && !is_native_us_keyboard(&active)
+                {
+                    let active_is_ansi = active.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+                        && active.langid == ENGLISH_LANGID
+                        && active.clsid == AVRO_CLSID
+                        && active.guidProfile == AVRO_ANSI_PROFILE;
+                    let ready = active_is_ansi
+                        || activate_tip_profile(manager, ENGLISH_LANGID, AVRO_ANSI_PROFILE);
+                    if ready && deactivate_ansi_profile(manager) {
+                        changed = true;
+                        bridge_switched = true;
+                    }
+                }
+                if bridge_switched {
+                    return changed;
+                }
+                let mut target_hkl = None;
+                if let Some(manager) = manager.as_ref()
+                    && let Some(profile) = find_native_us_keyboard(manager)
+                {
+                    // SAFETY: the manager is live and the fields come from the
+                    // exact native US keyboard profile record.
+                    if unsafe {
+                        manager
+                            .ActivateProfile(
+                                profile.dwProfileType,
+                                profile.langid,
+                                &raw const profile.clsid,
+                                &raw const profile.guidProfile,
+                                profile.hkl,
+                                ACTIVATION_FLAGS,
+                            )
+                            .is_ok()
+                    } {
+                        changed = true;
+                    }
+                    target_hkl = Some(profile.hkl);
+                }
+                let Some(hkl) = target_hkl
+                    .or_else(|| installed_standard_hkl(ENGLISH_LANGID))
+                    .or_else(|| load_layout(ENGLISH_KLID, ENGLISH_LANGID))
+                else {
+                    return changed;
                 };
+                // A TIP such as Avro ANSI shares the substitute native US HKL,
+                // so the layout alone cannot tell that the TIP is still active.
+                let active_is_native = manager.as_ref().is_some_and(|manager| {
+                    active_profile(manager).is_some_and(|profile| {
+                        is_native_us_keyboard(&profile) && hkl_value(profile.hkl) == hkl_value(hkl)
+                    })
+                });
+                let already_target = active_is_native
+                    && focused_layout(window)
+                        .is_some_and(|current| hkl_value(current) == hkl_value(hkl));
+                if !already_target && post_language(window, hkl) {
+                    changed = true;
+                }
+                changed
             }
-            let already_other = focused_layout(window)
-                .is_some_and(|current| !super::is_bangla_hkl(current.0 as isize));
-            if !already_other && post_language(window, hkl) {
-                changed = true;
-            }
-            changed
         }
     }
 }
@@ -431,6 +610,10 @@ mod imp {
     }
 
     pub(super) fn switch_language(_to_bangla: bool, _bangla_locale: i32) -> bool {
+        false
+    }
+
+    pub(super) fn switch_profile(_kind: avro_ipc::WindowsProfileKind, _bangla_locale: i32) -> bool {
         false
     }
 }

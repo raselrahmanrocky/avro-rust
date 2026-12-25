@@ -26,10 +26,10 @@ use super::display;
 use super::service::{
     TextService, auto_pick_word, caret_outside, chosen_space_word, commit_and_dismiss, commit_plan,
     committed_word_units, empty_replacement_buffer, empty_state_for_tests, fixed_boundary_key,
-    fixed_test_claims_key, is_caret_key, is_dead_key_position, modifier_bits, preview_replacement,
-    shortcut_allowed, variant_from_flag,
+    fixed_test_claims_key, is_caret_key, is_dead_key_position, is_neutral_ascii_symbol,
+    modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag, variant_from_langid,
 };
-use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject};
+use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject, LANGID};
 use crate::key::{self, KeyboardState};
 use crate::plan::CompositionAction;
 
@@ -309,7 +309,11 @@ struct Sink {
     composition_units: u32,
     /// What the document shows, so a test can check the committed text.
     document: String,
+    /// Text the service delivers as synthetic Unicode key events instead of a
+    /// TSF range edit.
+    injected: String,
     state: KeyboardState,
+    pending: Option<key::PendingPunctuation>,
 }
 
 impl Sink {
@@ -326,14 +330,152 @@ impl Sink {
             session,
             composition_units: 0,
             document: String::new(),
+            injected: String::new(),
             state: KeyboardState::default(),
+            pending: None,
         }
     }
 
     /// Whether the sink would claim `vk` in the state it is in, which is the
     /// answer both `OnTestKeyDown` and `OnKeyDown` give.
     fn claims(&self, vk: u32) -> bool {
-        key::claims_key(vk, self.state, self.composition_units > 0, false)
+        self.claims_with(vk, self.state)
+    }
+
+    fn claims_with(&self, vk: u32, state: KeyboardState) -> bool {
+        key::claims_key(vk, state, self.composition_units > 0, false)
+    }
+
+    /// Presses a punctuation or symbol key with its character and keyboard
+    /// state, following the same pending-sequence and atomic commit decisions
+    /// `OnKeyDown` makes.
+    fn press_symbol(&mut self, vk: u32, ch: char, state: KeyboardState) -> bool {
+        if !self.claims_with(vk, state) {
+            return false;
+        }
+        let event = avro_core::KeyEvent {
+            vk,
+            ch: Some(ch),
+            modifiers: state.into(),
+            phase: avro_core::Phase::Down,
+        };
+        if let Some(pending) = self.pending {
+            if let Some(transition) =
+                key::transition_pending_punctuation(pending, vk, Some(ch), state)
+            {
+                match transition {
+                    key::PendingTransition::Extend(next) => {
+                        let edit = self.session.key(event);
+                        let mut plan =
+                            crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
+                        plan.pass_to_host = false;
+                        assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
+                        self.apply(&plan);
+                        self.pending = Some(next);
+                        return true;
+                    }
+                    key::PendingTransition::Complete(next) => {
+                        let edit = self.session.key(event);
+                        let mut plan =
+                            crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
+                        if next.is_none() {
+                            plan.composition = crate::plan::CompositionAction::End;
+                        }
+                        plan.pass_to_host = false;
+                        assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
+                        self.apply(&plan);
+                        if next.is_none() {
+                            self.session.finish_word();
+                        }
+                        self.pending = next;
+                        return true;
+                    }
+                    key::PendingTransition::Continue => {
+                        let edit = self.session.key(event);
+                        let mut plan =
+                            crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
+                        plan.pass_to_host = false;
+                        assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
+                        self.apply(&plan);
+                        self.pending = None;
+                        return true;
+                    }
+                }
+            }
+            if key::starts_word(vk) {
+                self.session.finish_word();
+                self.pending = None;
+            }
+        }
+        let starts_pending = key::starts_pending_punctuation(vk, Some(ch), state);
+        if self.composition_units == 0 && starts_pending.is_none() {
+            let mut sampler = self.session.clone();
+            let edit = sampler.key(event);
+            let text = if edit.insert.is_empty() {
+                ch.to_string()
+            } else {
+                edit.insert
+            };
+            if is_neutral_ascii_symbol(&text) {
+                self.inject(&text);
+            } else {
+                let plan = crate::plan::RangePlan {
+                    erase: 0,
+                    insert: text,
+                    composition: crate::plan::CompositionAction::Transient,
+                    pass_to_host: false,
+                    anchor: true,
+                };
+                assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
+                self.apply(&plan);
+            }
+            self.pending = None;
+            return true;
+        }
+        let ends = key::ends_phonetic_composition(vk, state) && starts_pending.is_none();
+        let mut sampler = self.session.clone();
+        let sampled = sampler.key(event);
+        let symbol_text = if sampled.insert.is_empty() {
+            ch.to_string()
+        } else {
+            sampled.insert
+        };
+        if ends && self.composition_units > 0 && is_neutral_ascii_symbol(&symbol_text) {
+            let end = crate::plan::RangePlan {
+                erase: 0,
+                insert: String::new(),
+                composition: crate::plan::CompositionAction::End,
+                pass_to_host: false,
+                anchor: false,
+            };
+            self.apply(&end);
+            self.inject(&symbol_text);
+            self.session.finish_word();
+            self.pending = None;
+            return true;
+        }
+        let edit = self.session.key(event);
+        let mut plan = crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
+        if ends && self.composition_units > 0 {
+            plan.composition = crate::plan::CompositionAction::End;
+        }
+        plan.pass_to_host = false;
+        assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
+        if self.composition_units == 0 && starts_pending.is_some() {
+            plan.anchor = true;
+        }
+        self.apply(&plan);
+        if ends {
+            self.session.finish_word();
+        }
+        self.pending = starts_pending;
+        true
+    }
+
+    /// Models the service's Unicode key event for a neutral ASCII symbol.
+    fn inject(&mut self, text: &str) {
+        self.injected.push_str(text);
+        self.document.push_str(text);
     }
 
     /// Presses one key the way `OnKeyDown` does, and applies its edit to the
@@ -348,6 +490,30 @@ impl Sink {
         if !self.claims(vk) {
             // The host keeps the key, and the document does not change.
             return false;
+        }
+        if self.pending.is_some() {
+            if vk == 0x20 || vk == 0x0D {
+                let mut edit = self
+                    .session
+                    .key(avro_core::KeyEvent::key(vk, avro_core::Phase::Down));
+                edit.commit = true;
+                edit.composing = false;
+                let mut plan =
+                    crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
+                if vk == 0x20 {
+                    plan.insert.push(' ');
+                    plan.pass_to_host = false;
+                }
+                let pass_to_host = plan.pass_to_host;
+                self.apply(&plan);
+                self.session.finish_word();
+                self.pending = None;
+                return !pass_to_host;
+            }
+            if key::starts_word(vk) {
+                self.session.finish_word();
+                self.pending = None;
+            }
         }
         let mut edit = self
             .session
@@ -399,7 +565,8 @@ impl Sink {
                 .saturating_add(u32::try_from(plan.insert.encode_utf16().count()).unwrap_or(0)),
             crate::plan::CompositionAction::End
             | crate::plan::CompositionAction::Commit
-            | crate::plan::CompositionAction::Clear => 0,
+            | crate::plan::CompositionAction::Clear
+            | crate::plan::CompositionAction::Transient => 0,
             crate::plan::CompositionAction::None => self.composition_units,
         };
         self.document = text;
@@ -451,6 +618,50 @@ fn enter_directly_commits_and_then_belongs_to_the_host() {
 }
 
 #[test]
+fn an_at_sign_commits_the_active_word_with_the_symbol() {
+    let mut sink = Sink::new();
+    for vk in [0x41, 0x4D, 0x49] {
+        assert!(sink.press(vk));
+    }
+    assert_eq!(sink.document, "আমি");
+    assert!(sink.composition_units > 0, "the word is still composing");
+
+    let shifted = KeyboardState {
+        shift: true,
+        ..KeyboardState::default()
+    };
+    assert!(sink.press_symbol(0x32, '@', shifted));
+    assert_eq!(
+        sink.document, "আমি@",
+        "the word stays committed and the symbol follows it"
+    );
+    assert_eq!(
+        sink.injected, "@",
+        "the neutral symbol uses the Unicode key-event path"
+    );
+    assert_eq!(sink.composition_units, 0, "the composition ended");
+    assert!(!sink.session.is_composing());
+}
+
+#[test]
+fn a_standalone_at_sign_uses_the_injected_symbol_path() {
+    let mut sink = Sink::new();
+    for vk in [0x41, 0x4D, 0x41, 0x52] {
+        assert!(sink.press(vk));
+    }
+    assert!(sink.press(0x20));
+    assert_eq!(sink.document, "আমার ");
+    let shifted = KeyboardState {
+        shift: true,
+        ..KeyboardState::default()
+    };
+    assert!(sink.press_symbol(0x32, '@', shifted));
+    assert_eq!(sink.document, "আমার @");
+    assert_eq!(sink.injected, "@");
+    assert_eq!(sink.composition_units, 0);
+}
+
+#[test]
 fn multi_word_typing_keeps_enter_for_the_host() {
     // `amar` Space `nam` Space Enter: two words, then a clean send.
     let mut sink = Sink::new();
@@ -484,18 +695,116 @@ fn a_space_with_nothing_composing_is_typed_by_the_host() {
 
 #[test]
 fn punctuation_commits_and_then_enter_is_the_hosts() {
-    // The same rule after a punctuation boundary: `amar` `.` commits, and the
-    // `Enter` that follows is Telegram's.
+    // A period stays inside the open composition until Space commits the word
+    // and the punctuation together; the following Enter belongs to the host.
     let mut sink = Sink::new();
+    let plain = KeyboardState::default();
     for vk in [0x41, 0x4D, 0x41, 0x52] {
         sink.press(vk);
     }
-    assert!(sink.press(0xBE), "the period boundary");
+    assert!(
+        sink.press_symbol(0xBE, '.', plain),
+        "the period stays in the composition"
+    );
+    assert_eq!(sink.document, "আমার\u{0964}");
+    assert!(
+        sink.composition_units > 0,
+        "a single period waits for its partner"
+    );
+    assert!(sink.session.is_composing());
+
+    assert!(sink.press(0x20), "Space commits the pending punctuation");
+    assert_eq!(sink.document, "আমার\u{0964} ");
     assert_eq!(sink.composition_units, 0, "the composition ended");
     assert!(!sink.session.is_composing());
     let before = sink.document.clone();
     assert!(!sink.press(0x0D), "Enter is the host's");
     assert_eq!(sink.document, before);
+}
+
+#[test]
+fn periods_build_danda_and_double_danda_in_one_composition() {
+    // `.` -> `।` and `..` -> `॥` stay in the same composition so the second
+    // period can still complete the sequence; only a non-partner commits it.
+    let mut sink = Sink::new();
+    let plain = KeyboardState::default();
+
+    assert!(sink.press_symbol(0xBE, '.', plain));
+    assert_eq!(sink.document, "\u{0964}");
+    assert_eq!(sink.composition_units, 1);
+    assert_eq!(sink.pending, Some(key::PendingPunctuation::Dot));
+    assert!(sink.session.is_composing());
+
+    assert!(sink.press_symbol(0xBE, '.', plain));
+    assert_eq!(sink.document, "\u{0965}");
+    assert_eq!(sink.composition_units, 1);
+    assert_eq!(sink.pending, Some(key::PendingPunctuation::Dot));
+    assert!(
+        sink.session.is_composing(),
+        "the double danda kept the composition"
+    );
+
+    assert!(sink.press_symbol(0xBE, '.', plain));
+    assert_eq!(sink.document, ".");
+    assert!(sink.session.is_composing());
+
+    assert!(sink.press(0x20));
+    assert_eq!(sink.document, ". ");
+    assert_eq!(sink.composition_units, 0);
+    assert!(!sink.session.is_composing());
+}
+
+#[test]
+fn every_punctuation_and_symbol_key_is_claimed_and_swallowed() {
+    let plain = KeyboardState::default();
+    let shifted = KeyboardState {
+        shift: true,
+        ..plain
+    };
+    const SHIFTED_DIGITS: [char; 10] = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
+    let mut cases: Vec<(u32, char, KeyboardState)> = vec![
+        (0xBA, ';', plain),
+        (0xBB, '=', plain),
+        (0xBC, ',', plain),
+        (0xBD, '-', plain),
+        (0xBE, '.', plain),
+        (0xBF, '/', plain),
+        (0xC0, '`', plain),
+        (0xDB, '[', plain),
+        (0xDC, '\\', plain),
+        (0xDD, ']', plain),
+        (0xDE, '\'', plain),
+        (0xE2, '\\', plain),
+        (0x6A, '*', plain),
+        (0x6B, '+', plain),
+        (0x6C, ',', plain),
+        (0x6D, '-', plain),
+        (0x6E, '.', plain),
+        (0x6F, '/', plain),
+        (0xBA, ':', shifted),
+        (0xBB, '+', shifted),
+        (0xBC, '<', shifted),
+        (0xBD, '_', shifted),
+        (0xBE, '>', shifted),
+        (0xBF, '?', shifted),
+        (0xC0, '~', shifted),
+        (0xDB, '{', shifted),
+        (0xDC, '|', shifted),
+        (0xDD, '}', shifted),
+        (0xDE, '"', shifted),
+        (0xE2, '|', shifted),
+    ];
+    for (offset, ch) in SHIFTED_DIGITS.into_iter().enumerate() {
+        cases.push((0x30 + offset as u32, ch, shifted));
+    }
+    for (vk, ch, state) in cases {
+        let mut sink = Sink::new();
+        assert!(sink.claims_with(vk, state), "{vk:#x} must be claimed");
+        assert!(
+            sink.press_symbol(vk, ch, state),
+            "{vk:#x} must be swallowed"
+        );
+    }
 }
 
 #[test]
@@ -1114,6 +1423,19 @@ fn a_published_flag_is_an_integer_variant() {
         assert_eq!(kind, VT_I4, "{value}");
         assert_eq!(flag, expected, "{value}");
     }
+}
+
+#[test]
+fn a_language_property_is_an_integer_variant() {
+    let variant = variant_from_langid(LANGID);
+    // SAFETY: the variant was just built by the function under test.
+    let (kind, langid) = unsafe {
+        let inner = &*variant.Anonymous.Anonymous;
+        (inner.vt, inner.Anonymous.lVal)
+    };
+    assert_eq!(kind, VT_I4);
+    assert_eq!(langid, i32::from(LANGID));
+    assert_eq!(langid, 0x0845);
 }
 
 #[test]

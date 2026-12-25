@@ -197,9 +197,26 @@ mod tests {
     #[test]
     fn a_fixed_layout_config_reaches_the_hook_session() {
         let dir = folder("session");
+        // Point at an explicit legacy Bijoy document so an installed studio
+        // preset sharing the display name cannot change what this test loads.
+        let layout_path = dir.join("legacy-bijoy.json");
+        fs::write(
+            &layout_path,
+            avro_config::shipped_layout_document("Bijoy Layout").expect("legacy Bijoy is shipped"),
+        )
+        .unwrap();
+        let root = serde_json::json!({
+            "config": {
+                "fixed_layouts": {
+                    "layout_id": "Bijoy Layout",
+                    "style": "old",
+                    "custom_layout_path": layout_path.to_string_lossy()
+                }
+            }
+        });
         fs::write(
             dir.join(SETTINGS_FILE),
-            r#"{"config": {"fixed_layouts": {"layout_id": "Bijoy Layout", "style": "old"}}}"#,
+            serde_json::to_string(&root).unwrap(),
         )
         .unwrap();
         let store = HookStore::default();

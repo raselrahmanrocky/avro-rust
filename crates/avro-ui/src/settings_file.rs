@@ -1,9 +1,9 @@
-//! The 36 options the "Customize Avro Keyboard" dialog edits, in the shell's
+//! The 37 options the "Customize Avro Keyboard" dialog edits, in the shell's
 //! settings file.
 //!
 //! The options live in `%APPDATA%\Avro\settings.json`, under the `dialog` key,
 //! beside the Top Bar's own `topbar` key, the typed `config` object and the
-//! card's `theme`. A save replaces `dialog` with the 36 current fields and
+//! card's `theme`. A save replaces `dialog` with the 37 current fields and
 //! merges them into the typed `config` object (which also carries fields the
 //! dialog does not expose, such as the fixed-layout id and fonts), bumps the
 //! config version and publishes it through [`avro_ipc`] so TSF sessions and the
@@ -19,7 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use avro_config::AvroConfig;
+use avro_config::{AvroConfig, EnabledProfilesConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -31,7 +31,7 @@ const ANSI_ENCODING_KEY: &str = "ansi_encoding";
 const UI_MODE_KEY: &str = "ui_mode";
 
 /// The number of options in [`AvroSettingsState`].
-pub const FIELD_COUNT: usize = 36;
+pub const FIELD_COUNT: usize = 37;
 
 /// The top-level key holding the typed configuration object.
 const CONFIG_KEY: &str = "config";
@@ -122,6 +122,8 @@ pub struct AvroSettingsState {
     /// Mode switching scope: 0 global, 1 per application window.
     #[serde(alias = "mode_switch_scope")]
     pub mode_switch_scope_idx: i32,
+    /// Which Avro language-bar profiles are dynamically enabled while the app runs.
+    pub enabled_profiles: EnabledProfilesConfig,
     /// Whether hotkeys are shown on the Top Bar's menus.
     pub show_hotkeys_on_menu: bool,
     /// Whether ANSI mode shows a warning.
@@ -173,6 +175,7 @@ impl Default for AvroSettingsState {
             enable_bangla_in_numpad: true,
             output_as_ansi: false,
             mode_switch_scope_idx: 0,
+            enabled_profiles: EnabledProfilesConfig::default(),
             show_hotkeys_on_menu: false,
             show_ansi_warning: false,
             enable_ctrl_alt_v_unicode: true,
@@ -630,6 +633,7 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         &["mode_switch_scope_idx", "mode_switch_scope"],
         SCOPE_CHOICES,
     );
+    copy_enabled_profiles(dialog, &mut fields);
     copy_bool(
         dialog,
         &mut fields,
@@ -722,6 +726,21 @@ fn first<'a>(dialog: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value>
 fn copy_bool(dialog: &Map<String, Value>, out: &mut Map<String, Value>, name: &str, keys: &[&str]) {
     if let Some(value) = first(dialog, keys).and_then(Value::as_bool) {
         out.insert(String::from(name), Value::Bool(value));
+    }
+}
+
+fn copy_enabled_profiles(dialog: &Map<String, Value>, out: &mut Map<String, Value>) {
+    let Some(nested) = dialog.get("enabled_profiles").and_then(Value::as_object) else {
+        return;
+    };
+    let mut profiles = Map::new();
+    for key in ["phonetic", "fixed", "ansi"] {
+        if let Some(value) = nested.get(key).and_then(Value::as_bool) {
+            profiles.insert(String::from(key), Value::Bool(value));
+        }
+    }
+    if !profiles.is_empty() {
+        out.insert(String::from("enabled_profiles"), Value::Object(profiles));
     }
 }
 
@@ -838,6 +857,11 @@ pub(crate) mod tests {
             enable_bangla_in_numpad: false,
             output_as_ansi: true,
             mode_switch_scope_idx: 1,
+            enabled_profiles: EnabledProfilesConfig {
+                phonetic: false,
+                fixed: false,
+                ansi: false,
+            },
             show_hotkeys_on_menu: true,
             show_ansi_warning: true,
             enable_ctrl_alt_v_unicode: false,
@@ -894,6 +918,10 @@ pub(crate) mod tests {
         assert_eq!(config["interface"]["top_bar_visible"], false);
         assert_eq!(config["hotkeys"]["show_hide_top_bar"], "CTRL+ALT+H");
         assert_eq!(value[KEY]["input_backend_mode"], 2);
+        assert_eq!(
+            config["enabled_profiles"],
+            json!({"phonetic": false, "fixed": false, "ansi": false})
+        );
         assert_eq!(load(&path).input_backend_mode, 2);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -908,6 +936,7 @@ pub(crate) mod tests {
             r#"{"config": {
                 "general": {"input_backend_mode": "force_tsf"},
                 "locale": {"mode_switch_scope": "per_application"},
+                "enabled_profiles": {"fixed": false},
                 "phonetic": {"suggestion_mode": "classic_only"}
             }}"#,
         )
@@ -915,6 +944,9 @@ pub(crate) mod tests {
         let loaded = load(&path);
         assert_eq!(loaded.input_backend_mode, 1);
         assert_eq!(loaded.mode_switch_scope_idx, 1);
+        assert!(loaded.enabled_profiles.phonetic);
+        assert!(!loaded.enabled_profiles.fixed);
+        assert!(loaded.enabled_profiles.ansi);
         assert_eq!(loaded.phonetic_suggestion_mode, 2);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -976,6 +1008,9 @@ pub(crate) mod tests {
         assert!(defaults.enable_bangla_in_numpad);
         assert!(!defaults.output_as_ansi);
         assert_eq!(defaults.mode_switch_scope_idx, 0);
+        assert!(defaults.enabled_profiles.phonetic);
+        assert!(defaults.enabled_profiles.fixed);
+        assert!(defaults.enabled_profiles.ansi);
         assert!(!defaults.show_hotkeys_on_menu);
         assert!(!defaults.show_ansi_warning);
         assert!(defaults.enable_ctrl_alt_v_unicode);

@@ -127,6 +127,14 @@ pub mod shell_options;
 #[cfg(feature = "settings-file")]
 pub mod locale_sync;
 
+/// Dynamic access to `input.dll!InstallLayoutOrTip` for language-bar tips.
+#[cfg(feature = "settings-file")]
+pub mod input_dll;
+
+/// Keyman-style dynamic registration and teardown of Avro's TSF profiles.
+#[cfg(feature = "settings-file")]
+pub mod tsf_lifecycle;
+
 /// Applies the Settings dialog's options to Windows where the option lives
 /// outside a window: the autostart entry and the input-language switch.
 #[cfg(feature = "settings-file")]

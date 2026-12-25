@@ -8,6 +8,18 @@
 //!
 //! On non-Windows targets the same API is backed by an in-process atomic so
 //! the workspace builds and tests everywhere.
+//!
+//! The crate also carries the length-prefixed JSON protocol and Named Pipe
+//! transport used to synchronise the Top Bar with the TSF profiles.
+
+pub mod pipe;
+pub mod protocol;
+
+pub use pipe::{PIPE_NAME, PipeClient, PipeReader, PipeServer, PipeWriter};
+pub use protocol::{
+    IpcMessage, KeyboardLayout, OutputMode, WindowsProfileKind, apply_activated_profile,
+    encode_frame, read_message, resolve_target_profile, write_message,
+};
 
 /// Name of the shared-memory page carrying the config version.
 pub const MAPPING_NAME: &str = "Local\\AvroConfigSync";

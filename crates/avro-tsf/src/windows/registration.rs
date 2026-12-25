@@ -5,20 +5,23 @@
 //! 1. the COM class, below `Software\Classes\CLSID\{...}\InprocServer32`;
 //! 2. the categories the text framework asks about when it looks for a
 //!    keyboard TIP, below `SOFTWARE\Microsoft\CTF\TIP\{...}\Category`;
-//! 3. the language profile below `...\LanguageProfile\0x0845\{...}`, whose
-//!    `Enable` value is what the Windows input indicator reads.
+//! 3. the language profiles, which only an elevated process can define. The
+//!    installer registers Avro's three profiles disabled; `tsf_lifecycle`
+//!    enables the selected ones and adds their language-list tips while the
+//!    app runs, then disables them and removes the tips on exit. Defining the
+//!    profiles at install time is what lets the unprivileged app toggle them
+//!    without administrator elevation.
 //!
-//! All three go to `HKEY_LOCAL_MACHINE` when the process is elevated and to
-//! `HKEY_CURRENT_USER` otherwise. Settings only offers a text service whose
-//! machine-wide registration exists, so a normal installation runs
+//! All registry writes go to `HKEY_LOCAL_MACHINE` when the process is elevated
+//! and to `HKEY_CURRENT_USER` otherwise. Settings only offers a text service
+//! whose machine-wide registration exists, so a normal installation runs
 //! `regsvr32` once with administrator rights. The per-user fallback keeps the
 //! COM class loadable and is also what a second, unprivileged registration
 //! writes.
 //!
-//! The TSF profile-manager and category-manager APIs are called as well, so a
-//! running text framework picks the profile up immediately instead of at the
-//! next sign-in. Writing the keys first means a machine where the API refuses
-//! still gets a usable profile after the next session.
+//! The TSF category-manager and profile-manager APIs are called as well, so a
+//! running text framework picks the service up immediately instead of at the
+//! next sign-in.
 
 use std::path::{Path, PathBuf};
 
@@ -47,10 +50,10 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::core::{Error, GUID, HRESULT, IUnknown, PCWSTR, Result, w};
 
-use super::{CLSID, CLSID_STRING, LANGID, PROFILE, PROFILE_STRING};
+use super::profiles::PROFILES;
+use super::{CLSID, CLSID_STRING};
 
 const CLASS_DESCRIPTION: &str = "Avro Bengali";
-const PROFILE_DESCRIPTION: &str = "Avro Bengali (Avro Phonetic)";
 
 /// The machine class hive, which is what Settings reads.
 const MACHINE_CLASSES: &str = "SOFTWARE\\Classes";
@@ -155,10 +158,16 @@ impl Hive {
         format!("{}\\TIP\\{CLSID_STRING}", self.ctf)
     }
 
-    /// The language-profile key of this class.
+    /// The language-profile key of this class's default Bengali profile.
+    #[cfg(test)]
     fn profile_path(&self) -> String {
+        self.profile_path_for(super::LANGID, super::PROFILE_STRING)
+    }
+
+    /// The language-profile key for one registered profile.
+    fn profile_path_for(&self, langid: u16, guid_string: &str) -> String {
         format!(
-            "{}\\LanguageProfile\\0x{LANGID:08X}\\{PROFILE_STRING}",
+            "{}\\LanguageProfile\\0x{langid:08X}\\{guid_string}",
             self.tip_path()
         )
     }
@@ -331,9 +340,11 @@ fn remove_stale_icon_values() -> Result<()> {
         &[Hive::user()]
     };
     for hive in hives {
-        let profile = hive.profile_path();
-        delete_value(hive.root, &profile, "IconFile")?;
-        delete_value(hive.root, &profile, "IconIndex")?;
+        for profile in PROFILES {
+            let key = hive.profile_path_for(profile.langid, profile.guid_string);
+            delete_value(hive.root, &key, "IconFile")?;
+            delete_value(hive.root, &key, "IconIndex")?;
+        }
     }
     Ok(())
 }
@@ -452,7 +463,47 @@ fn category_string(category: &GUID) -> String {
     )
 }
 
-/// Writes everything and tells the running text framework about it.
+/// Defines Avro's three profiles disabled so the unprivileged host can
+/// enable selected ones and install their language-list tips per user.
+fn register_profiles_disabled() {
+    let icon: Vec<u16> = Vec::new();
+    // SAFETY: the US layout is a system layout; the call only adds a
+    // reference to it.
+    let Ok(substitute) = (unsafe { LoadKeyboardLayoutW(US_LAYOUT, KLF_NOTELLSHELL) }) else {
+        return;
+    };
+    let Ok(manager) = profile_manager() else {
+        return;
+    };
+    let api = profiles().ok();
+    for profile in PROFILES {
+        let description: Vec<u16> = profile.description.encode_utf16().collect();
+        // SAFETY: the class/profile ids and strings are live for the call; the
+        // empty icon path selects Windows's built-in indicator.
+        let _ = unsafe {
+            manager.RegisterProfile(
+                &CLSID,
+                profile.langid,
+                &profile.guid,
+                &description,
+                &icon,
+                u32::MAX,
+                substitute,
+                0,
+                false,
+                0,
+            )
+        };
+        if let Some(api) = api.as_ref() {
+            // SAFETY: the profile identifiers are the exact registered tuple.
+            let _ =
+                unsafe { api.EnableLanguageProfile(&CLSID, profile.langid, &profile.guid, false) };
+        }
+    }
+}
+
+/// Writes the class, category and disabled profile registration and tells the
+/// running text framework about it.
 pub(super) fn register() -> Result<()> {
     let dll = module_path()?;
     let hive = registration_hive();
@@ -460,7 +511,10 @@ pub(super) fn register() -> Result<()> {
 
     let Ok(_com) = Com::init() else {
         // The keys above are enough for the next session.
-        return Ok(());
+        if wrote_keys {
+            return Ok(());
+        }
+        return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
     };
 
     if let Ok(categories) = category_manager() {
@@ -472,69 +526,23 @@ pub(super) fn register() -> Result<()> {
         }
     }
 
-    let description: Vec<u16> = PROFILE_DESCRIPTION.encode_utf16().collect();
-    // An empty icon path makes the Windows language flyout use its built-in
-    // Bengali indicator. The sentinel index leaves the choice of the native
-    // frame to Windows, matching the behaviour of other Bengali text services.
-    let icon: Vec<u16> = Vec::new();
-    // SAFETY: the US layout is a system layout; the call only adds a
-    // reference to it.
-    let substitute = unsafe { LoadKeyboardLayoutW(US_LAYOUT, KLF_NOTELLSHELL) }.ok();
-    if let (Ok(manager), Some(substitute)) = (profile_manager(), substitute) {
-        // The profile is what the input indicator lists. Registering it also
-        // writes the `LanguageProfile` keys, so the keys are only written by
-        // hand when the manager is unavailable.
-        let registered = unsafe {
-            manager.RegisterProfile(
-                &CLSID,
-                LANGID,
-                &PROFILE,
-                &description,
-                &icon,
-                u32::MAX,
-                substitute,
-                0,
-                true,
-                0,
-            )
-        };
-        if let Err(error) = registered {
+    match profiles() {
+        Ok(profiles) => {
+            // SAFETY: the class id names this module's in-process COM server.
+            let registered = unsafe { profiles.Register(&CLSID) };
+            if let Err(error) = registered {
+                if !wrote_keys {
+                    return Err(error);
+                }
+            }
+        }
+        Err(error) => {
             if !wrote_keys {
                 return Err(error);
             }
         }
-    } else if !wrote_keys {
-        return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
     }
-
-    let profiles = profiles()?;
-    // SAFETY: the class id names this module's in-process COM server.
-    unsafe {
-        let _ = profiles.Register(&CLSID);
-    }
-    // SAFETY: the pointers name constants in this module.
-    unsafe {
-        let _ = profiles.EnableLanguageProfile(&CLSID, LANGID, &PROFILE, true);
-    }
-    // Make Avro the persisted default profile for Bengali. This does not
-    // disable other registered IMEs, and a user can still select one of them
-    // manually.
-    unsafe {
-        profiles.SetDefaultLanguageProfile(LANGID, &CLSID, &PROFILE)?;
-    }
-    let mut default_clsid = GUID::from_u128(0);
-    let mut default_profile = GUID::from_u128(0);
-    unsafe {
-        profiles.GetDefaultLanguageProfile(
-            LANGID,
-            &GUID_TFCAT_TIP_KEYBOARD,
-            &mut default_clsid,
-            &mut default_profile,
-        )?;
-    }
-    if default_clsid != CLSID || default_profile != PROFILE {
-        return Err(Error::from_hresult(windows::Win32::Foundation::E_FAIL));
-    }
+    register_profiles_disabled();
     remove_stale_icon_values()?;
     Ok(())
 }
@@ -550,9 +558,11 @@ pub(super) fn unregister() -> Result<()> {
     }
     if let Ok(_com) = Com::init() {
         if let Ok(manager) = profile_manager() {
-            // SAFETY: the pointers name constants in this module.
-            unsafe {
-                let _ = manager.UnregisterProfile(&CLSID, LANGID, &PROFILE, 0);
+            for profile in PROFILES {
+                // SAFETY: the pointers name constants in this module.
+                unsafe {
+                    let _ = manager.UnregisterProfile(&CLSID, profile.langid, &profile.guid, 0);
+                }
             }
         }
         if let Ok(categories) = category_manager() {
@@ -564,9 +574,14 @@ pub(super) fn unregister() -> Result<()> {
             }
         }
         if let Ok(profiles) = profiles() {
-            // SAFETY: the pointers name constants in this module.
+            for profile in PROFILES {
+                // SAFETY: the pointers name constants in this module.
+                unsafe {
+                    let _ = profiles.RemoveLanguageProfile(&CLSID, profile.langid, &profile.guid);
+                }
+            }
+            // SAFETY: the class id names this module's in-process COM server.
             unsafe {
-                let _ = profiles.RemoveLanguageProfile(&CLSID, LANGID, &PROFILE);
                 let _ = profiles.Unregister(&CLSID);
             }
         }

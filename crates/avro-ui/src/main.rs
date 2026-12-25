@@ -19,6 +19,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::rc::Rc;
+#[cfg(windows)]
+use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use avro_ui::settings::{self, SettingsWindow};
 use avro_ui::topbar::AvroTopBarController;
@@ -67,6 +71,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The Top Bar host: one bar window, tray icon, hook and lazy Settings dialog.
 fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
+    #[cfg(windows)]
+    let instance = SingleInstanceGuard::acquire();
+    #[cfg(windows)]
+    if instance.already_running {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let lifecycle = LifecycleGuard::install();
+
     avro_ui::layouts::ensure_defaults();
     let controller = Rc::new(AvroTopBarController::new()?);
 
@@ -106,6 +119,10 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
             let _ = avro_ui::settings_file::save(path, &startup);
         }
     }
+
+    // Register only the language-bar profiles the user enabled. The same
+    // pass removes profiles left behind by an earlier crash.
+    let _ = avro_ui::tsf_lifecycle::reconcile_profiles(&startup.enabled_profiles);
 
     // The low-level hook is the fallback input backend (and the only backend in
     // "Low-Level Hook only" mode). It reloads the config file whenever a newer
@@ -189,12 +206,18 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     } else {
         controller.run()
     };
+    #[cfg(windows)]
+    cleanup_tsf_profiles();
+    #[cfg(windows)]
+    drop(lifecycle);
     drop(tray);
     #[cfg(windows)]
     drop(hook);
     #[cfg(windows)]
     drop(hook_candidates);
     drop(shell);
+    #[cfg(windows)]
+    drop(instance);
     result
 }
 
@@ -378,4 +401,305 @@ fn open_settings_page(args: &[String]) -> Option<i32> {
         .and_then(|value| value.parse::<i32>().ok())
         .unwrap_or_default();
     Some(page.clamp(0, 6))
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateMutexW(
+        attributes: *const core::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> isize;
+    fn GetLastError() -> u32;
+    fn CloseHandle(handle: isize) -> i32;
+    fn GetModuleHandleW(name: *const u16) -> isize;
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn RegisterClassW(class: *const LifecycleWndClassW) -> u16;
+    fn UnregisterClassW(class_name: *const u16, instance: isize) -> i32;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: isize,
+        menu: isize,
+        instance: isize,
+        parameter: *mut core::ffi::c_void,
+    ) -> isize;
+    fn DefWindowProcW(window: isize, message: u32, wparam: usize, lparam: isize) -> isize;
+    fn DestroyWindow(window: isize) -> i32;
+    fn PostMessageW(window: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn SetConsoleCtrlHandler(
+        handler: Option<unsafe extern "system" fn(u32) -> i32>,
+        add: i32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct LifecycleWndClassW {
+    style: u32,
+    wnd_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
+    cls_extra: i32,
+    wnd_extra: i32,
+    instance: isize,
+    icon: isize,
+    cursor: isize,
+    background: isize,
+    menu_name: *const u16,
+    class_name: *const u16,
+}
+
+#[cfg(windows)]
+static TSF_CLEANUP_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(windows)]
+static TSF_CLEANED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static LIFECYCLE_HWND: AtomicIsize = AtomicIsize::new(0);
+
+#[cfg(windows)]
+const LIFECYCLE_EXIT_MESSAGE: u32 = 0x8000 + 0x20;
+#[cfg(windows)]
+const LIFECYCLE_CLASS_NAME: &str = "AvroKeyboardLifecycleWindow";
+
+#[cfg(windows)]
+struct SingleInstanceGuard {
+    handle: isize,
+    already_running: bool,
+}
+
+#[cfg(windows)]
+impl SingleInstanceGuard {
+    fn acquire() -> Self {
+        let name: Vec<u16> = "Global\\AvroKeyboardSingleInstanceMutex"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: the name is NUL-terminated for the call and the attributes
+        // pointer is intentionally null for the default security descriptor.
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle == 0 {
+            return Self {
+                handle: 0,
+                already_running: false,
+            };
+        }
+        // SAFETY: GetLastError reports the result of the CreateMutexW call.
+        let already_running = unsafe { GetLastError() } == 183;
+        if already_running {
+            // SAFETY: the handle came from CreateMutexW and is closed once.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Self {
+                handle: 0,
+                already_running: true,
+            };
+        }
+        Self {
+            handle,
+            already_running: false,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            // SAFETY: the handle came from CreateMutexW and is closed once.
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn cleanup_lock() -> std::sync::MutexGuard<'static, ()> {
+    TSF_CLEANUP_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+#[cfg(windows)]
+fn cleanup_tsf_profiles() {
+    let _guard = cleanup_lock();
+    if TSF_CLEANED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = avro_ui::tsf_lifecycle::switch_to_native_us_keyboard();
+    let _ = avro_ui::tsf_lifecycle::unregister_all_avro_profiles();
+}
+
+#[cfg(windows)]
+fn restore_tsf_profiles_after_cancelled_shutdown() {
+    let _guard = cleanup_lock();
+    TSF_CLEANED.store(false, Ordering::SeqCst);
+    let config = avro_ui::topbar::settings_file()
+        .as_deref()
+        .map(avro_ui::settings_file::load)
+        .unwrap_or_default()
+        .enabled_profiles;
+    let _ = avro_ui::tsf_lifecycle::reconcile_profiles(&config);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn lifecycle_window_proc(
+    window: isize,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    match message {
+        // 0x0011 WM_QUERYENDSESSION, 0x0016 WM_ENDSESSION.
+        0x0011 => {
+            cleanup_tsf_profiles();
+            1
+        }
+        0x0016 => {
+            if wparam != 0 {
+                cleanup_tsf_profiles();
+                let _ = slint::quit_event_loop();
+            } else {
+                restore_tsf_profiles_after_cancelled_shutdown();
+            }
+            0
+        }
+        LIFECYCLE_EXIT_MESSAGE => {
+            cleanup_tsf_profiles();
+            let _ = slint::quit_event_loop();
+            0
+        }
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
+    match ctrl_type {
+        // CTRL_C_EVENT, CTRL_BREAK_EVENT.
+        0 | 1 => {
+            let window = LIFECYCLE_HWND.load(Ordering::SeqCst);
+            if window != 0 && unsafe { PostMessageW(window, LIFECYCLE_EXIT_MESSAGE, 0, 0) } != 0 {
+                return 1;
+            }
+            cleanup_tsf_profiles();
+            let _ = slint::quit_event_loop();
+            1
+        }
+        // CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT.
+        _ => {
+            cleanup_tsf_profiles();
+            let _ = slint::quit_event_loop();
+            1
+        }
+    }
+}
+
+#[cfg(windows)]
+struct LifecycleGuard {
+    window: isize,
+    handler_installed: bool,
+}
+
+#[cfg(windows)]
+impl LifecycleGuard {
+    fn install() -> Self {
+        let class_name: Vec<u16> = LIFECYCLE_CLASS_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let window_name: Vec<u16> = "Avro Keyboard Lifecycle"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: a null name asks for this executable's module handle.
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let class = LifecycleWndClassW {
+            style: 0,
+            wnd_proc: Some(lifecycle_window_proc),
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance,
+            icon: 0,
+            cursor: 0,
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: class_name.as_ptr(),
+        };
+        // SAFETY: the class structure and its string are live for the call.
+        let registered = unsafe { RegisterClassW(&raw const class) };
+        let window = if registered != 0 {
+            // WS_OVERLAPPEDWINDOW, never shown: a top-level window receives
+            // WM_QUERYENDSESSION / WM_ENDSESSION broadcasts.
+            const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+            // SAFETY: the class is registered and the strings are live.
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class_name.as_ptr(),
+                    window_name.as_ptr(),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    instance,
+                    std::ptr::null_mut(),
+                )
+            }
+        } else {
+            0
+        };
+        if window != 0 {
+            LIFECYCLE_HWND.store(window, Ordering::SeqCst);
+        }
+        // SAFETY: the handler is a plain function with the documented
+        // signature and remains valid for the process lifetime.
+        let handler_installed =
+            unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), 1) } != 0;
+        Self {
+            window,
+            handler_installed,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for LifecycleGuard {
+    fn drop(&mut self) {
+        if self.handler_installed {
+            // SAFETY: unregistering the handler installed in `install`.
+            unsafe {
+                let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), 0);
+            }
+        }
+        cleanup_tsf_profiles();
+        if self.window != 0 {
+            LIFECYCLE_HWND.store(0, Ordering::SeqCst);
+            // SAFETY: the window came from CreateWindowExW and is destroyed
+            // once after its message loop has ended.
+            unsafe {
+                let _ = DestroyWindow(self.window);
+                let class_name: Vec<u16> = LIFECYCLE_CLASS_NAME
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let instance = GetModuleHandleW(std::ptr::null());
+                let _ = UnregisterClassW(class_name.as_ptr(), instance);
+            }
+        }
+    }
 }

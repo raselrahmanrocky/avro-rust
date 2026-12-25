@@ -25,6 +25,7 @@ use crate::topbar_hint::{HINT_HIDE_PAUSE_MS, HINT_PAUSE_MS, HintWindow};
 use crate::topbar_position::{self, BarPosition, TopBarSettings};
 use crate::topbar_state::TopBarState;
 use crate::window_mode::WindowModes;
+use avro_ipc::{IpcMessage, PipeServer, WindowsProfileKind};
 use slint::{ComponentHandle, PhysicalPosition, SharedString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -119,6 +120,8 @@ const IDLE_FADE_AFTER: Duration = Duration::from_secs(5);
 const MENU_POLL_TICK: Duration = Duration::from_millis(20);
 /// How often per-window mode memory checks the foreground window.
 const PER_WINDOW_TICK: Duration = Duration::from_millis(100);
+/// How long a programmatic profile switch ignores intermediate activation echoes.
+const PROFILE_SWITCH_SETTLE_MS: u64 = 1200;
 /// How often the visible idle bar looks for a foreground/pointer change.
 const IDLE_TICK: Duration = Duration::from_millis(250);
 
@@ -151,6 +154,68 @@ struct TransparencyLoop {
     locale_follow: Rc<Cell<bool>>,
     visible: Rc<Cell<bool>>,
     generation: Rc<Cell<u64>>,
+    ipc: Rc<IpcBridge>,
+}
+
+/// Shared state of the Named Pipe bridge to the TSF text service.
+struct IpcBridge {
+    server: RefCell<Option<PipeServer>>,
+    timer: RefCell<Option<slint::Timer>>,
+    seq: Cell<u64>,
+    applying_remote: Cell<bool>,
+    last_profile: Cell<Option<WindowsProfileKind>>,
+    pending_profile: Cell<Option<(WindowsProfileKind, Instant)>>,
+}
+
+impl IpcBridge {
+    fn next_seq(&self) -> u64 {
+        let seq = self.seq.get().saturating_add(1);
+        self.seq.set(seq);
+        seq
+    }
+}
+
+impl Default for IpcBridge {
+    fn default() -> Self {
+        Self {
+            server: RefCell::new(None),
+            timer: RefCell::new(None),
+            seq: Cell::new(0),
+            applying_remote: Cell::new(false),
+            last_profile: Cell::new(None),
+            pending_profile: Cell::new(None),
+        }
+    }
+}
+
+/// Sends the bar's current engine state to every connected TSF process.
+fn broadcast_topbar_state(state: &Rc<RefCell<TopBarState>>, ipc: &Rc<IpcBridge>) {
+    if ipc.applying_remote.get() {
+        return;
+    }
+    let server = ipc.server.borrow();
+    let Some(server) = server.as_ref() else {
+        return;
+    };
+    let (output_mode, keyboard_layout, target_profile) = {
+        let state = state.borrow();
+        let output_mode = state.engine_output_mode();
+        let keyboard_layout = state.engine_keyboard_layout();
+        (
+            output_mode,
+            keyboard_layout,
+            avro_ipc::resolve_target_profile(output_mode, keyboard_layout),
+        )
+    };
+    let seq_id = ipc.next_seq();
+    let _ =
+        crate::tsf_lifecycle::set_ansi_tip_visible(target_profile == WindowsProfileKind::AvroAnsi);
+    let _ = server.broadcast(&IpcMessage::SetEngineStateFromUi {
+        seq_id,
+        output_mode,
+        keyboard_layout,
+        target_profile,
+    });
 }
 
 /// When the next fade/activity tick is due.
@@ -205,6 +270,7 @@ fn schedule_transparency_tick(parts: TransparencyLoop, token: u64, delay: Durati
             &parts.window_modes,
             &parts.locale_follower,
             parts.locale_follow.get(),
+            &parts.ipc,
         );
         if !parts.visible.get() || parts.generation.get() != token {
             return;
@@ -338,10 +404,19 @@ fn sync_locale_from_windows(
     modes: &Rc<RefCell<WindowModes>>,
     follower: &Rc<RefCell<LocaleFollower>>,
     enabled: bool,
+    ipc: &Rc<IpcBridge>,
 ) {
     let current_mode = ui.get_is_bangla();
     let now = Instant::now();
-    if !enabled {
+    // An app running the TSF service reports profile changes over IPC; its
+    // substitute layout would make keyboard-layout polling disagree.
+    let tsf_owns_foreground = crate::window_mode::foreground_process_id().is_some_and(|pid| {
+        ipc.server
+            .borrow()
+            .as_ref()
+            .is_some_and(|server| server.client_pids().contains(&pid))
+    });
+    if !enabled || tsf_owns_foreground {
         // Clear any pending candidate while the option is off.
         let _ = follower.borrow_mut().observe(None, current_mode, now);
         return;
@@ -589,6 +664,8 @@ pub struct AvroTopBarController {
     locale_follower: Rc<RefCell<LocaleFollower>>,
     /// Whether "Automatically change Input Locale/Input Language" is on.
     locale_follow: Rc<Cell<bool>>,
+    /// The Named Pipe bridge to the TSF text service.
+    ipc: Rc<IpcBridge>,
 }
 
 impl AvroTopBarController {
@@ -652,6 +729,7 @@ impl AvroTopBarController {
             window_modes: Rc::new(RefCell::new(WindowModes::default())),
             locale_follower: Rc::new(RefCell::new(LocaleFollower::default())),
             locale_follow: Rc::new(Cell::new(false)),
+            ipc: Rc::new(IpcBridge::default()),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
@@ -681,6 +759,7 @@ impl AvroTopBarController {
             locale_follow: Rc::clone(&self.locale_follow),
             visible: Rc::clone(&self.transparency_visible),
             generation: Rc::clone(&self.transparency_generation),
+            ipc: Rc::clone(&self.ipc),
         }
     }
 
@@ -722,6 +801,166 @@ impl AvroTopBarController {
     pub fn set_state(&self, state: TopBarState) {
         *self.state.borrow_mut() = state;
         self.push_state();
+    }
+
+    /// The Windows input profile matching the bar's current mode and layout.
+    #[must_use]
+    pub fn target_profile(&self) -> WindowsProfileKind {
+        self.state.borrow().target_profile()
+    }
+
+    /// Whether the bar is currently applying a profile change from Windows.
+    #[must_use]
+    pub fn is_applying_remote(&self) -> bool {
+        self.ipc.applying_remote.get()
+    }
+
+    /// Starts the Named Pipe server that synchronises with the TSF service.
+    pub fn start_ipc_sync(self: &Rc<Self>) {
+        if self.ipc.server.borrow().is_some() {
+            return;
+        }
+        let Ok(server) = PipeServer::start() else {
+            return;
+        };
+        *self.ipc.server.borrow_mut() = Some(server);
+        let weak = Rc::downgrade(self);
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(50),
+            move || {
+                if let Some(controller) = weak.upgrade() {
+                    controller.poll_ipc();
+                }
+            },
+        );
+        self.ipc.timer.borrow_mut().replace(timer);
+        self.broadcast_engine_state();
+    }
+
+    /// Broadcasts the bar's current mode, layout and target profile.
+    fn broadcast_engine_state(&self) {
+        broadcast_topbar_state(&self.state, &self.ipc);
+    }
+
+    /// Drains messages received from the TSF service.
+    fn poll_ipc(&self) {
+        let mut incoming = Vec::new();
+        {
+            let server = self.ipc.server.borrow();
+            let Some(server) = server.as_ref() else {
+                return;
+            };
+            while let Some(message) = server.try_recv() {
+                incoming.push(message);
+            }
+        }
+        for message in incoming {
+            self.handle_ipc_message(message);
+        }
+    }
+
+    /// Answers the TSF service with the resolved engine state.
+    fn send_ipc_state(
+        &self,
+        output_mode: avro_ipc::OutputMode,
+        keyboard_layout: avro_ipc::KeyboardLayout,
+    ) {
+        let server = self.ipc.server.borrow();
+        if let Some(server) = server.as_ref() {
+            let _ = server.broadcast(&IpcMessage::SyncStateResponse {
+                seq_id: self.ipc.next_seq(),
+                output_mode,
+                keyboard_layout,
+            });
+        }
+    }
+
+    /// Applies one message from the TSF service.
+    fn handle_ipc_message(&self, message: IpcMessage) {
+        match message {
+            IpcMessage::WindowsProfileActivated {
+                seq_id,
+                activated_profile,
+            } => {
+                if seq_id < self.ipc.seq.get() {
+                    return;
+                }
+                if let Some((expected, deadline)) = self.ipc.pending_profile.get() {
+                    if Instant::now() >= deadline {
+                        self.ipc.pending_profile.set(None);
+                    } else if activated_profile != expected {
+                        // A programmatic switch can pass through an intermediate
+                        // profile (Avro ANSI bridges to native US), so ignore the
+                        // transient activation until the requested one arrives.
+                        let (output_mode, keyboard_layout) = {
+                            let state = self.state.borrow();
+                            (state.engine_output_mode(), state.engine_keyboard_layout())
+                        };
+                        self.send_ipc_state(output_mode, keyboard_layout);
+                        return;
+                    } else {
+                        self.ipc.pending_profile.set(None);
+                    }
+                }
+                self.note_locale_switch();
+                let _ = crate::tsf_lifecycle::set_ansi_tip_visible(
+                    activated_profile == WindowsProfileKind::AvroAnsi,
+                );
+                if self.ipc.last_profile.replace(Some(activated_profile)) == Some(activated_profile)
+                {
+                    let (output_mode, keyboard_layout) = {
+                        let state = self.state.borrow();
+                        (state.engine_output_mode(), state.engine_keyboard_layout())
+                    };
+                    self.send_ipc_state(output_mode, keyboard_layout);
+                    return;
+                }
+                let (output_mode, keyboard_layout, changed, layout_changed, is_bangla) = {
+                    let mut state = self.state.borrow_mut();
+                    let before = state.clone();
+                    let (output_mode, keyboard_layout, layout_changed) =
+                        state.apply_windows_profile(activated_profile);
+                    let changed = *state != before;
+                    let is_bangla = state.is_bangla;
+                    (
+                        output_mode,
+                        keyboard_layout,
+                        changed,
+                        layout_changed,
+                        is_bangla,
+                    )
+                };
+                if changed {
+                    let foreground = crate::window_mode::foreground_app_window();
+                    self.window_modes
+                        .borrow_mut()
+                        .remember(foreground, is_bangla);
+                    avro_ipc::publish_keyboard_mode(is_bangla);
+                    self.push_state();
+                    if layout_changed {
+                        let label = self.state.borrow().active_layout.clone();
+                        self.ipc.applying_remote.set(true);
+                        self.ui
+                            .invoke_layout_selected(SharedString::from(label.as_str()));
+                        self.ipc.applying_remote.set(false);
+                    }
+                }
+                self.send_ipc_state(output_mode, keyboard_layout);
+            }
+            IpcMessage::QueryCurrentState { seq_id } => {
+                if seq_id > self.ipc.seq.get() {
+                    self.ipc.seq.set(seq_id);
+                }
+                let (output_mode, keyboard_layout) = {
+                    let state = self.state.borrow();
+                    (state.engine_output_mode(), state.engine_keyboard_layout())
+                };
+                self.send_ipc_state(output_mode, keyboard_layout);
+            }
+            _ => {}
+        }
     }
 
     /// The bar's logical size.
@@ -1008,6 +1247,7 @@ impl AvroTopBarController {
             state.ignore_capslock = options.ignore_caps_lock;
         }
         crate::shell_options::apply_to_bar(options, self);
+        self.broadcast_engine_state();
     }
 
     /// Tells the language follower that Avro is switching Windows' input
@@ -1015,6 +1255,17 @@ impl AvroTopBarController {
     /// not treated as an external change.
     pub fn note_locale_switch(&self) {
         self.locale_follower.borrow_mut().suppress(Instant::now());
+    }
+
+    /// Marks the profile a programmatic switch is targeting so an intermediate
+    /// activation echo is not mistaken for a user change.
+    pub fn note_profile_switch(&self, target: WindowsProfileKind) {
+        let now = Instant::now();
+        self.locale_follower.borrow_mut().suppress(now);
+        self.ipc.pending_profile.set(Some((
+            target,
+            now + Duration::from_millis(PROFILE_SWITCH_SETTLE_MS),
+        )));
     }
 
     /// Flips the keyboard mode as the mode button and the mode hotkey do.
@@ -1042,6 +1293,7 @@ impl AvroTopBarController {
         };
         if changed {
             self.push_state();
+            self.broadcast_engine_state();
         }
     }
 
@@ -1159,19 +1411,25 @@ impl AvroTopBarController {
         FCaps: Fn(bool) + 'static,
     {
         let state = Rc::clone(&self.state);
+        let ipc = Rc::clone(&self.ipc);
         self.ui.on_mode_toggled(move |is_bangla| {
             state.borrow_mut().is_bangla = is_bangla;
             avro_ipc::publish_keyboard_mode(is_bangla);
+            broadcast_topbar_state(&state, &ipc);
             on_mode_toggle(is_bangla);
         });
         let state = Rc::clone(&self.state);
+        let ipc = Rc::clone(&self.ipc);
         self.ui.on_layout_selected(move |label| {
             state.borrow_mut().select_layout(label.as_str());
+            broadcast_topbar_state(&state, &ipc);
             on_layout_select(label.to_string());
         });
         let state = Rc::clone(&self.state);
+        let ipc = Rc::clone(&self.ipc);
         self.ui.on_output_mode_changed(move |unicode| {
             state.borrow_mut().set_output_unicode(unicode);
+            broadcast_topbar_state(&state, &ipc);
             on_output_change(unicode);
         });
         let state = Rc::clone(&self.state);
@@ -1238,6 +1496,7 @@ impl AvroTopBarController {
     pub fn set_bangla_mode(&self, is_bangla: bool) {
         self.state.borrow_mut().is_bangla = is_bangla;
         self.push_state();
+        self.broadcast_engine_state();
     }
 
     /// Shows the bar and runs the event loop until `slint::quit_event_loop()`.

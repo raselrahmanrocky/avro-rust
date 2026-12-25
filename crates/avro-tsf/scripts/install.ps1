@@ -21,6 +21,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $TipId = '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}'
+$FixedTipId = '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}'
+$AnsiTipId = '0409:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}'
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -103,21 +105,34 @@ function Add-LanguageProfile {
         $list.Add($bengali)
     }
     $bengaliTips = $bengali.PSObject.Properties['InputMethodTips'].Value
-    if (-not ($bengaliTips -contains $TipId)) {
-        $bengaliTips.Add($TipId) | Out-Null
+    foreach ($id in @($TipId, $FixedTipId)) {
+        if (-not ($bengaliTips -contains $id)) {
+            $bengaliTips.Add($id) | Out-Null
+        }
     }
     Add-RegisteredBengaliProfiles -BengaliTips $bengaliTips
+    $englishTips = $english.PSObject.Properties['InputMethodTips'].Value
+    if (-not ($englishTips -contains $AnsiTipId)) {
+        $englishTips.Add($AnsiTipId) | Out-Null
+    }
 
     Set-WinUserLanguageList $list -Force
 }
 
 function Remove-LanguageProfile {
     $list = Get-WinUserLanguageList
-    $bengali = $list | Where-Object { $_.LanguageTag -eq 'bn-BD' }
-    if ($bengali -and ($bengali.InputMethodTips -contains $TipId)) {
-        $bengali.InputMethodTips.Remove($TipId) | Out-Null
-        Set-WinUserLanguageList $list -Force
+    $ids = @($TipId, $FixedTipId, $AnsiTipId)
+    $changed = $false
+    foreach ($language in $list) {
+        $tips = $language.PSObject.Properties['InputMethodTips'].Value
+        foreach ($id in $ids) {
+            if ($tips -contains $id) {
+                $tips.Remove($id) | Out-Null
+                $changed = $true
+            }
+        }
     }
+    if ($changed) { Set-WinUserLanguageList $list -Force }
 }
 
 $repo = Get-RepoRoot

@@ -78,6 +78,12 @@ pub fn foreground_app_window() -> isize {
     imp::foreground_app_window()
 }
 
+/// The process id of the foreground window, or `None` when there is none.
+#[must_use]
+pub fn foreground_process_id() -> Option<u32> {
+    imp::foreground_process_id()
+}
+
 /// Records the foreground app window, if another application is in front.
 ///
 /// The Top Bar polls this so a mode toggle from a click on the bar itself can
@@ -147,6 +153,18 @@ mod imp {
         window
     }
 
+    pub(super) fn foreground_process_id() -> Option<u32> {
+        // SAFETY: `GetForegroundWindow` has no preconditions.
+        let window = unsafe { GetForegroundWindow() };
+        if window == 0 {
+            return None;
+        }
+        let mut pid = 0_u32;
+        // SAFETY: `window` is a live handle and `pid` is a live out-pointer.
+        unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
+        (pid != 0).then_some(pid)
+    }
+
     pub(super) fn last_app_window() -> isize {
         let window = LAST_APP_WINDOW.load(Ordering::Acquire);
         // SAFETY: `IsWindow` accepts any handle and only reads it.
@@ -162,6 +180,10 @@ mod imp {
 mod imp {
     pub(super) fn foreground_app_window() -> isize {
         0
+    }
+
+    pub(super) fn foreground_process_id() -> Option<u32> {
+        None
     }
 
     pub(super) fn last_app_window() -> isize {

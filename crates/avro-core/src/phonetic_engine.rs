@@ -609,7 +609,39 @@ mod tests {
 
         let mut period = engine();
         let edits = type_keys(&mut period, ".");
-        assert_eq!(document(&edits), "।");
+        assert_eq!(document(&edits), "\u{0964}");
+
+        let mut double_period = engine();
+        let edits = type_keys(&mut double_period, "..");
+        assert_eq!(document(&edits), "\u{0965}");
+
+        let mut triple_period = engine();
+        let edits = type_keys(&mut triple_period, "...");
+        assert_eq!(document(&edits), ".");
+    }
+
+    #[test]
+    fn period_forms_stay_in_the_composition() {
+        for (keys, expected) in [
+            ("ami.", "\u{0986}\u{09AE}\u{09BF}\u{0964}"),
+            ("ami..", "\u{0986}\u{09AE}\u{09BF}\u{0965}"),
+            ("ami...", "\u{0986}\u{09AE}\u{09BF}."),
+        ] {
+            let mut engine = engine();
+            let edits = type_keys(&mut engine, keys);
+            assert_eq!(document(&edits), expected, "keys: {keys}");
+            assert_eq!(engine.preview(), expected, "preview: {keys}");
+            assert!(engine.is_composing(), "{keys} keeps the composition");
+        }
+    }
+
+    #[test]
+    fn a_symbol_after_a_word_stays_with_the_word() {
+        let mut engine = engine();
+        let edits = type_keys(&mut engine, "ami@");
+        assert_eq!(document(&edits), "\u{0986}\u{09AE}\u{09BF}@");
+        assert_eq!(engine.preview(), "\u{0986}\u{09AE}\u{09BF}@");
+        assert!(edits.iter().all(|edit| edit.swallow));
     }
 
     #[test]

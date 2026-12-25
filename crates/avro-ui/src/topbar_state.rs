@@ -96,6 +96,107 @@ impl TopBarState {
     }
 }
 
+#[cfg(feature = "settings-file")]
+impl TopBarState {
+    /// The engine output mode the bar represents.
+    #[must_use]
+    pub fn engine_output_mode(&self) -> avro_ipc::OutputMode {
+        if !self.is_bangla {
+            avro_ipc::OutputMode::English
+        } else if self.output_unicode {
+            avro_ipc::OutputMode::Unicode
+        } else {
+            avro_ipc::OutputMode::Ansi
+        }
+    }
+
+    /// The Bengali layout family the selected menu entry belongs to.
+    #[must_use]
+    pub fn engine_keyboard_layout(&self) -> avro_ipc::KeyboardLayout {
+        if self
+            .layout_entry()
+            .is_some_and(|entry| crate::layouts::is_phonetic(&entry))
+        {
+            avro_ipc::KeyboardLayout::Phonetic
+        } else {
+            avro_ipc::KeyboardLayout::Fixed
+        }
+    }
+
+    /// The Windows profile paired with the current bar state.
+    #[must_use]
+    pub fn target_profile(&self) -> avro_ipc::WindowsProfileKind {
+        avro_ipc::resolve_target_profile(self.engine_output_mode(), self.engine_keyboard_layout())
+    }
+
+    /// Applies a Windows profile activation to the bar.
+    ///
+    /// Returns the resolved engine pair and whether the selected menu layout
+    /// changed. ANSI and English profiles preserve the current layout family.
+    pub fn apply_windows_profile(
+        &mut self,
+        activated: avro_ipc::WindowsProfileKind,
+    ) -> (avro_ipc::OutputMode, avro_ipc::KeyboardLayout, bool) {
+        let current_layout = self.engine_keyboard_layout();
+        let (output_mode, keyboard_layout) =
+            avro_ipc::apply_activated_profile(self.engine_output_mode(), current_layout, activated);
+        match output_mode {
+            avro_ipc::OutputMode::English => self.is_bangla = false,
+            avro_ipc::OutputMode::Unicode => {
+                self.is_bangla = true;
+                self.output_unicode = true;
+            }
+            avro_ipc::OutputMode::Ansi => {
+                self.is_bangla = true;
+                self.output_unicode = false;
+            }
+        }
+        let previous_layout = self.active_layout.clone();
+        match activated {
+            avro_ipc::WindowsProfileKind::AvroPhonetic => {
+                if self
+                    .layout_entry()
+                    .is_none_or(|entry| !crate::layouts::is_phonetic(&entry))
+                {
+                    self.active_layout = crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned();
+                }
+            }
+            avro_ipc::WindowsProfileKind::AvroFixed => {
+                if self
+                    .layout_entry()
+                    .is_some_and(|entry| crate::layouts::is_phonetic(&entry))
+                {
+                    self.active_layout = default_fixed_layout_label();
+                }
+            }
+            avro_ipc::WindowsProfileKind::AvroAnsi
+            | avro_ipc::WindowsProfileKind::SystemEnglish => {}
+        }
+        let layout_changed = self.active_layout != previous_layout;
+        (output_mode, keyboard_layout, layout_changed)
+    }
+}
+
+/// The fixed layout the bar falls back to when Windows selects the fixed
+/// Bengali profile while a phonetic layout is shown.
+#[cfg(feature = "settings-file")]
+fn default_fixed_layout_label() -> String {
+    let entries = crate::layouts::catalog();
+    entries
+        .iter()
+        .find(|entry| entry.slug == "probhat-modern")
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|entry| !crate::layouts::is_phonetic(entry))
+        })
+        .or_else(|| entries.first())
+        .map_or_else(
+            || crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned(),
+            |entry| entry.label.clone(),
+        )
+}
+
 impl TopBarState {
     /// Selects the menu entry matching a saved layout id or name.
     pub fn select_layout_id(&mut self, id: &str, name: &str) -> bool {
@@ -417,5 +518,82 @@ mod studio_layout_tests {
         let mut restored = TopBarState::new();
         restored.select_layout_id("avro-easy-modern", "Avro Easy");
         assert_eq!(restored.active_layout, "Avro Easy");
+    }
+    #[cfg(feature = "settings-file")]
+    #[test]
+    fn engine_state_maps_mode_layout_and_output_to_windows_profiles() {
+        let mut state = TopBarState::new();
+        state.is_bangla = true;
+        state.active_layout = String::from("Avro Phonetic (English to Bangla)");
+        state.output_unicode = true;
+        assert_eq!(
+            state.target_profile(),
+            avro_ipc::WindowsProfileKind::AvroPhonetic
+        );
+        state.active_layout = String::from("Probhat");
+        assert_eq!(
+            state.engine_keyboard_layout(),
+            avro_ipc::KeyboardLayout::Fixed
+        );
+        assert_eq!(
+            state.target_profile(),
+            avro_ipc::WindowsProfileKind::AvroFixed
+        );
+        state.output_unicode = false;
+        assert_eq!(
+            state.target_profile(),
+            avro_ipc::WindowsProfileKind::AvroAnsi
+        );
+        state.is_bangla = false;
+        assert_eq!(
+            state.target_profile(),
+            avro_ipc::WindowsProfileKind::SystemEnglish
+        );
+    }
+
+    #[cfg(feature = "settings-file")]
+    #[test]
+    fn reverse_profile_activation_updates_the_bar_and_preserves_layout() {
+        let mut state = TopBarState::new();
+        state.is_bangla = true;
+        state.output_unicode = true;
+        state.active_layout = String::from("Avro Phonetic (English to Bangla)");
+
+        let (output, layout, changed) =
+            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroFixed);
+        assert_eq!(output, avro_ipc::OutputMode::Unicode);
+        assert_eq!(layout, avro_ipc::KeyboardLayout::Fixed);
+        assert!(changed);
+        assert_eq!(state.active_layout, String::from("Probhat"));
+        assert!(state.is_bangla);
+        assert!(state.output_unicode);
+
+        let (output, layout, changed) =
+            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroAnsi);
+        assert_eq!(output, avro_ipc::OutputMode::Ansi);
+        assert_eq!(layout, avro_ipc::KeyboardLayout::Fixed);
+        assert!(!changed);
+        assert_eq!(state.active_layout, String::from("Probhat"));
+        assert!(!state.output_unicode);
+
+        let (output, layout, changed) =
+            state.apply_windows_profile(avro_ipc::WindowsProfileKind::SystemEnglish);
+        assert_eq!(output, avro_ipc::OutputMode::English);
+        assert_eq!(layout, avro_ipc::KeyboardLayout::Fixed);
+        assert!(!changed);
+        assert!(!state.is_bangla);
+        assert_eq!(state.active_layout, String::from("Probhat"));
+
+        let (output, layout, changed) =
+            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroPhonetic);
+        assert_eq!(output, avro_ipc::OutputMode::Unicode);
+        assert_eq!(layout, avro_ipc::KeyboardLayout::Phonetic);
+        assert!(changed);
+        assert!(state.is_bangla);
+        assert!(state.output_unicode);
+        assert_eq!(
+            state.active_layout,
+            String::from("Avro Phonetic (English to Bangla)")
+        );
     }
 }

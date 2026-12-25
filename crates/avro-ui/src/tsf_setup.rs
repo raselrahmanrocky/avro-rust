@@ -3,31 +3,20 @@
 //!
 //! Windows only exposes an IME that is registered machine-wide, so the helper
 //! asks for administrator rights, copies the shipped `avro_tsf.dll` into the
-//! system directories, registers it with `regsvr32`, and adds or removes the
-//! Bengali (Bangladesh) language profile through Windows PowerShell's
-//! international module. Nothing is kept beside the executable: the helper is
-//! this binary itself under an internal flag.
+//! system directories and registers its COM class, categories and disabled
+//! profile definitions with `regsvr32`. The running `Avro Keyboard.exe` then
+//! enables the selected profiles and installs their language-bar tips per user
+//! without elevation; the installer only ensures the `en-US` and `bn-BD`
+//! languages exist and removes any old Avro language-bar tips so no profile is
+//! shown while the app is closed. Nothing is kept beside the executable: the
+//! helper is this binary itself under an internal flag.
 
 const ADD_PROFILE_SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
-$TipId = '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}'
-function Add-RegisteredBengaliProfiles {
-    param([System.Collections.ArrayList] $BengaliTips)
-    $hives = @('HKLM:\SOFTWARE\Microsoft\CTF\TIP', 'HKCU:\SOFTWARE\Microsoft\CTF\TIP')
-    foreach ($hive in $hives) {
-        if (-not (Test-Path $hive)) { continue }
-        foreach ($tip in Get-ChildItem $hive -ErrorAction SilentlyContinue) {
-            $languageProfiles = Join-Path $tip.PSPath 'LanguageProfile\0x00000845'
-            if (-not (Test-Path $languageProfiles)) { continue }
-            foreach ($profile in Get-ChildItem $languageProfiles -ErrorAction SilentlyContinue) {
-                if ($profile.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { continue }
-                $values = Get-ItemProperty $profile.PSPath -ErrorAction SilentlyContinue
-                if ($values.Enable -eq 0) { continue }
-                $id = '0845:' + $tip.PSChildName + $profile.PSChildName
-                if (-not ($BengaliTips -contains $id)) { $BengaliTips.Add($id) | Out-Null }
-            }
-        }
-    }
-}
+$TipIds = @(
+    '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}',
+    '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}',
+    '0409:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}'
+)
 $list = Get-WinUserLanguageList
 $english = $list | Where-Object { $_.LanguageTag -eq 'en-US' } | Select-Object -First 1
 if (-not $english) {
@@ -39,29 +28,43 @@ if (-not $bengali) {
     $bengali = (New-WinUserLanguageList 'bn-BD')[0]
     $list.Add($bengali)
 }
-$bengaliTips = $bengali.PSObject.Properties['InputMethodTips'].Value
-if (-not ($bengaliTips -contains $TipId)) { $bengaliTips.Add($TipId) | Out-Null }
-Add-RegisteredBengaliProfiles -BengaliTips $bengaliTips
+foreach ($language in $list) {
+    $tips = $language.PSObject.Properties['InputMethodTips'].Value
+    if (-not $tips) { continue }
+    foreach ($id in $TipIds) {
+        if ($tips -contains $id) { $tips.Remove($id) | Out-Null }
+    }
+}
 Set-WinUserLanguageList $list -Force
 ";
 
 const REMOVE_PROFILE_SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
-$TipId = '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}'
+$TipIds = @(
+    '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}',
+    '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}',
+    '0409:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}'
+)
 $list = Get-WinUserLanguageList
-$bengali = $list | Where-Object { $_.LanguageTag -eq 'bn-BD' }
-if ($bengali -and ($bengali.InputMethodTips -contains $TipId)) {
-    $bengali.InputMethodTips.Remove($TipId) | Out-Null
-    Set-WinUserLanguageList $list -Force
+$changed = $false
+foreach ($language in $list) {
+    $tips = $language.PSObject.Properties['InputMethodTips'].Value
+    foreach ($id in $TipIds) {
+        if ($tips -contains $id) {
+            $tips.Remove($id) | Out-Null
+            $changed = $true
+        }
+    }
 }
+if ($changed) { Set-WinUserLanguageList $list -Force }
 ";
 
-/// Installs `avro_tsf.dll` beside this executable, registers it, and adds the
-/// Avro Bengali profile to the current user's language list.
+/// Installs `avro_tsf.dll` beside this executable and registers its COM class
+/// and categories. Language-bar profiles are added dynamically by the app.
 ///
 /// # Errors
 ///
 /// When elevation is declined, the DLL is missing, registration fails, or the
-/// language list cannot be updated.
+/// language list cannot be prepared.
 pub fn install() -> Result<(), String> {
     imp::install()
 }
@@ -388,10 +391,9 @@ mod imp {
             regsvr32(&system64.join("regsvr32.exe"), &destination64, false)?;
         }
         run_profile_script(ADD_PROFILE_SCRIPT)?;
-        println!("Avro Bengali is installed.");
-        println!(
-            "Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Bengali."
-        );
+        println!("Avro Keyboard text service is installed.");
+        println!("Avro profiles appear in the Language Bar while Avro Keyboard is running.");
+        println!("Choose which profiles are enabled in Settings > Language > Enabled Profiles.");
         println!("Restart any application that was already open so it loads this build.");
         Ok(())
     }

@@ -97,10 +97,10 @@ fn translate_plain(input: &str) -> String {
 /// colon immediately before a backtick becomes an ASCII colon. One optional
 /// invisible joiner between the run and the backtick is accepted and ignored.
 ///
-/// The Borno symbol tokens, the nukta token, the literal double backtick and
-/// the official `km` conjunct are matched longest-first. The pending ordinary
-/// segment is flushed before a fixed token is emitted, so the token is not
-/// fed to `rupantor`.
+/// The Borno symbol tokens, the nukta token, the literal double backtick, the
+/// double danda and the official `km` conjunct are matched longest-first. The
+/// pending ordinary segment is flushed before a fixed token is emitted, so the
+/// token is not fed to `rupantor`.
 fn translate_special_sequences(input: &str) -> String {
     const HASANTA: &str = "\u{09CD}";
     const ZWNJ: &str = "\u{200C}";
@@ -110,6 +110,7 @@ fn translate_special_sequences(input: &str) -> String {
     const CHANDRABINDU: &str = "\u{0981}";
     const NUKTA: &str = "\u{09BC}";
     const BENGALI_KA: &str = "\u{0995}";
+    const DOUBLE_DANDA: &str = "\u{0965}";
 
     let bytes = input.as_bytes();
     let mut output = String::with_capacity(input.len() * 3);
@@ -239,6 +240,41 @@ fn translate_special_sequences(input: &str) -> String {
             );
             index += 2;
             continue;
+        }
+
+        if bytes[index] == b'.' {
+            let run = bytes[index..]
+                .iter()
+                .take_while(|byte| **byte == b'.')
+                .count();
+            let after_digit = ordinary.as_bytes().last().is_some_and(u8::is_ascii_digit);
+            let before_digit = bytes.get(index + run).is_some_and(u8::is_ascii_digit);
+            if !after_digit && !before_digit {
+                if run == 2 {
+                    emit_token(
+                        &mut output,
+                        &mut ordinary,
+                        &mut after_hasanta,
+                        &mut after_km,
+                        DOUBLE_DANDA,
+                    );
+                    index += 2;
+                    continue;
+                }
+                if run == 3 {
+                    // The ellipsis form is one ASCII full stop, not three
+                    // dandas; it stays inside the same composition buffer.
+                    emit_token(
+                        &mut output,
+                        &mut ordinary,
+                        &mut after_hasanta,
+                        &mut after_km,
+                        ".",
+                    );
+                    index += 3;
+                    continue;
+                }
+            }
         }
 
         // The official old engine emits a fixed `ক্ম` for `km`, but the
@@ -524,6 +560,17 @@ mod tests {
         assert_eq!(translate("``"), "`");
         assert_eq!(translate("t```"), "ৎ");
         assert_eq!(translate("t````"), "ৎ`");
+    }
+
+    #[test]
+    fn a_period_pair_is_a_double_danda_and_numbers_keep_their_point() {
+        assert_eq!(translate("."), "\u{0964}");
+        assert_eq!(translate(".."), "\u{0965}");
+        assert_eq!(translate("..."), ".");
+        assert_eq!(translate("k.."), "\u{0995}\u{0965}");
+        assert_eq!(translate("k..."), "\u{0995}.");
+        assert_eq!(translate("k..a"), "\u{0995}\u{0965}\u{0986}");
+        assert_eq!(translate("3.14"), "\u{09E9}\u{002E}\u{09E7}\u{09EA}");
     }
 
     #[test]

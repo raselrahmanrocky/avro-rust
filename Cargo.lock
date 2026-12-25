@@ -452,6 +452,8 @@ version = "0.0.0"
 name = "avro-ipc"
 version = "0.0.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "windows 0.101.0",
 ]
 

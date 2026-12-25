@@ -203,6 +203,81 @@ pub fn is_punctuation(vk: u32) -> bool {
     matches!(vk, 0x6E | 0xBA..=0xBF | 0xDB | 0xDD | 0xDE)
 }
 
+/// Whether a key is a punctuation or symbol key that the IME must type itself.
+///
+/// This is wider than [`is_punctuation`]: it includes the backtick and
+/// backslash used by phonetic escaping, the numpad operators, and shift-digit
+/// symbols such as `!`, `@` and `#`. Their characters have neutral script
+/// properties, so passing them raw lets MS Word move the run to its Latin font
+/// slot; the shell writes them through an edit session with the Bengali
+/// language property instead.
+#[must_use]
+pub fn is_symbol_key(vk: u32, state: KeyboardState) -> bool {
+    matches!(
+        vk,
+        0x6A..=0x6F // numpad operators and decimal
+            | 0xBA..=0xC0 // OEM punctuation and tilde
+            | 0xDB..=0xDF // brackets, backslash, quotes, OEM_8
+            | 0xE2 // ISO extra key; backslash on many European layouts
+    ) || (matches!(vk, 0x30..=0x39) && state.shift)
+}
+
+/// Whether a symbol or punctuation key ends an open phonetic word.
+///
+/// Backtick, backslash and the ISO extra key are phonetic escapes and stay in
+/// the composition so conjunct and escape rules can still see them. Every other
+/// punctuation or symbol commits the word together with its own character in a
+/// single edit session.
+#[must_use]
+pub fn ends_phonetic_composition(vk: u32, state: KeyboardState) -> bool {
+    matches!(vk, 0x6A..=0x6D | 0x6F | 0xBA..=0xBF | 0xDB | 0xDD | 0xDE)
+        || (matches!(vk, 0x30..=0x39) && state.shift)
+}
+
+/// The literal character a punctuation key produces when the keyboard layout
+/// reports a dead key instead of a character.
+///
+/// Only the US punctuation layout is needed here: the fallback keeps a dead
+/// accent key (for example `'` on a US-International layout) inside the TSF
+/// edit session instead of leaking it to the host as `WM_CHAR`.
+#[must_use]
+pub fn fallback_character(vk: u32, state: KeyboardState) -> Option<char> {
+    const DIGITS_SHIFTED: [char; 10] = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
+    const PUNCTUATION: [(u32, char, char); 12] = [
+        (0xBA, ';', ':'),
+        (0xBB, '=', '+'),
+        (0xBC, ',', '<'),
+        (0xBD, '-', '_'),
+        (0xBE, '.', '>'),
+        (0xBF, '/', '?'),
+        (0xC0, '`', '~'),
+        (0xDB, '[', '{'),
+        (0xDC, '\\', '|'),
+        (0xDD, ']', '}'),
+        (0xDE, '\'', '"'),
+        (0xE2, '\\', '|'),
+    ];
+
+    match vk {
+        0x30..=0x39 => Some(if state.shift {
+            DIGITS_SHIFTED[(vk - 0x30) as usize]
+        } else {
+            char::from_u32(u32::from(b'0') + (vk - 0x30)).expect("a digit is a character")
+        }),
+        0x60..=0x69 => char::from_u32(u32::from(b'0') + (vk - 0x60)),
+        0x6A => Some('*'),
+        0x6B => Some('+'),
+        0x6C => Some(','),
+        0x6D => Some('-'),
+        0x6E => Some('.'),
+        0x6F => Some('/'),
+        _ => PUNCTUATION
+            .iter()
+            .find(|(code, _, _)| *code == vk)
+            .map(|(_, plain, shifted)| if state.shift { *shifted } else { *plain }),
+    }
+}
+
 /// Whether this key starts a pending canonical punctuation sequence.
 #[must_use]
 pub fn starts_pending_punctuation(
@@ -272,6 +347,10 @@ pub fn transition_pending_punctuation(
         PendingPunctuation::Dot => {
             if vk == 0xBF && produced == Some('/') && !state.shift {
                 Some(PendingTransition::Complete(None))
+            } else if vk == 0xBE && produced == Some('.') && !state.shift {
+                // A second period completes the double danda inside the same
+                // composition; the partner slash for `./` is no longer possible.
+                Some(PendingTransition::Extend(PendingPunctuation::Dot))
             } else {
                 None
             }
@@ -368,7 +447,7 @@ pub fn wants_key(vk: u32, state: KeyboardState) -> bool {
             | 0x41..=0x5A // Letters
             | 0x60..=0x6F // Numpad
             | 0xBA..=0xC0 // OEM punctuation and tilde
-            | 0xDB..=0xDE // Brackets, backslash and quotes
+            | 0xDB..=0xDF // Brackets, backslash, quotes and OEM_8
             | 0xE2 // ISO extra key; backslash on many European layouts
     )
 }
@@ -388,7 +467,7 @@ pub fn starts_word(vk: u32) -> bool {
             | 0x41..=0x5A // Letters
             | 0x60..=0x6F // Numpad
             | 0xBA..=0xC0 // OEM punctuation and tilde
-            | 0xDB..=0xDE // Brackets, backslash and quotes
+            | 0xDB..=0xDF // Brackets, backslash, quotes and OEM_8
             | 0xE2 // ISO extra key; backslash on many European layouts
     )
 }
@@ -632,6 +711,10 @@ mod tests {
             Some(PendingTransition::Complete(None))
         );
         assert_eq!(
+            transition_pending_punctuation(PendingPunctuation::Dot, 0xBE, Some('.'), plain),
+            Some(PendingTransition::Extend(PendingPunctuation::Dot))
+        );
+        assert_eq!(
             transition_pending_punctuation(PendingPunctuation::Dot, 0xBF, Some('/'), shifted),
             None
         );
@@ -676,6 +759,39 @@ mod tests {
             transition_pending_punctuation(PendingPunctuation::HasantaZwj, 0x4B, Some('k'), plain),
             Some(PendingTransition::Continue)
         );
+    }
+
+    #[test]
+    fn punctuation_and_symbol_keys_are_all_claimed_and_ended() {
+        let plain = KeyboardState::default();
+        let shifted = KeyboardState {
+            shift: true,
+            ..plain
+        };
+        for vk in [
+            0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE2, 0x6A,
+            0x6B, 0x6D, 0x6E, 0x6F,
+        ] {
+            assert!(is_symbol_key(vk, plain), "{vk:#x}");
+            assert!(wants_key(vk, plain), "{vk:#x}");
+            assert!(starts_word(vk), "{vk:#x}");
+        }
+        assert!(is_symbol_key(0x31, shifted));
+        assert!(ends_phonetic_composition(0x31, shifted));
+        assert!(is_symbol_key(0x32, shifted));
+        assert!(ends_phonetic_composition(0x32, shifted));
+        assert_eq!(fallback_character(0x32, shifted), Some('@'));
+        assert!(!is_symbol_key(0x31, plain));
+        assert!(!ends_phonetic_composition(0xC0, plain));
+        assert!(!ends_phonetic_composition(0xDC, plain));
+        assert!(!ends_phonetic_composition(0xE2, plain));
+        assert!(ends_phonetic_composition(0xBE, plain));
+        assert!(ends_phonetic_composition(0xBF, plain));
+        assert!(!is_symbol_key(0x41, plain));
+        assert_eq!(fallback_character(0xDE, shifted), Some('"'));
+        assert_eq!(fallback_character(0xBC, plain), Some(','));
+        assert_eq!(fallback_character(0x31, shifted), Some('!'));
+        assert_eq!(fallback_character(0xC0, shifted), Some('~'));
     }
 
     #[test]

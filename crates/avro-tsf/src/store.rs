@@ -587,10 +587,23 @@ mod tests {
     fn the_stored_config_applies_a_fixed_layout_and_output_mode_to_a_session() {
         let dir = folder("config-apply");
         fs::create_dir_all(&dir).unwrap();
+        // Point at an explicit legacy Probhat document so an installed studio
+        // preset sharing the display name cannot change what this test loads.
+        let layout_path = dir.join("legacy-probhat.json");
+        fs::write(
+            &layout_path,
+            avro_config::shipped_layout_document("Probhat").expect("legacy Probhat is shipped"),
+        )
+        .unwrap();
         let root = serde_json::json!({
             "config": {
                 "config_version": 4,
-                "fixed_layouts": { "layout_id": "Probhat", "layout_name": "Probhat", "style": "modern" },
+                "fixed_layouts": {
+                    "layout_id": "Probhat",
+                    "layout_name": "Probhat",
+                    "style": "modern",
+                    "custom_layout_path": layout_path.to_string_lossy()
+                },
                 "output": { "output_mode": "unicode" }
             }
         });
