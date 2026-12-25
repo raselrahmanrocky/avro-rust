@@ -17,6 +17,15 @@ use avro_core::{EngineSettings, LayoutId, PhoneticSettings, TypingSettings, Typi
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub mod layouts;
+
+pub use layouts::{
+    ImportPlan, LayoutFormat, LayoutInfo, LayoutRecord, SHIPPED_LAYOUTS, active_document,
+    avrolayout_version, default_layouts_dir, document_by_slug, ensure_default_layouts,
+    export_layout, import_layout, list_layouts, plan_import, record_by_slug, remove_layout,
+    slugify,
+};
+
 /// The current typed configuration version.
 pub const CONFIG_VERSION: u64 = 1;
 
@@ -907,10 +916,11 @@ impl AvroConfig {
 
     /// The fixed-layout JSON document selected by the configuration.
     ///
-    /// A custom path wins when set and readable; otherwise a shipped layout is
-    /// returned from the documents embedded in this crate. `None` means the
-    /// selected id is not a shipped layout or its custom file could not be
-    /// read, in which case the session keeps its current table.
+    /// A custom path wins when set and readable; next comes the matching file
+    /// in the layouts folder (`%APPDATA%\Avro\layouts`); otherwise a shipped
+    /// layout is returned from the documents embedded in this crate. `None`
+    /// means the selected id is not known or its file could not be read, in
+    /// which case the session keeps its current table.
     #[must_use]
     pub fn fixed_layout_document(&self) -> Option<String> {
         let layouts = &self.fixed_layouts;
@@ -918,6 +928,11 @@ impl AvroConfig {
             && !path.trim().is_empty()
         {
             return std::fs::read_to_string(path).ok();
+        }
+        if let Some(dir) = default_layouts_dir()
+            && let Some(document) = active_document(&dir, &layouts.layout_id, &layouts.layout_name)
+        {
+            return Some(document);
         }
         shipped_layout_document(&layouts.layout_id).map(str::to_owned)
     }

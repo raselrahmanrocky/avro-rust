@@ -67,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The Top Bar host: one bar window, tray icon, hook and lazy Settings dialog.
 fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
+    avro_ui::layouts::ensure_defaults();
     let controller = Rc::new(AvroTopBarController::new()?);
 
     // `AVRO_MENU=<menu>[:<submenu>]` opens a menu at startup. It is a
@@ -169,7 +170,7 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
         || {
             let _ = avro_ui::external::open_target(avro_ui::shell_options::URL_TELEGRAM);
         },
-        || avro_ui::external::launch_tool("Locate Keyboard Layout"),
+        avro_ui::layouts::open_folder,
     );
     let tray_bar = Rc::downgrade(&controller);
     controller.bind_tray(move || {
@@ -329,7 +330,7 @@ fn report_menus() {
     // 6 px of padding.
     let row = 22_u32;
     let groups = u32::from(!bangla.is_empty()) + u32::from(!other.is_empty());
-    let rows = 3 + groups;
+    let rows = 4 + groups;
     println!("avro-keyboard --report-menus");
     println!(
         "  layout menu: {rows} rows, height {} px, width 240 px",

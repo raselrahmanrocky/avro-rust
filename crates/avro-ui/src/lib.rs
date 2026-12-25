@@ -29,6 +29,8 @@ pub mod candidate_model;
 pub mod external;
 /// Hotkey settings, display, capture and conflict rules.
 pub mod hotkey;
+/// The layout catalog the Top Bar menu shows, backed by the layouts folder.
+pub mod layouts;
 pub mod renderer;
 pub mod topbar_state;
 
@@ -81,6 +83,10 @@ pub mod topbar_hotkeys;
 /// into the alpha a layered window takes.
 #[cfg(feature = "topbar")]
 pub mod topbar_transparency;
+
+/// Native open/save dialogs for importing and exporting layouts.
+#[cfg(feature = "topbar")]
+pub mod file_dialog;
 
 /// The built-in keyboard layout preview window.
 ///

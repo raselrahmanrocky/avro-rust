@@ -11,95 +11,10 @@ use avro_core::dispatch::KeyboardMode;
 use avro_core::layout::{Layout, LayoutError, LayoutId};
 use avro_core::{OutputMode, Session, TypingSettings};
 
-/// One entry of the Keyboard Layout menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LayoutEntry {
-    /// What the menu shows, which is the layout's own display name.
-    pub label: &'static str,
-    /// The stable slug a shell resolves to one of its JSON layout documents.
-    ///
-    /// `avro-ui` ships no layout documents, so the shell owns that mapping; the
-    /// slug is the file stem of the shipped fixture.
-    pub slug: &'static str,
-}
-
-/// The layouts the menu offers: the built-in phonetic mode first, then the
-/// shipped studio and legacy layout documents.
-pub const LAYOUTS: [LayoutEntry; 11] = [
-    LayoutEntry {
-        label: "Avro Phonetic (English to Bangla)",
-        slug: avro_core::dispatch::PHONETIC_LAYOUT_ID,
-    },
-    LayoutEntry {
-        label: "Avro Phonetic (Official)",
-        slug: "avro-phonetic-official",
-    },
-    LayoutEntry {
-        label: "Avro Phonetic (Kontho)",
-        slug: "avro-phonetic-kontho",
-    },
-    LayoutEntry {
-        label: "Avro Easy",
-        slug: "avro-easy-modern",
-    },
-    LayoutEntry {
-        label: "Bijoy Layout",
-        slug: "bijoy-layout",
-    },
-    LayoutEntry {
-        label: "Borno",
-        slug: "borno-fixed-modern",
-    },
-    LayoutEntry {
-        label: "Kyo Arabic Easy (Arabic Phonetic)",
-        slug: "kyo-arabic",
-    },
-    LayoutEntry {
-        label: "Munir Optima",
-        slug: "munir-optima-modern",
-    },
-    LayoutEntry {
-        label: "National (Jatiya)",
-        slug: "jatiya-modern",
-    },
-    LayoutEntry {
-        label: "Probhat",
-        slug: "probhat-modern",
-    },
-    LayoutEntry {
-        label: "UniBijoy",
-        slug: "unibijoy-modern",
-    },
-];
-
 /// The menu label for a saved layout id or display name, if the menu offers it.
 #[must_use]
-pub fn layout_label(id: &str, name: &str) -> Option<&'static str> {
-    let id = id.trim();
-    let name = name.trim();
-    LAYOUTS
-        .iter()
-        .find(|entry| entry.slug == id)
-        .or_else(|| {
-            LAYOUTS
-                .iter()
-                .find(|entry| entry.slug.eq_ignore_ascii_case(id))
-        })
-        .or_else(|| {
-            (!name.is_empty())
-                .then(|| {
-                    LAYOUTS
-                        .iter()
-                        .find(|entry| entry.label.eq_ignore_ascii_case(name))
-                })
-                .flatten()
-        })
-        .or_else(|| {
-            LAYOUTS
-                .iter()
-                .find(|entry| entry.label.eq_ignore_ascii_case(id))
-        })
-        .map(|entry| entry.label)
+pub fn layout_label(id: &str, name: &str) -> Option<String> {
+    crate::layouts::find_by_id_name(id, name).map(|entry| entry.label)
 }
 
 /// Everything the Top Bar shows and lets the user change.
@@ -119,7 +34,7 @@ impl Default for TopBarState {
     fn default() -> Self {
         Self {
             is_bangla: false,
-            active_layout: LAYOUTS[0].label.to_owned(),
+            active_layout: crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned(),
             output_unicode: true,
             ignore_capslock: false,
         }
@@ -142,22 +57,25 @@ impl TopBarState {
     /// Selects a layout by its menu label. An unknown label is refused, so a
     /// stale menu entry cannot silently move the user to another layout.
     pub fn select_layout(&mut self, label: &str) -> bool {
-        if let Some(entry) = LAYOUTS.iter().find(|entry| entry.label == label) {
-            self.active_layout = entry.label.to_owned();
+        if let Some(entry) = crate::layouts::find_by_label(label) {
+            self.active_layout = entry.label;
             true
         } else {
             false
         }
     }
 
+    /// The catalog row for the active layout.
+    #[must_use]
+    pub fn layout_entry(&self) -> Option<crate::layouts::LayoutEntry> {
+        crate::layouts::find_by_label(&self.active_layout)
+    }
+
     /// The slug a shell resolves to a layout document, if the label is one the
     /// menu offers.
     #[must_use]
-    pub fn layout_slug(&self) -> Option<&'static str> {
-        LAYOUTS
-            .iter()
-            .find(|entry| entry.label == self.active_layout)
-            .map(|entry| entry.slug)
+    pub fn layout_slug(&self) -> Option<String> {
+        self.layout_entry().map(|entry| entry.slug)
     }
 
     /// Chooses the output encoding and answers it.
@@ -181,8 +99,11 @@ impl TopBarState {
 impl TopBarState {
     /// Selects the menu entry matching a saved layout id or name.
     pub fn select_layout_id(&mut self, id: &str, name: &str) -> bool {
-        let label = layout_label(id, name).unwrap_or(LAYOUTS[0].label);
-        self.active_layout = label.to_owned();
+        let label = crate::layouts::find_by_id_name(id, name).map_or_else(
+            || crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned(),
+            |entry| entry.label,
+        );
+        self.active_layout = label;
         true
     }
 
@@ -194,7 +115,10 @@ impl TopBarState {
     #[must_use]
     pub fn from_session(session: &Session) -> Self {
         let id = session.layout().as_str();
-        let active_layout = layout_label(id, "").unwrap_or(LAYOUTS[0].label).to_owned();
+        let active_layout = crate::layouts::find_by_id_name(id, "").map_or_else(
+            || crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned(),
+            |entry| entry.label,
+        );
         Self {
             is_bangla: session.keyboard_mode().is_bangla(),
             active_layout,
@@ -222,16 +146,17 @@ impl TopBarState {
     /// [`LayoutError`] when the session cannot open the layout, which is how a
     /// fixed layout refuses a typing style it does not declare.
     pub fn apply_layout(&self, session: &mut Session) -> Result<(), LayoutError> {
-        let Some(slug) = self.layout_slug() else {
+        let Some(entry) = self.layout_entry() else {
             return Ok(());
         };
-        #[cfg(feature = "settings-file")]
-        if let Some(document) = avro_config::shipped_layout_document(slug) {
+        if let Some(document) = crate::layouts::document_for_entry(&entry) {
             let layout = avro_core::layout::load_json(document.as_bytes())?;
             return session.set_layout(layout);
         }
-        let name = self.active_layout.clone();
-        session.set_layout(Layout::new(LayoutId::from(slug), name))
+        session.set_layout(Layout::new(
+            LayoutId::from(entry.id.as_str()),
+            entry.label.clone(),
+        ))
     }
 
     /// Switches the output encoding in a session.
@@ -302,22 +227,23 @@ mod tests {
 
     #[test]
     fn the_layout_menu_offers_the_shipped_layouts_and_refuses_anything_else() {
-        assert_eq!(LAYOUTS.len(), 11);
+        let entries = crate::layouts::builtin();
+        assert_eq!(entries.len(), 11);
         let mut state = TopBarState::new();
-        for entry in LAYOUTS {
-            assert!(state.select_layout(entry.label), "{}", entry.label);
+        for entry in &entries {
+            assert!(state.select_layout(&entry.label), "{}", entry.label);
             assert_eq!(state.active_layout, entry.label);
-            assert_eq!(state.layout_slug(), Some(entry.slug));
+            assert_eq!(state.layout_slug(), Some(entry.slug.clone()));
         }
         // An entry the menu does not have leaves the choice alone.
         assert!(!state.select_layout("No Such Layout"));
-        assert_eq!(state.active_layout, LAYOUTS[LAYOUTS.len() - 1].label);
+        assert_eq!(state.active_layout, entries[entries.len() - 1].label);
         assert_eq!(
             layout_label("bijoy-layout", "Bijoy Layout"),
-            Some("Bijoy Layout")
+            Some(String::from("Bijoy Layout"))
         );
         assert!(state.select_layout_id("avro-easy-modern", ""));
-        assert_eq!(state.layout_slug(), Some("avro-easy-modern"));
+        assert_eq!(state.layout_slug(), Some(String::from("avro-easy-modern")));
     }
 
     #[test]

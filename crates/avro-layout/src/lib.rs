@@ -21,6 +21,7 @@ mod json;
 pub mod keymap;
 pub mod studio;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -219,13 +220,76 @@ impl fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-/// Loads a layout from the JSON schema in [`json`] (R-D29).
+/// The marker written to a packaged `.avrolayout` file.
+pub const AVROLAYOUT_FORMAT: &str = "avrolayout";
+
+/// The `.avrolayout` package version this build reads and writes.
+pub const AVROLAYOUT_VERSION: u32 = 1;
+
+/// Loads a layout from the JSON schema in [`json`] (R-D29) or from an
+/// `.avrolayout` package.
 pub fn load_json(document: &[u8]) -> Result<Layout, LayoutError> {
-    if studio::is_studio_document(document) {
-        studio::load(document)
+    let document = unwrap_document(document)?;
+    if studio::is_studio_document(&document) {
+        studio::load(&document)
     } else {
-        json::load(document)
+        json::load(&document)
     }
+}
+
+/// Returns the raw layout document inside an `.avrolayout` package.
+///
+/// A document that is not a package is returned unchanged, so both extensions
+/// go through the same loader.
+pub fn unwrap_document(document: &[u8]) -> Result<Cow<'_, [u8]>, LayoutError> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(document) else {
+        return Ok(Cow::Borrowed(document));
+    };
+    let Some(object) = value.as_object() else {
+        return Ok(Cow::Borrowed(document));
+    };
+    if object.get("format").and_then(serde_json::Value::as_str) != Some(AVROLAYOUT_FORMAT) {
+        return Ok(Cow::Borrowed(document));
+    }
+    let version = object
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    if version != u64::from(AVROLAYOUT_VERSION) {
+        return Err(LayoutError::InvalidSchema(format!(
+            "avrolayout format_version {version} is not supported (expected {AVROLAYOUT_VERSION})"
+        )));
+    }
+    let Some(layout) = object.get("layout") else {
+        return Err(LayoutError::InvalidSchema(
+            "avrolayout: missing `layout`".to_owned(),
+        ));
+    };
+    if !layout.is_object() {
+        return Err(LayoutError::InvalidSchema(
+            "avrolayout: `layout` must be an object".to_owned(),
+        ));
+    }
+    let bytes = serde_json::to_vec(layout)
+        .map_err(|error| LayoutError::InvalidSchema(format!("avrolayout: {error}")))?;
+    Ok(Cow::Owned(bytes))
+}
+
+/// Wraps a validated layout document in an `.avrolayout` package.
+pub fn package_document(document: &[u8]) -> Result<String, LayoutError> {
+    let raw = unwrap_document(document)?;
+    load_json(&raw)?;
+    let layout: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|error| LayoutError::InvalidSchema(format!("JSON: {error}")))?;
+    let package = serde_json::json!({
+        "format": AVROLAYOUT_FORMAT,
+        "format_version": AVROLAYOUT_VERSION,
+        "layout": layout,
+    });
+    let mut text = serde_json::to_string_pretty(&package)
+        .map_err(|error| LayoutError::InvalidSchema(format!("JSON: {error}")))?;
+    text.push('\n');
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -309,5 +373,38 @@ mod tests {
             "invalid layout document: unknown key name `Key_F13_Normal`",
         );
         assert!(layout.keys.is_empty());
+    }
+
+    #[test]
+    fn a_layout_packages_into_avrolayout_and_loads_back() {
+        let raw = br#"{
+            "id": "custom-fixed",
+            "name": "Custom Fixed",
+            "schema": 1,
+            "version": 5,
+            "keys": { "Key_A_Normal": "a" }
+        }"#;
+        let package = package_document(raw).expect("packages");
+        assert!(package.contains("\"format\": \"avrolayout\""));
+        let loaded = load_json(package.as_bytes()).expect("loads package");
+        assert_eq!(loaded.id.as_str(), "custom-fixed");
+        assert_eq!(
+            loaded.character_for(vk::LETTER_A, KeyState::plain()),
+            Some("a")
+        );
+        // Re-packaging an already packaged document keeps the same layout.
+        let again = package_document(package.as_bytes()).expect("repackages");
+        assert_eq!(load_json(again.as_bytes()).expect("reloads").id, loaded.id);
+    }
+
+    #[test]
+    fn an_unsupported_avrolayout_version_is_refused() {
+        let raw = serde_json::json!({
+            "format": AVROLAYOUT_FORMAT,
+            "format_version": AVROLAYOUT_VERSION + 1,
+            "layout": { "id": "x" }
+        });
+        let error = load_json(raw.to_string().as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("format_version"));
     }
 }

@@ -343,9 +343,9 @@ export component AvroTopBar inherits Window {
         : 266px;
 
     /// The layout menu's height: the built-in mode, one row per language group
-    /// that has anything in it, a rule and the two commands.
+    /// that has anything in it, a rule and the three commands.
     out property <length> layout-menu-height:
-        (3 + (root.bangla-layouts.length > 0 ? 1 : 0)
+        (4 + (root.bangla-layouts.length > 0 ? 1 : 0)
         + (root.other-layouts.length > 0 ? 1 : 0)) * 22px + 12px;
 
     /// A submenu's height: one row per entry, plus the panel's 6 px.
@@ -369,7 +369,7 @@ export component AvroTopBar inherits Window {
             : label == "National (Jatiya)" ? "National (Jatiya) is the standard Bangla keyboard layout included in the engine."
             : label == "Probhat" ? "Probhat is a popular fixed Bangla keyboard layout included in the engine."
             : label == "UniBijoy" ? "UniBijoy is a fixed Bangla keyboard layout included in the engine."
-            : "A compiled-in keyboard layout.";
+            : "A keyboard layout from the layouts folder.";
     }
 
     // The bar row is fixed by the compiled-in artwork. The menu geometry
@@ -587,7 +587,8 @@ export component AvroTopBar inherits Window {
     /// The layout's menu label.
     in-out property <string> active-layout: "Avro Phonetic (English to Bangla)";
     /// Every layout the menu offers: the built-in phonetic mode first, then the
-    /// fixed layouts the engine compiles in.
+    /// layout files from the layouts folder (or the shipped fallback before the
+    /// folder is seeded).
     in property <[string]> layouts: [
         "Avro Phonetic (English to Bangla)",
         "Avro Phonetic (Official)",
@@ -963,13 +964,13 @@ export component AvroTopBar inherits Window {
     }
 
     // The layout list. The original fills it from the installed layouts, then
-    // adds the two commands under a rule.
+    // adds the three commands under a rule.
     if root.open-menu == 3: MenuPanel {
         x: 35px;
         y: root.bar-height;
         panel-width: 240px;
         // The built-in mode, the language groups that have anything in them, a
-        // rule and the two commands; the count is `layout-menu-height`'s, which
+        // rule and the three commands; the count is `layout-menu-height`'s, which
         // is also what the window grows by.
         panel-height: root.layout-menu-height;
 
@@ -1040,6 +1041,19 @@ export component AvroTopBar inherits Window {
                 }
             }
             MenuRule { }
+
+            MenuRow {
+                label: "Import Layout...";
+                hovered => {
+                    root.submenu = 0;
+                    root.pending-submenu = 0;
+                    submenu-delay.running = false;
+                }
+                clicked => {
+                    root.open-menu = 0;
+                    root.menu-command("Import Layout...");
+                }
+            }
 
             MenuRow {
                 label: "Locate keyboard layout...";

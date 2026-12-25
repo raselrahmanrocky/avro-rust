@@ -10,7 +10,7 @@ use std::path::Path;
 use avro_core::layout::keymap::{KeyState, vk};
 use avro_core::layout::{Layout, StudioEngine};
 
-use crate::topbar_state::{LAYOUTS, LayoutEntry, layout_label};
+use crate::layouts::{self, LayoutEntry};
 
 /// Keys drawn per physical keyboard row, in US keyboard order.
 const PHYSICAL_ROWS: [&[(&str, u32)]; 4] = [
@@ -169,7 +169,7 @@ pub fn preview_for(choice: Option<&str>) -> LayoutPreview {
             };
         }
         if let Some(entry) = entry_for_label(arg) {
-            return preview_for_entry(entry);
+            return preview_for_entry(&entry);
         }
         if let Some(document) = avro_config::shipped_layout_document(arg) {
             return match avro_core::layout::load_json(document.as_bytes()) {
@@ -182,17 +182,15 @@ pub fn preview_for(choice: Option<&str>) -> LayoutPreview {
 
     let saved = crate::topbar::settings_file().map(|path| crate::settings_file::load_layout(&path));
     if let Some(saved) = saved
-        && let Some(label) = layout_label(&saved.id, &saved.name)
-        && let Some(entry) = entry_for_label(label)
+        && let Some(entry) = layouts::find_by_id_name(&saved.id, &saved.name)
     {
-        return preview_for_entry(entry);
+        return preview_for_entry(&entry);
     }
-    preview_for_entry(&LAYOUTS[0])
+    preview_for_entry(&layouts::builtin_phonetic())
 }
 
-fn entry_for_label(value: &str) -> Option<&'static LayoutEntry> {
-    let label = layout_label(value, value)?;
-    LAYOUTS.iter().find(|entry| entry.label == label)
+fn entry_for_label(value: &str) -> Option<LayoutEntry> {
+    layouts::find_by_id_name(value, value)
 }
 
 fn error_preview(choice: &str, why: &str) -> LayoutPreview {
@@ -208,7 +206,7 @@ fn error_preview(choice: &str, why: &str) -> LayoutPreview {
 fn preview_for_entry(entry: &LayoutEntry) -> LayoutPreview {
     if entry.slug == avro_core::dispatch::PHONETIC_LAYOUT_ID {
         return LayoutPreview {
-            title: entry.label.to_owned(),
+            title: entry.label.clone(),
             subtitle: String::from("Avro Phonetic · Unicode / ANSI output"),
             info: String::from(
                 "Type romanised English in any TSF or Hook-backed application. Candidates appear above the caret; choose other phonetic rulesets from the Top Bar layout menu.",
@@ -217,15 +215,15 @@ fn preview_for_entry(entry: &LayoutEntry) -> LayoutPreview {
             rules: Vec::new(),
         };
     }
-    let Some(document) = avro_config::shipped_layout_document(entry.slug) else {
+    let Some(document) = layouts::document_for_entry(entry) else {
         return error_preview(
-            entry.slug,
+            &entry.slug,
             "The layout document is not included in this build.",
         );
     };
     match avro_core::layout::load_json(document.as_bytes()) {
-        Ok(layout) => preview_from_layout(&layout, entry.label.to_owned()),
-        Err(error) => error_preview(entry.slug, &error.to_string()),
+        Ok(layout) => preview_from_layout(&layout, entry.label.clone()),
+        Err(error) => error_preview(&entry.slug, &error.to_string()),
     }
 }
 
@@ -390,14 +388,10 @@ pub fn spawn_active() -> bool {
     command.spawn().is_ok()
 }
 
-fn active_layout_slug() -> Option<&'static str> {
+fn active_layout_slug() -> Option<String> {
     let path = crate::topbar::settings_file()?;
     let saved = crate::settings_file::load_layout(&path);
-    let label = layout_label(&saved.id, &saved.name)?;
-    LAYOUTS
-        .iter()
-        .find(|entry| entry.label == label)
-        .map(|entry| entry.slug)
+    layouts::find_by_id_name(&saved.id, &saved.name).map(|entry| entry.slug)
 }
 
 #[cfg(not(windows))]

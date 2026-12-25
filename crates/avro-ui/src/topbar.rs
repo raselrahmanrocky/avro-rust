@@ -23,7 +23,7 @@ use crate::locale_sync::LocaleFollower;
 use crate::topbar_cursor;
 use crate::topbar_hint::{HINT_HIDE_PAUSE_MS, HINT_PAUSE_MS, HintWindow};
 use crate::topbar_position::{self, BarPosition, TopBarSettings};
-use crate::topbar_state::{LAYOUTS, TopBarState};
+use crate::topbar_state::TopBarState;
 use crate::window_mode::WindowModes;
 use slint::{ComponentHandle, PhysicalPosition, SharedString};
 use std::cell::{Cell, RefCell};
@@ -631,9 +631,8 @@ impl AvroTopBarController {
         ui.set_mode_height(22.0);
         ui.set_mode_shows_text(true);
 
-        // The layout menu is the built-in phonetic mode first, then the fixed
-        // layouts. No file system is consulted: the retired XML layout document
-        // is gone, and startup must never read one.
+        // The layout menu is the built-in phonetic mode first, then every layout
+        // file in the layouts folder (or the shipped fallback before seeding).
         let layouts = layout_labels();
         ui.set_layouts(model(strings(&layouts)));
         let (bangla_layouts, other_layouts) = group_layouts(layouts.get(1..).unwrap_or_default());
@@ -1046,7 +1045,16 @@ impl AvroTopBarController {
         }
     }
 
-    /// Advances to the next compiled-in layout, for the layout-switch hotkey.
+    /// Re-reads the layouts folder into the menu models.
+    pub fn reload_layouts(&self) {
+        let layouts = layout_labels();
+        self.ui.set_layouts(model(strings(&layouts)));
+        let (bangla_layouts, other_layouts) = group_layouts(layouts.get(1..).unwrap_or_default());
+        self.ui.set_bangla_layouts(model(strings(&bangla_layouts)));
+        self.ui.set_other_layouts(model(strings(&other_layouts)));
+    }
+
+    /// Advances to the next layout in the catalog, for the layout-switch hotkey.
     pub fn cycle_layout(&self) {
         let labels = layout_labels();
         if labels.is_empty() {
@@ -1258,13 +1266,13 @@ impl AvroTopBarController {
 /// The menu labels the layout dropdown offers, in order.
 #[must_use]
 pub fn layout_labels() -> Vec<String> {
-    LAYOUTS.iter().map(|entry| entry.label.to_owned()).collect()
+    crate::layouts::labels()
 }
 
 /// Every layout the menu offers.
 ///
-/// The list is compiled in: the fixed layouts are engine data now, and the bar
-/// no longer scans a directory for a retired file extension at startup.
+/// The list comes from the layouts folder when it is seeded, and from the
+/// compiled-in shipped layouts before that.
 #[must_use]
 pub fn discover_layouts() -> Vec<String> {
     layout_labels()

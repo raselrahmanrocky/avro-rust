@@ -55,6 +55,8 @@ pub enum Command {
     AnsiImport,
     /// Open the ANSI mapping folder.
     AnsiLocate,
+    /// Import a layout file into the layouts folder.
+    LayoutImport,
     /// Nothing to do with the options.
     Other,
 }
@@ -155,6 +157,8 @@ pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
 
         "Import Mapping..." => return Command::AnsiImport,
         "Locate Mapping..." => return Command::AnsiLocate,
+
+        "Import Layout..." => return Command::LayoutImport,
 
         _ => return Command::Other,
     }
@@ -542,6 +546,10 @@ mod tests {
             menu_command("Locate Mapping...", &mut options),
             Command::AnsiLocate
         );
+        assert_eq!(
+            menu_command("Import Layout...", &mut options),
+            Command::LayoutImport
+        );
         assert_eq!(options, AvroSettingsState::default());
     }
 
@@ -591,6 +599,7 @@ mod tests {
             "Spell checker...",
             "Import Mapping...",
             "Locate Mapping...",
+            "Import Layout...",
         ];
         let mut seen = labels.to_vec();
         seen.sort_unstable();

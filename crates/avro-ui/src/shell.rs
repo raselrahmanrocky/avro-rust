@@ -272,6 +272,7 @@ impl Shell {
                     }
                     shell.commit_options(options);
                 }
+                Command::LayoutImport => shell.import_layout(),
                 command => {
                     if !shell_options::run_common_command(command, &bar, path.as_deref()) {
                         trace!("Menu => {label}");
@@ -289,6 +290,27 @@ impl Shell {
                 let Some(shell) = weak.upgrade() else {
                     return;
                 };
+                if kind.as_str() == "layout" {
+                    match action.as_str() {
+                        "Export" => {
+                            shell.export_layout(target.as_str());
+                            return;
+                        }
+                        "Delete" => {
+                            shell.delete_layout(target.as_str());
+                            return;
+                        }
+                        "Read Description" => {
+                            let text = crate::layouts::find_by_label(target.as_str()).map_or_else(
+                                || format!("{target}\n\nA keyboard layout."),
+                                |entry| crate::layouts::describe(&entry),
+                            );
+                            crate::external::notice("Read Description", &text);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let command =
                     shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
                 match command {
@@ -354,6 +376,174 @@ impl Shell {
         });
     }
 
+    /// Imports a `.avrolayout` or `.json` layout file into the layouts folder.
+    fn import_layout(self: &Rc<Self>) {
+        let Some(dir) = avro_config::default_layouts_dir() else {
+            crate::external::notice(
+                "Import Layout",
+                "The layouts folder is not available on this system.",
+            );
+            return;
+        };
+        crate::layouts::ensure_defaults();
+        let Some(source) = crate::file_dialog::open_layout(Some(&dir)) else {
+            return;
+        };
+        let plan = match avro_config::plan_import(&source, &dir) {
+            Ok(plan) => plan,
+            Err(error) => {
+                crate::external::notice(
+                    "Import Layout",
+                    &format!(
+                        "\"{}\" is not a valid layout file.\n\n{error}",
+                        source.display()
+                    ),
+                );
+                return;
+            }
+        };
+        if plan.destination.exists()
+            && !crate::external::confirm(
+                "Import Layout",
+                &format!(
+                    "A layout with this id already exists in the layouts folder:\n{}\n\nReplace it?",
+                    plan.destination.display()
+                ),
+            )
+        {
+            return;
+        }
+        match avro_config::import_layout(&source, &dir) {
+            Ok(record) => {
+                self.bar.reload_layouts();
+                crate::external::notice(
+                    "Import Layout",
+                    &format!(
+                        "\"{}\" was imported into the layouts folder.\n\nSelect it from the Keyboard Layout menu.",
+                        record.name
+                    ),
+                );
+            }
+            Err(error) => crate::external::notice(
+                "Import Layout",
+                &format!("The layout could not be imported.\n\n{error}"),
+            ),
+        }
+    }
+
+    /// Exports one layout from the layouts folder as `.avrolayout` or `.json`.
+    fn export_layout(&self, label: &str) {
+        let Some(entry) = crate::layouts::find_by_label(label) else {
+            crate::external::notice(
+                "Export Layout",
+                &format!("\"{label}\" is not a layout in the menu."),
+            );
+            return;
+        };
+        if entry.slug == avro_core::dispatch::PHONETIC_LAYOUT_ID {
+            crate::external::notice(
+                "Export Layout",
+                "The built-in phonetic engine has no layout file to export.",
+            );
+            return;
+        }
+        let Some(dir) = avro_config::default_layouts_dir() else {
+            crate::external::notice(
+                "Export Layout",
+                "The layouts folder is not available on this system.",
+            );
+            return;
+        };
+        crate::layouts::ensure_defaults();
+        let Some(record) = avro_config::record_by_slug(&dir, &entry.slug) else {
+            crate::external::notice(
+                "Export Layout",
+                &format!("\"{label}\" has no layout file to export."),
+            );
+            return;
+        };
+        let suggested = format!("{}.avrolayout", record.slug);
+        let Some(chosen) = crate::file_dialog::save_layout(Some(&dir), &suggested) else {
+            return;
+        };
+        let destination = if avro_config::LayoutFormat::from_path(&chosen).is_none() {
+            chosen.with_extension("avrolayout")
+        } else {
+            chosen
+        };
+        match avro_config::export_layout(&record.path, &destination) {
+            Ok(info) => {
+                let format = destination
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or("avrolayout");
+                crate::external::notice(
+                    "Export Layout",
+                    &format!(
+                        "\"{}\" was exported as .{format}:\n{}",
+                        info.name,
+                        destination.display()
+                    ),
+                );
+            }
+            Err(error) => crate::external::notice(
+                "Export Layout",
+                &format!("The layout could not be exported.\n\n{error}"),
+            ),
+        }
+    }
+
+    /// Deletes one layout file from the layouts folder.
+    fn delete_layout(&self, label: &str) {
+        let Some(entry) = crate::layouts::find_by_label(label) else {
+            return;
+        };
+        if entry.slug == avro_core::dispatch::PHONETIC_LAYOUT_ID {
+            crate::external::notice(
+                "Delete Layout",
+                "The built-in phonetic engine cannot be deleted.",
+            );
+            return;
+        }
+        let Some(dir) = avro_config::default_layouts_dir() else {
+            crate::external::notice(
+                "Delete Layout",
+                "The layouts folder is not available on this system.",
+            );
+            return;
+        };
+        let Some(record) = avro_config::record_by_slug(&dir, &entry.slug) else {
+            crate::external::notice(
+                "Delete Layout",
+                &format!("\"{label}\" is a compiled-in layout and cannot be deleted."),
+            );
+            return;
+        };
+        if !crate::external::confirm(
+            "Delete Layout",
+            &format!(
+                "Delete \"{label}\" from the layouts folder?\n\n{}",
+                record.path.display()
+            ),
+        ) {
+            return;
+        }
+        match avro_config::remove_layout(&dir, &entry.slug) {
+            Ok(()) => {
+                self.bar.reload_layouts();
+                if self.bar.state().active_layout == entry.label
+                    && let Some(fallback) = crate::layouts::catalog().into_iter().next()
+                {
+                    self.bar.select_layout(&fallback.label);
+                }
+            }
+            Err(error) => crate::external::notice(
+                "Delete Layout",
+                &format!("The layout could not be deleted.\n\n{error}"),
+            ),
+        }
+    }
+
     /// Connects the Top Bar's session callbacks to the shared options record.
     fn bind_session_callbacks(self: &Rc<Self>) {
         let mode_shell = Rc::downgrade(self);
@@ -387,21 +577,18 @@ impl Shell {
             },
             move |layout| {
                 trace!("Layout => {layout}");
-                let Some(entry) = crate::topbar_state::LAYOUTS
-                    .iter()
-                    .find(|entry| entry.label == layout)
-                else {
+                let Some(entry) = crate::layouts::find_by_label(&layout) else {
                     return;
                 };
                 let Some(path) = layout_path.as_deref() else {
                     return;
                 };
                 let name = if entry.slug == avro_core::dispatch::PHONETIC_LAYOUT_ID {
-                    "Avro Phonetic"
+                    String::from("Avro Phonetic")
                 } else {
-                    entry.label
+                    entry.label.clone()
                 };
-                if let Err(error) = settings_file::save_layout(path, entry.slug, name) {
+                if let Err(error) = settings_file::save_layout(path, &entry.slug, &name) {
                     eprintln!("Layout was not saved to {}: {error}", path.display());
                 }
             },
