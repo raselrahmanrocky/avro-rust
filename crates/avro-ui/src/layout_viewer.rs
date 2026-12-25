@@ -1,11 +1,14 @@
 //! The built-in keyboard Layout Viewer.
 //!
 //! The viewer is part of the single `Avro Keyboard.exe`: the Top Bar opens it
-//! as a `--layout-viewer` sub-process and closing its window releases every GDI
-//! object and font it created. It reads the same shipped layout documents the
-//! engines use, so the key caps show what typing will actually emit.
+//! in-process on a short-lived dedicated UI thread, so there is never a second
+//! PID, and closing its window releases every GDI object and font it created.
+//! The process's working set is trimmed when that thread exits. It reads the
+//! same shipped layout documents the engines use, so the key caps show what
+//! typing will actually emit.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use avro_core::layout::keymap::{KeyState, vk};
 use avro_core::layout::{Layout, StudioEngine};
@@ -73,6 +76,12 @@ const PHYSICAL_ROWS: [&[(&str, u32)]; 4] = [
 
 /// The maximum number of phonetic rules the preview lists.
 const RULE_LIMIT: usize = 54;
+
+/// Whether the in-process Layout Viewer window is currently open.
+///
+/// Only one viewer instance exists per process; asking again focuses the
+/// existing window instead of creating another.
+static VIEWER_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// One key cap in the preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,7 +366,7 @@ fn one_line(text: &str, limit: usize) -> String {
     }
 }
 
-/// Opens the viewer window on Windows, or prints the text preview elsewhere.
+/// Opens the viewer window on Windows and blocks until it closes.
 ///
 /// # Errors
 ///
@@ -367,25 +376,61 @@ pub fn run(choice: Option<&str>) -> Result<(), String> {
     imp::show(&preview)
 }
 
-/// Spawns this same executable as `--layout-viewer` for the active layout.
+/// Opens the viewer for the active layout, in this process.
 ///
-/// Returns false when no process could be started.
-pub fn spawn_active() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let mut command = std::process::Command::new(exe);
-    command.arg("--layout-viewer");
-    if let Some(slug) = active_layout_slug() {
-        command.arg(slug);
+/// Returns false only when the viewer thread could not be started. A second
+/// request while the window is already open focuses that window and returns
+/// true without creating another process or window.
+pub fn open_active() -> bool {
+    open_in_process(active_layout_slug().as_deref())
+}
+
+/// Opens the Layout Viewer for `choice` (layout slug or display name) in this
+/// process on a short-lived thread.
+///
+/// The UI event loop stays responsive; the viewer owns its own messages and
+/// every GDI object is destroyed before the thread exits. No child process is
+/// started. The working set is trimmed after the window has been released.
+pub fn open_in_process(choice: Option<&str>) -> bool {
+    let preview = preview_for(choice);
+    if VIEWER_OPEN.load(Ordering::Acquire) {
+        let title = format!("Avro Layout Viewer — {}", preview.title);
+        if let Some(hwnd) = crate::window_presentation::find_window_by_title(&title) {
+            let _ = crate::window_presentation::present_avro_window(
+                hwnd,
+                crate::window_presentation::dialog_options(),
+            );
+        }
+        return true;
     }
-    #[cfg(windows)]
+    if VIEWER_OPEN
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
     {
-        use std::os::windows::process::CommandExt as _;
-        // CREATE_NO_WINDOW: the viewer is a GDI window, not a console program.
-        command.creation_flags(0x0800_0000);
+        return open_in_process(Some(&preview.title));
     }
-    command.spawn().is_ok()
+    struct ViewerOpenGuard;
+    impl Drop for ViewerOpenGuard {
+        fn drop(&mut self) {
+            VIEWER_OPEN.store(false, Ordering::Release);
+        }
+    }
+    let spawned = std::thread::Builder::new()
+        .name(String::from("avro-layout-viewer"))
+        .spawn(move || {
+            let _guard = ViewerOpenGuard;
+            let _ = imp::show(&preview);
+            // Fonts, brushes and the backing surface were owned by this
+            // thread's `State`; after `show` returns they are gone.
+            crate::memory::trim_process_memory();
+        });
+    match spawned {
+        Ok(_) => true,
+        Err(_) => {
+            VIEWER_OPEN.store(false, Ordering::Release);
+            false
+        }
+    }
 }
 
 fn active_layout_slug() -> Option<String> {

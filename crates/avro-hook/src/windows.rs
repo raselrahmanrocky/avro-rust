@@ -16,6 +16,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use avro_config::AvroConfig;
 use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
@@ -584,6 +585,128 @@ pub struct HookHandle {
     hook: HHOOK,
 }
 
+/// The dedicated hook-engine thread.
+///
+/// Dropping this handle posts `WM_QUIT` to the engine's own message queue and
+/// joins it. The hook is uninstalled on the engine thread before it exits, so
+/// no UI/Slint resource is ever touched from the hook callback.
+pub struct HookThread {
+    thread_id: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HookThread {
+    /// Whether the engine thread is still running.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.join.as_ref().is_some_and(|join| !join.is_finished())
+    }
+
+    /// The Win32 thread id of the hook engine.
+    #[must_use]
+    pub fn thread_id(&self) -> u32 {
+        self.thread_id
+    }
+
+    /// Stops the engine and waits for it to uninstall the hook.
+    pub fn shutdown(mut self) {
+        self.stop_and_join();
+    }
+
+    fn stop_and_join(&mut self) {
+        if self.thread_id != 0 {
+            // SAFETY: the thread published its id only after creating its
+            // message queue, and keeps pumping until this WM_QUIT arrives.
+            let _ = thread_pump::post_quit(self.thread_id);
+            self.thread_id = 0;
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for HookThread {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+/// Raw Win32 message pump for the engine thread.
+///
+/// `WH_KEYBOARD_LL` callbacks are delivered when the installing thread pumps
+/// messages. This is deliberately a tiny, allocation-free loop independent of
+/// Slint's event loop.
+mod thread_pump {
+    use std::mem::zeroed;
+
+    #[repr(C)]
+    struct Message {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        x: i32,
+        y: i32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PeekMessageW(message: *mut Message, hwnd: isize, min: u32, max: u32, remove: u32)
+        -> i32;
+        fn GetMessageW(message: *mut Message, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(message: *const Message) -> i32;
+        fn DispatchMessageW(message: *const Message) -> isize;
+        fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    pub(super) fn create_queue() {
+        let mut message = unsafe { zeroed::<Message>() };
+        // PM_NOREMOVE = 0: asking for it forces this thread's message queue to
+        // exist before its id is published to the spawning thread.
+        // SAFETY: `message` is valid writable storage for the call.
+        unsafe {
+            let _ = PeekMessageW(&raw mut message, 0, 0, 0, 0);
+        }
+    }
+
+    pub(super) fn current_thread_id() -> u32 {
+        // SAFETY: no preconditions.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    /// Pumps messages until `WM_QUIT` or a message-loop error.
+    pub(super) fn run_until_quit() {
+        let mut message = unsafe { zeroed::<Message>() };
+        loop {
+            // SAFETY: `message` is valid out-storage and this is the installing
+            // thread, so the low-level hook callback can run inside this call.
+            let result = unsafe { GetMessageW(&raw mut message, 0, 0, 0) };
+            if result <= 0 {
+                break;
+            }
+            // SAFETY: the message came from GetMessageW and is dispatched on
+            // the same thread.
+            unsafe {
+                let _ = TranslateMessage(&raw const message);
+                DispatchMessageW(&raw const message);
+            }
+        }
+    }
+
+    pub(super) fn post_quit(thread: u32) -> bool {
+        const WM_QUIT: u32 = 0x0012;
+        // SAFETY: `thread` is the engine's live thread id with a message queue.
+        unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) != 0 }
+    }
+}
+
 impl Drop for HookHandle {
     fn drop(&mut self) {
         // SAFETY: the handle came from SetWindowsHookExW and is removed once.
@@ -631,6 +754,53 @@ pub fn install_with(store: Arc<HookStore>) -> Option<HookHandle> {
         }
     };
     Some(HookHandle { hook })
+}
+
+/// Starts the typing engine on its own named thread with its own message loop.
+///
+/// The thread loads the configuration, creates the `avro_core::Session`,
+/// installs `WH_KEYBOARD_LL`, and pumps `GetMessageW` until the returned
+/// [`HookThread`] is dropped. It has no Slint/winit dependency: the hook
+/// callback only translates keys and posts small candidate snapshots into the
+/// UI bridge.
+///
+/// Returns `None` when the thread or hook could not be created. The hook code
+/// must have had [`set_candidate_host`] called on the UI thread first.
+pub fn spawn() -> Option<HookThread> {
+    let store = Arc::new(HookStore::default());
+    store.reload();
+    spawn_with(store)
+}
+
+/// [`spawn`] with an explicit store for embedders and tests.
+pub fn spawn_with(store: Arc<HookStore>) -> Option<HookThread> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u32>(1);
+    let join = std::thread::Builder::new()
+        .name(String::from("avro-typing-hook"))
+        .spawn(move || {
+            thread_pump::create_queue();
+            let installed = install_with(store);
+            let thread_id = thread_pump::current_thread_id();
+            if installed.is_none() {
+                let _ = ready_tx.send(0);
+                return;
+            }
+            let _ = ready_tx.send(thread_id);
+            // The only loop on this thread: no UI callbacks, no rendering.
+            thread_pump::run_until_quit();
+            // Dropping on the installing thread unhooks and clears RUNTIME.
+            drop(installed);
+        })
+        .ok()?;
+    let thread_id = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
+    if thread_id == 0 {
+        let _ = join.join();
+        return None;
+    }
+    Some(HookThread {
+        thread_id,
+        join: Some(join),
+    })
 }
 
 /// The `WH_KEYBOARD_LL` callback installed by [`install`].

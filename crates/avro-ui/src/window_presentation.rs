@@ -385,6 +385,10 @@ mod imp {
         if window.0.is_null() {
             return false;
         }
+        // Every window presented here is a tool window: it can still be
+        // activated (Settings needs the keyboard) but never receives a
+        // taskbar button or an Alt+Tab entry.
+        crate::window_style::apply_dialog_tool_window_styles_raw(hwnd);
         if options.center_on_screen {
             let _ = center_window(hwnd, options.parent_context, options.use_work_area);
         }

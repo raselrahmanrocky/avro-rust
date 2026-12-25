@@ -7,13 +7,16 @@
 //! [`CandidateRenderer`] and [`CandidateViewModel`] the TSF popup uses, so both
 //! backends look and page identically.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::candidate_model::{CandidateViewModel, ThemeMode, ThemePreference};
+use crate::event_bridge::{UiEvent, UiSender};
 use crate::renderer::{CandidateRenderer, HitTarget, RenderOptions, RenderedPopup};
+use crate::window_style::apply_floating_window_styles;
 use avro_hook::candidates::CardTheme;
 use avro_hook::windows::{self as hook_windows, CandidateCard, CandidateHost, ScreenRect};
 
@@ -54,8 +57,6 @@ const CARD_GAP: f32 = 4.0;
 const WORK_AREA_MARGIN_PX: u32 = 12;
 /// The window class the hook popup registers.
 const CLASS_NAME: &str = "AvroHookCandidates";
-/// Common words the pre-warm card shapes so the first real list is cheap.
-const SAMPLE_WORDS: &[&str] = &["আমি", "আমার", "আমরা", "আমাদের", "আমাকে", "আমারই"];
 /// The message Windows broadcasts after the personalisation settings change.
 const WM_SETTINGCHANGE: u32 = 0x001A;
 /// The area name that broadcast carries when the light/dark choice changed.
@@ -70,7 +71,16 @@ struct CardTarget {
 
 thread_local! {
     static CARD_TARGET: Cell<Option<CardTarget>> = const { Cell::new(None) };
+    /// The popup is created lazily on the UI thread and lives only there.
+    static POPUP: RefCell<Popup> = const { RefCell::new(Popup { hwnd: 0, data: 0 }) };
+    /// Cancels a pending popup release when a new card is shown.
+    static RELEASE_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
+
+/// How long an unused candidate popup stays allocated before its fonts, bitmap
+/// and renderer are dropped. Long enough to cover a normal word-to-word pause,
+/// short enough that an idle host keeps none of the card's footprint.
+const RELEASE_AFTER_HIDE: Duration = Duration::from_secs(5);
 
 fn wheel_delta(wparam: usize) -> i32 {
     i32::from(((wparam >> 16) & 0xffff) as u16 as i16)
@@ -829,9 +839,14 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// The shared hook candidate host.
+/// The sending half of the hook candidate host.
+///
+/// It is deliberately tiny and thread-safe: the hook thread only posts a
+/// snapshot into the bounded bridge and wakes the UI loop. The real popup,
+/// renderer and font cache live in the UI thread's [`POPUP`] slot and are
+/// created on the first suggestion.
 pub struct HookCandidateHost {
-    popup: Mutex<Popup>,
+    ui: UiSender,
 }
 
 struct Popup {
@@ -882,26 +897,13 @@ impl Popup {
             return false;
         };
         set_user_data(hwnd, data as usize);
+        // Slint/winit is not involved in this native popup, but applying the
+        // shared helper here keeps every floating surface on the same style
+        // contract and removes WS_EX_APPWINDOW defensively.
+        apply_floating_window_styles(hwnd);
         self.hwnd = hwnd.0 as usize;
         self.data = data as usize;
         true
-    }
-
-    fn prewarm(&mut self) {
-        if self.hwnd != 0 || !self.create() {
-            return;
-        }
-        let Some(hwnd) = self.handle() else {
-            return;
-        };
-        let Some(data) = self.block_mut() else {
-            return;
-        };
-        let sample: Vec<String> = SAMPLE_WORDS.iter().map(|word| (*word).to_owned()).collect();
-        data.view.set_items(sample, 0);
-        data.paint(hwnd);
-        data.view.clear();
-        data.popup = RenderedPopup::default();
     }
 
     fn show(&mut self, card: CandidateCard) {
@@ -977,6 +979,8 @@ impl Popup {
             data.wheel = 0;
             data.view.clear();
             data.popup = RenderedPopup::default();
+            data.surface = None;
+            data.renderer.clear_glyph_cache();
             data.placed = None;
         }
     }
@@ -996,53 +1000,139 @@ impl Popup {
     }
 }
 
-impl Drop for HookCandidateHost {
-    fn drop(&mut self) {
-        if let Ok(mut popup) = self.popup.lock() {
-            popup.destroy();
-        }
-    }
-}
-
 impl CandidateHost for HookCandidateHost {
     fn show(&self, card: CandidateCard) {
-        if let Ok(mut popup) = self.popup.lock() {
-            popup.show(card);
-        }
+        self.ui.send(UiEvent::ShowCandidates(card));
     }
 
     fn set_selected(&self, index: usize) {
-        if let Ok(mut popup) = self.popup.lock() {
-            popup.set_selected(index);
-        }
+        self.ui.send(UiEvent::SetCandidateSelection(index));
     }
 
     fn hide(&self) {
-        if let Ok(mut popup) = self.popup.lock() {
-            popup.hide();
-        }
-    }
-
-    fn prewarm(&self) {
-        if let Ok(mut popup) = self.popup.lock() {
-            popup.prewarm();
-        }
+        self.ui.hide_candidates();
     }
 }
 
-/// Builds the hook candidate host and registers it with the low-level hook
-/// backend. When `prewarm` is set, it also creates and pre-warms the popup
-/// window before the first real list.
+/// Applies one candidate event on the UI thread.
 ///
-/// Must be called on the UI thread before `avro_hook::windows::install()`.
-#[must_use]
-pub fn install(prewarm: bool) -> Arc<HookCandidateHost> {
-    let host = Arc::new(HookCandidateHost {
-        popup: Mutex::new(Popup { hwnd: 0, data: 0 }),
-    });
-    if prewarm {
-        host.prewarm();
+/// The popup is created on the first `ShowCandidates`; a hide before the first
+/// card is a no-op and allocates nothing.
+fn apply_event(event: &UiEvent) {
+    match event {
+        UiEvent::ShowCandidates(card) => show_candidates(card.clone()),
+        UiEvent::SetCandidateSelection(index) => {
+            set_candidate_selection(*index);
+        }
+        UiEvent::HideCandidates => hide_candidates(),
+        _ => {}
     }
+}
+
+/// Shows or replaces the candidate card on the UI thread.
+pub fn show_candidates(card: CandidateCard) {
+    cancel_release();
+    POPUP.with(|slot| slot.borrow_mut().show(card));
+}
+
+/// Moves the card highlight to a whole-list row on the UI thread.
+pub fn set_candidate_selection(index: usize) {
+    cancel_release();
+    POPUP.with(|slot| slot.borrow_mut().set_selected(index));
+}
+
+/// Hides the candidate card on the UI thread.
+pub fn hide_candidates() {
+    POPUP.with(|slot| slot.borrow_mut().hide());
+    schedule_release();
+}
+
+fn cancel_release() {
+    RELEASE_GENERATION.with(|generation| {
+        generation.set(generation.get().wrapping_add(1));
+    });
+}
+
+/// After the card has been hidden for a few seconds, drop its native window,
+/// font database, glyph cache and DIB, then trim the process working set. A
+/// later suggestion creates a fresh popup through the same lazy path.
+fn schedule_release() {
+    let generation = RELEASE_GENERATION.with(|slot| {
+        let next = slot.get().wrapping_add(1);
+        slot.set(next);
+        next
+    });
+    slint::Timer::single_shot(RELEASE_AFTER_HIDE, move || {
+        if RELEASE_GENERATION.with(Cell::get) != generation {
+            return;
+        }
+        POPUP.with(|slot| slot.borrow_mut().destroy());
+        crate::memory::trim_process_memory();
+    });
+}
+
+/// Applies a batch of events drained from the UI bridge.
+///
+/// Must be called on the UI thread. Non-candidate variants are ignored here;
+/// the binary's UI pump dispatches those to their own handlers.
+pub fn apply_events(events: &[UiEvent]) {
+    for event in events {
+        apply_event(event);
+    }
+}
+
+/// Destroys the lazily-created popup and releases its fonts and surface.
+///
+/// Must be called on the UI thread when the event loop is ending. After this
+/// returns the slot is empty, so a later candidate event creates a fresh popup.
+pub fn shutdown() {
+    cancel_release();
+    POPUP.with(|slot| slot.borrow_mut().destroy());
+}
+
+/// Installs the hook candidate host for the dedicated hook thread.
+///
+/// Must be called on the UI thread before the hook engine is spawned. The
+/// popup itself is not created here: it is strictly lazy and appears only when
+/// the first real candidate list arrives.
+#[must_use]
+pub fn install(ui: UiSender) -> Arc<HookCandidateHost> {
+    let host = Arc::new(HookCandidateHost { ui });
     hook_windows::set_candidate_host(Arc::clone(&host) as Arc<dyn CandidateHost>);
     host
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_thread_safe_host_only_posts_snapshots_to_the_bridge() {
+        let (sender, receiver) = crate::event_bridge::channel(8, || {});
+        let host = HookCandidateHost { ui: sender };
+        let card = CandidateCard {
+            items: vec![String::from("আমি"), String::from("আমার")],
+            active: 0,
+            anchor: ScreenRect {
+                left: 10,
+                top: 20,
+                right: 11,
+                bottom: 40,
+            },
+            theme: CardTheme::Auto,
+        };
+
+        CandidateHost::show(&host, card);
+        CandidateHost::set_selected(&host, 1);
+        CandidateHost::hide(&host);
+
+        let mut events = Vec::new();
+        receiver.drain(|event| events.push(event));
+        assert!(matches!(events[0], UiEvent::ShowCandidates(_)));
+        assert!(matches!(events[1], UiEvent::SetCandidateSelection(1)));
+        assert!(matches!(events[2], UiEvent::HideCandidates));
+        // This test never creates an HWND, proving the producer half is
+        // independent of the UI thread's popup ownership.
+        assert_eq!(events.len(), 3);
+    }
 }

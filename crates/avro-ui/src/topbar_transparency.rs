@@ -143,29 +143,6 @@ mod imp {
     /// all. Slint does not set it — the window Slint opens is a plain topmost
     /// popup — so this module adds it before asking for the alpha.
     const WS_EX_LAYERED: i32 = 0x0008_0000;
-    /// `WS_EX_TOOLWINDOW`: keeps the bar out of the taskbar and Alt+Tab, which
-    /// the original's `TTopBar` has (`docs/REVERSE_ENGINEERING.md` §3).
-    const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
-    /// `WS_EX_APPWINDOW`: forces a taskbar button even for a tool window. Slint
-    /// sets it, so it has to come off or the two would fight.
-    const WS_EX_APPWINDOW: i32 = 0x0004_0000;
-    /// `WS_EX_NOACTIVATE`: clicking the bar leaves the foreground application
-    /// in front. Without it, a click on the mode button makes the bar the
-    /// foreground window and Windows reverts the application's input language
-    /// as soon as it gets focus back.
-    const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
-    /// `WS_EX_TOPMOST`: the bar floats above the other windows, which is what
-    /// the original's `TTopBar` has. Slint sets the level once, when the window
-    /// is opened, and does not set it again for a window that is opened a second
-    /// time — the backend throws the native window away when it is hidden, and
-    /// the new one comes back at the normal level. So the bit is set here.
-    const WS_EX_TOPMOST: i32 = 0x0000_0008;
-    /// `HWND_TOPMOST`: the z-order band `SetWindowPos` moves a window into.
-    const HWND_TOPMOST: isize = -1;
-    /// `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER`: the
-    /// window keeps its place and its focus; only its z-order changes.
-    const SWP_KEEP: u32 = 0x0001 | 0x0002 | 0x0010 | 0x0200;
-
     /// What the enumeration collects: the process it wants and what it finds.
     struct Search<'a> {
         /// The process whose windows are candidates.
@@ -230,15 +207,6 @@ mod imp {
         fn GetWindowTextW(window: isize, buffer: *mut u16, length: i32) -> i32;
         fn GetWindowLongW(window: isize, index: i32) -> i32;
         fn SetWindowLongW(window: isize, index: i32, value: i32) -> i32;
-        fn SetWindowPos(
-            window: isize,
-            insert_after: isize,
-            x: i32,
-            y: i32,
-            width: i32,
-            height: i32,
-            flags: u32,
-        ) -> i32;
         fn SetLayeredWindowAttributes(window: isize, key: u32, alpha: u8, flags: u32) -> i32;
         fn GetCursorPos(point: *mut Point) -> i32;
         fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
@@ -365,28 +333,22 @@ mod imp {
         let Some(window) = bar_window(title) else {
             return false;
         };
-        // Four style repairs, all matching the original's window: it is a *tool
-        // window* (no taskbar button, not in Alt+Tab), it is *layered*, which is
-        // what lets it have an alpha at all, it is *always on top*, and it does
-        // not take focus from the application under a click. Slint opens a plain
-        // topmost popup and sets `WS_EX_APPWINDOW`, which would keep the taskbar
-        // button, so the app-window bit comes off as the other bits go on.
+        // One shared helper applies the non-activating tool-window styles
+        // (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`, without
+        // `WS_EX_APPWINDOW`) and puts the window back into the topmost band.
+        // Slint sets `WS_EX_APPWINDOW` and can recreate the HWND after hiding
+        // the bar, so this runs on every alpha application.
+        crate::window_style::apply_floating_window_styles_raw(window);
+        // `WS_EX_LAYERED` is specific to the bar's alpha and is not part of the
+        // general floating-window contract, so it is added here.
         //
         // SAFETY: `window` came from `EnumWindows`; the index and value are
         // plain integers.
         let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) };
-        let wanted = (style | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE)
-            & !WS_EX_APPWINDOW;
+        let wanted = style | WS_EX_LAYERED;
         if wanted != style {
             // SAFETY: as above; the previous value is not needed back.
             unsafe { SetWindowLongW(window, GWL_EXSTYLE, wanted) };
-            // The z-order is not part of the style bits: Windows only moves the
-            // window into the topmost band when it is told to. A window that
-            // comes back from the tray is created at the normal level, so this
-            // is what puts it back on top.
-            // SAFETY: `window` is a live handle and the values are plain
-            // integers.
-            unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_KEEP) };
         }
         // SAFETY: `window` came from `EnumWindows`, and the three other values
         // are plain integers.

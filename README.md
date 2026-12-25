@@ -137,10 +137,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
 It writes `dist/Avro Keyboard.exe` (the single entry point: Top Bar, tray,
-low-level hook host, lazy Settings dialog, Layout Viewer and TSF registration
-helper) and the single `dist/avro_tsf.dll` beside it. The internal flags are
-`--settings [page]`, `--layout-viewer [layout]`, `--install-tsf` and
-`--uninstall-tsf`.
+dedicated low-level typing-hook thread, lazy Settings dialog, in-process Layout
+Viewer and TSF registration helper) and the single `dist/avro_tsf.dll` beside
+it. The internal flags are `--settings [page]`, `--layout-viewer [layout]`,
+`--install-tsf` and `--uninstall-tsf`. A later `--settings` or
+`--layout-viewer` launch forwards to the running host and exits; it never
+starts a second host PID. See
+[`docs/SINGLE_PROCESS_ARCHITECTURE.md`](docs/SINGLE_PROCESS_ARCHITECTURE.md)
+for the thread model, window-style contract and verification script.
 
 Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual
 Studio C++ build tools for linking. Without them, either install the build

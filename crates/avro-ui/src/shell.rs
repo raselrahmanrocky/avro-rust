@@ -216,7 +216,14 @@ impl Shell {
     /// callback has returned.
     fn close_dialog(&self) {
         if let Some(ui) = self.dialog.borrow_mut().take() {
-            slint::Timer::single_shot(Duration::ZERO, move || drop(ui));
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                drop(ui);
+                // The dialog's fonts, textures and tree were the heaviest
+                // transient allocations in the process. Page them out once the
+                // drop has actually happened, not while the Slint callback that
+                // closed it is still on the stack.
+                crate::memory::trim_process_memory();
+            });
         }
     }
 

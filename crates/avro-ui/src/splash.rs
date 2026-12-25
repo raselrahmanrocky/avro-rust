@@ -50,5 +50,6 @@ pub fn show() {
             let _ = window.hide();
         }
         ACTIVE.with(|slot| *slot.borrow_mut() = None);
+        crate::memory::trim_process_memory();
     });
 }

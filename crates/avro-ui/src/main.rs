@@ -1,5 +1,6 @@
-//! The unified `Avro Keyboard.exe` entry point: Top Bar host, lazy Settings
-//! dialog, Layout Viewer and TSF registration helper in one binary.
+//! The unified `Avro Keyboard.exe` entry point: Top Bar host, dedicated typing
+//! hook thread, lazy Settings dialog, in-process Layout Viewer and TSF
+//! registration helper in one binary.
 //!
 //! ```text
 //! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard
@@ -7,24 +8,33 @@
 //! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard -- --layout-viewer bijoy-layout
 //! ```
 //!
-//! With no arguments the Top Bar host runs with the system tray and the lazy
-//! "Customize Avro Keyboard" dialog. `--settings [page]` opens the dialog alone,
-//! `--layout-viewer [layout]` opens the internal GDI layout preview, and
-//! `--install-tsf` / `--uninstall-tsf` register or remove the text service.
+//! With no arguments the Top Bar host runs with the system tray, the hook
+//! engine thread and the lazy "Customize Avro Keyboard" dialog. A later launch
+//! of `--settings [page]` or `--layout-viewer [layout]` forwards the request to
+//! the running host instead of starting another process; if no host is running
+//! the same request is handled inside the new host. Neither flag starts a child
+//! process. `--install-tsf` / `--uninstall-tsf` register or remove the text
+//! service (a one-shot administrator helper that may spawn Windows' own
+//! `regsvr32` / PowerShell tools, never another Avro keyboard instance).
 //!
 //! `--report-menus` prints the layout menu's geometry without opening a window,
 //! which is how the numbers the `.slint` file computes can be checked on a
 //! machine with no display.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// No console window is ever created, in debug or release builds. CLI helpers
+// attach to the parent console only when they have something to print.
+#![windows_subsystem = "windows"]
 
+#[cfg(windows)]
+use std::cell::RefCell;
+#[cfg(windows)]
+use std::collections::VecDeque;
 use std::rc::Rc;
 #[cfg(windows)]
 use std::sync::Mutex;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use avro_ui::settings::{self, SettingsWindow};
 use avro_ui::topbar::AvroTopBarController;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -36,23 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    fresh_window_surfaces();
-
     match first {
-        Some("--settings") => {
-            let page = args
-                .get(1)
-                .and_then(|value| value.parse::<i32>().ok())
-                .unwrap_or_default()
-                .clamp(0, 6);
-            run_settings_only(page)?;
-            return Ok(());
-        }
-        Some("--layout-viewer") => {
-            avro_ui::layout_viewer::run(args.get(1).map(String::as_str))
-                .map_err(std::io::Error::other)?;
-            return Ok(());
-        }
         Some("--install-tsf") => {
             attach_cli_console();
             avro_ui::tsf_setup::install().map_err(std::io::Error::other)?;
@@ -66,17 +60,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     }
 
-    run_host(&args).map_err(Into::into)
-}
+    fresh_window_surfaces();
 
-/// The Top Bar host: one bar window, tray icon, hook and lazy Settings dialog.
-fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
+    // Acquire the process-wide single-instance mutex before any runtime flag is
+    // interpreted. A second `--settings` or `--layout-viewer` launch is a short
+    // command courier: it forwards one message to the already-running host and
+    // exits. It never becomes a second keyboard host or opens a second window.
     #[cfg(windows)]
     let instance = SingleInstanceGuard::acquire();
     #[cfg(windows)]
     if instance.already_running {
+        let _ = forward_runtime_command(&args);
         return Ok(());
     }
+
+    run_host(&args).map_err(Into::into)
+}
+
+/// The Top Bar host: one bar window, tray icon, dedicated hook thread and lazy
+/// Settings dialog.
+fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     let lifecycle = LifecycleGuard::install();
 
@@ -124,26 +127,40 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     // pass removes profiles left behind by an earlier crash.
     let _ = avro_ui::tsf_lifecycle::reconcile_profiles(&startup.enabled_profiles);
 
-    // The low-level hook is the fallback input backend (and the only backend in
-    // "Low-Level Hook only" mode). It reloads the config file whenever a newer
-    // version is published through IPC, so Apply in the dialog reaches it
-    // without a restart. The hook cannot draw a window itself, so its candidate
-    // popup host is installed first; both live on the UI thread.
-    // Settings index 1 is TSF-only, where the hook popup can never be shown.
-    #[cfg(windows)]
-    let prewarm_hook_candidates = startup.input_backend_mode != 1;
-    #[cfg(windows)]
-    let hook_candidates = avro_ui::hook_candidates::install(prewarm_hook_candidates);
-    #[cfg(windows)]
-    let hook = avro_hook::windows::install();
-
     // The Settings window is not created here. The shell creates it on demand
     // when a menu or hotkey asks for it, and frees it again after closing.
     let shell = avro_ui::shell::Shell::new(&controller, path.clone())?;
 
+    // The hook engine runs on its own thread. Install the candidate UI host
+    // (which only posts into this bounded bridge) and register the UI-side
+    // handlers before spawning it, so no early event can be lost. The popup
+    // window, fonts and renderer are not created until the first suggestion.
+    #[cfg(windows)]
+    let hook_candidates = {
+        let (sender, receiver) =
+            avro_ui::event_bridge::channel(avro_ui::event_bridge::UI_EVENT_CAPACITY, || {
+                let _ = slint::invoke_from_event_loop(pump_ui_events);
+            });
+        UI_RECEIVER.with(|slot| *slot.borrow_mut() = Some(receiver));
+        UI_HANDLERS.with(|slot| {
+            *slot.borrow_mut() = Some(UiHandlers {
+                shell: Rc::clone(&shell),
+                controller: Rc::clone(&controller),
+            });
+        });
+        let host = avro_ui::hook_candidates::install(sender);
+        pump_forwarded_commands();
+        host
+    };
+    #[cfg(windows)]
+    let hook = avro_hook::windows::spawn();
+
     // `--open-settings [page]` opens the Settings dialog at startup.
     if let Some(page) = open_settings_page(args) {
         shell.open_settings(page)?;
+    }
+    if let Some(choice) = layout_viewer_choice(args) {
+        let _ = avro_ui::layout_viewer::open_in_process(choice.as_deref());
     }
 
     // Reconcile the bar with the shared mode the TSF/hook backends read. With
@@ -214,36 +231,245 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     drop(hook);
     #[cfg(windows)]
-    drop(hook_candidates);
+    {
+        // The hook thread has stopped posting by now. Destroy the popup and
+        // release its fonts/surface before the shell and receiver go away.
+        avro_ui::hook_candidates::shutdown();
+        UI_HANDLERS.with(|slot| *slot.borrow_mut() = None);
+        UI_RECEIVER.with(|slot| *slot.borrow_mut() = None);
+        drop(hook_candidates);
+    }
     drop(shell);
-    #[cfg(windows)]
-    drop(instance);
     result
 }
 
-/// The Settings dialog on its own, for `Avro Keyboard.exe --settings [page]`.
-fn run_settings_only(page: i32) -> Result<(), Box<dyn std::error::Error>> {
-    let window = SettingsWindow::new()?;
-    window.set_native_chrome(true);
-    let path = avro_ui::topbar::settings_file();
-    if let Some(path) = &path {
-        settings::load(&window, path);
+#[cfg(windows)]
+struct UiHandlers {
+    shell: Rc<avro_ui::shell::Shell>,
+    controller: Rc<AvroTopBarController>,
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// The UI end of the bounded hook -> UI event bridge.
+    static UI_RECEIVER: RefCell<Option<avro_ui::event_bridge::UiReceiver>> =
+        const { RefCell::new(None) };
+    /// The UI objects used to apply bridged commands. These are `Rc`s and stay
+    /// strictly on the Slint/UI thread.
+    static UI_HANDLERS: RefCell<Option<UiHandlers>> = const { RefCell::new(None) };
+    /// Commands forwarded by a second launch before the UI is ready.
+    static FORWARDED_COMMANDS: RefCell<VecDeque<ForwardedCommand>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+#[cfg(windows)]
+fn ui_handlers() -> Option<(Rc<avro_ui::shell::Shell>, Rc<AvroTopBarController>)> {
+    UI_HANDLERS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|handlers| (Rc::clone(&handlers.shell), Rc::clone(&handlers.controller)))
+    })
+}
+
+/// Drains the hook-to-UI bridge. Always runs on the Slint/UI thread.
+#[cfg(windows)]
+fn pump_ui_events() {
+    let mut events = Vec::new();
+    UI_RECEIVER.with(|slot| {
+        if let Some(receiver) = slot.borrow().as_ref() {
+            receiver.drain(|event| events.push(event));
+        }
+    });
+    for event in events {
+        dispatch_ui_event(event);
     }
-    window.set_active_tab(page);
-    settings::bind_settings_with_close(
-        &window,
-        path,
-        |options| {
-            avro_ui::system_settings::apply(&options);
-        },
-        || {
+}
+
+/// Applies one bridged command on the UI thread.
+#[cfg(windows)]
+fn dispatch_ui_event(event: avro_ui::event_bridge::UiEvent) {
+    use avro_ui::event_bridge::UiEvent;
+    match event {
+        UiEvent::ShowCandidates(card) => avro_ui::hook_candidates::show_candidates(card),
+        UiEvent::SetCandidateSelection(index) => {
+            avro_ui::hook_candidates::set_candidate_selection(index);
+        }
+        UiEvent::HideCandidates => avro_ui::hook_candidates::hide_candidates(),
+        UiEvent::ModeToggle(is_bangla) => {
+            if let Some((_, controller)) = ui_handlers() {
+                controller.window().set_is_bangla(is_bangla);
+                controller.window().invoke_mode_toggled(is_bangla);
+            }
+        }
+        UiEvent::OpenSettings(page) => {
+            if let Some((shell, _)) = ui_handlers()
+                && let Err(error) = shell.open_settings(page)
+            {
+                eprintln!("Settings dialog could not open: {error}");
+            }
+        }
+        UiEvent::OpenLayoutViewer(choice) => {
+            if !avro_ui::layout_viewer::open_in_process(choice.as_deref()) {
+                eprintln!("Layout Viewer could not be opened");
+            }
+        }
+        UiEvent::ShowTopBar => {
+            if let Some((_, controller)) = ui_handlers() {
+                controller.show_bar();
+            }
+        }
+        UiEvent::Exit => {
             let _ = slint::quit_event_loop();
-        },
-    );
-    settings::show(&window)?;
-    slint::run_event_loop_until_quit()?;
-    drop(window);
-    Ok(())
+        }
+    }
+}
+
+/// A runtime command forwarded by a second invocation of the executable.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ForwardedCommand {
+    OpenSettings(i32),
+    OpenLayoutViewer(Option<String>),
+    ShowTopBar,
+}
+
+#[cfg(windows)]
+const FORWARD_OPEN_SETTINGS: usize = 1;
+#[cfg(windows)]
+const FORWARD_OPEN_LAYOUT_VIEWER: usize = 2;
+#[cfg(windows)]
+const FORWARD_SHOW_TOPBAR: usize = 3;
+
+#[cfg(windows)]
+fn command_from_args(args: &[String]) -> ForwardedCommand {
+    match args.first().map(String::as_str) {
+        Some("--settings" | "--open-settings") => {
+            let page = args
+                .get(1)
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or_default()
+                .clamp(0, 6);
+            ForwardedCommand::OpenSettings(page)
+        }
+        Some("--layout-viewer") => ForwardedCommand::OpenLayoutViewer(
+            args.get(1)
+                .filter(|value| !value.starts_with("--"))
+                .cloned(),
+        ),
+        _ => ForwardedCommand::ShowTopBar,
+    }
+}
+
+#[cfg(windows)]
+fn encode_forwarded_command(command: &ForwardedCommand) -> (usize, Vec<u8>) {
+    match command {
+        ForwardedCommand::OpenSettings(page) => {
+            (FORWARD_OPEN_SETTINGS, page.to_le_bytes().to_vec())
+        }
+        ForwardedCommand::OpenLayoutViewer(choice) => (
+            FORWARD_OPEN_LAYOUT_VIEWER,
+            choice.as_deref().unwrap_or_default().as_bytes().to_vec(),
+        ),
+        ForwardedCommand::ShowTopBar => (FORWARD_SHOW_TOPBAR, Vec::new()),
+    }
+}
+
+#[cfg(windows)]
+fn decode_forwarded_command(kind: usize, bytes: &[u8]) -> Option<ForwardedCommand> {
+    match kind {
+        FORWARD_OPEN_SETTINGS if bytes.len() >= 4 => {
+            let page = i32::from_le_bytes(bytes.get(..4)?.try_into().ok()?).clamp(0, 6);
+            Some(ForwardedCommand::OpenSettings(page))
+        }
+        FORWARD_OPEN_SETTINGS => Some(ForwardedCommand::OpenSettings(0)),
+        FORWARD_OPEN_LAYOUT_VIEWER => {
+            Some(ForwardedCommand::OpenLayoutViewer(if bytes.is_empty() {
+                None
+            } else {
+                Some(String::from_utf8_lossy(bytes).into_owned())
+            }))
+        }
+        FORWARD_SHOW_TOPBAR => Some(ForwardedCommand::ShowTopBar),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn queue_forwarded_command(command: ForwardedCommand) {
+    FORWARDED_COMMANDS.with(|queue| queue.borrow_mut().push_back(command));
+    // Called from the lifecycle WndProc on the UI thread. When the event loop
+    // is not running yet this returns an error and the queue is pumped when the
+    // handlers are registered in `run_host`.
+    let _ = slint::invoke_from_event_loop(pump_forwarded_commands);
+}
+
+#[cfg(windows)]
+fn pump_forwarded_commands() {
+    if ui_handlers().is_none() {
+        return;
+    }
+    let commands: Vec<ForwardedCommand> =
+        FORWARDED_COMMANDS.with(|queue| queue.borrow_mut().drain(..).collect());
+    for command in commands {
+        let event = match command {
+            ForwardedCommand::OpenSettings(page) => {
+                avro_ui::event_bridge::UiEvent::OpenSettings(page)
+            }
+            ForwardedCommand::OpenLayoutViewer(choice) => {
+                avro_ui::event_bridge::UiEvent::OpenLayoutViewer(choice)
+            }
+            ForwardedCommand::ShowTopBar => avro_ui::event_bridge::UiEvent::ShowTopBar,
+        };
+        dispatch_ui_event(event);
+    }
+}
+
+/// Sends one runtime command to the already-running host and returns whether
+/// Windows delivered it. Used only by the short-lived second invocation.
+#[cfg(windows)]
+fn forward_runtime_command(args: &[String]) -> bool {
+    let Some(window) = find_lifecycle_window() else {
+        return false;
+    };
+    let command = command_from_args(args);
+    let (kind, payload) = encode_forwarded_command(&command);
+    let data = CopyDataStruct {
+        kind,
+        bytes: u32::try_from(payload.len()).unwrap_or(0),
+        data: payload.as_ptr().cast(),
+    };
+    let mut result = 0usize;
+    // SAFETY: `data` and its payload buffer live for the synchronous call; the
+    // receiver copies the bytes before returning. The timeout prevents a hung
+    // host from wedging a CLI invocation forever.
+    unsafe {
+        SendMessageTimeoutW(
+            window,
+            LIFECYCLE_COPYDATA_MESSAGE,
+            0,
+            (&raw const data) as isize,
+            SMTO_ABORTIFHUNG,
+            1500,
+            &raw mut result,
+        ) != 0
+    }
+}
+
+#[cfg(windows)]
+fn find_lifecycle_window() -> Option<isize> {
+    let class: Vec<u16> = LIFECYCLE_CLASS_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    for _ in 0..10 {
+        // SAFETY: the class string is NUL-terminated and lives for the call.
+        let window = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if window != 0 {
+            return Some(window);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
 }
 
 /// Makes every window start its next show with a fresh drawing surface.
@@ -395,12 +621,24 @@ fn report_menus() {
 fn open_settings_page(args: &[String]) -> Option<i32> {
     let at = args
         .iter()
-        .position(|argument| argument == "--open-settings")?;
+        .position(|argument| argument == "--open-settings" || argument == "--settings")?;
     let page = args
         .get(at + 1)
         .and_then(|value| value.parse::<i32>().ok())
         .unwrap_or_default();
     Some(page.clamp(0, 6))
+}
+
+/// The `--layout-viewer [choice]` request, if the flag is present.
+fn layout_viewer_choice(args: &[String]) -> Option<Option<String>> {
+    let at = args
+        .iter()
+        .position(|argument| argument == "--layout-viewer")?;
+    Some(
+        args.get(at + 1)
+            .filter(|value| !value.starts_with("--"))
+            .cloned(),
+    )
 }
 
 #[cfg(windows)]
@@ -438,6 +676,16 @@ unsafe extern "system" {
     fn DefWindowProcW(window: isize, message: u32, wparam: usize, lparam: isize) -> isize;
     fn DestroyWindow(window: isize) -> i32;
     fn PostMessageW(window: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+    fn SendMessageTimeoutW(
+        window: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> isize;
     fn SetConsoleCtrlHandler(
         handler: Option<unsafe extern "system" fn(u32) -> i32>,
         add: i32,
@@ -470,6 +718,20 @@ static LIFECYCLE_HWND: AtomicIsize = AtomicIsize::new(0);
 const LIFECYCLE_EXIT_MESSAGE: u32 = 0x8000 + 0x20;
 #[cfg(windows)]
 const LIFECYCLE_CLASS_NAME: &str = "AvroKeyboardLifecycleWindow";
+#[cfg(windows)]
+const LIFECYCLE_COPYDATA_MESSAGE: u32 = 0x004A;
+#[cfg(windows)]
+const SMTO_ABORTIFHUNG: u32 = 0x0002;
+
+/// The cross-process payload of a forwarded `--settings` / `--layout-viewer`
+/// request. Mirrors Win32 `COPYDATASTRUCT`.
+#[cfg(windows)]
+#[repr(C)]
+struct CopyDataStruct {
+    kind: usize,
+    bytes: u32,
+    data: *const core::ffi::c_void,
+}
 
 #[cfg(windows)]
 struct SingleInstanceGuard {
@@ -579,6 +841,29 @@ unsafe extern "system" fn lifecycle_window_proc(
             cleanup_tsf_profiles();
             let _ = slint::quit_event_loop();
             0
+        }
+        LIFECYCLE_COPYDATA_MESSAGE => {
+            if lparam != 0 {
+                // SAFETY: WM_COPYDATA carries a live COPYDATASTRUCT whose
+                // payload is valid for the duration of this synchronous call.
+                // The bytes are copied into a Rust string on this thread before
+                // returning, as the sender's buffer is freed immediately after.
+                let data = unsafe { &*(lparam as *const CopyDataStruct) };
+                if data.bytes <= 4096 && (data.bytes == 0 || !data.data.is_null()) {
+                    let bytes = if data.bytes == 0 {
+                        &[][..]
+                    } else {
+                        // SAFETY: checked non-null and bounded above.
+                        unsafe {
+                            std::slice::from_raw_parts(data.data.cast::<u8>(), data.bytes as usize)
+                        }
+                    };
+                    if let Some(command) = decode_forwarded_command(data.kind, bytes) {
+                        queue_forwarded_command(command);
+                    }
+                }
+            }
+            1
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }

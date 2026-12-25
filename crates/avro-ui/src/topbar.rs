@@ -130,17 +130,7 @@ const IDLE_TICK: Duration = Duration::from_millis(250);
 /// The pages stay in standby memory, so the next interaction faults them back
 /// quickly, while an idle bar stops occupying physical RAM.
 fn trim_idle_working_set() {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentProcess() -> isize;
-            fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
-        }
-        // SAFETY: the current-process pseudo handle is valid for this call and
-        // `usize::MAX` asks Windows to trim as much of the working set as it can.
-        let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
-    }
+    crate::memory::trim_process_memory();
 }
 
 /// The shared pieces the fade scheduler callback needs.
@@ -1509,6 +1499,7 @@ impl AvroTopBarController {
     pub fn run(&self) -> Result<(), slint::PlatformError> {
         crate::window_mode::observe_foreground();
         self.ui.show()?;
+        self.schedule_startup_trim();
         slint::run_event_loop_until_quit()
     }
 
@@ -1518,7 +1509,18 @@ impl AvroTopBarController {
     ///
     /// [`slint::PlatformError`] when the backend cannot run.
     pub fn run_hidden(&self) -> Result<(), slint::PlatformError> {
+        self.schedule_startup_trim();
         slint::run_event_loop_until_quit()
+    }
+
+    /// Trims once the startup splash and first paint have settled.
+    ///
+    /// The idle fade loop already trims after its five-second inactivity
+    /// window; this one-shot makes sure a host started straight into the tray
+    /// (or with a splash) reaches the same low working set even if no fade
+    /// timer ever runs.
+    fn schedule_startup_trim(&self) {
+        slint::Timer::single_shot(Duration::from_secs(2), crate::memory::trim_process_memory);
     }
 }
 

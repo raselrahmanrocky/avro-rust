@@ -25,14 +25,22 @@
 pub const PHASE: u8 = 3;
 
 pub mod candidate_model;
+/// Bounded engine-to-UI event bridge for the dedicated keyboard hook thread.
+#[cfg(all(windows, feature = "topbar"))]
+pub mod event_bridge;
 /// Opening URLs, Windows settings pages and companion tools.
 pub mod external;
 /// Hotkey settings, display, capture and conflict rules.
 pub mod hotkey;
 /// The layout catalog the Top Bar menu shows, backed by the layouts folder.
 pub mod layouts;
+/// Working-set trimming for the idle keyboard host.
+pub mod memory;
 pub mod renderer;
 pub mod topbar_state;
+/// Shared Win32 extended styles for floating tool windows and dialogs.
+#[cfg(all(windows, feature = "settings-file"))]
+pub mod window_style;
 
 /// The floating Top Bar window and its controller (R-D46).
 ///
