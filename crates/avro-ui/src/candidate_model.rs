@@ -302,8 +302,10 @@ impl CandidateViewModel {
     /// An empty view model with [`DEFAULT_PAGE_SIZE`] rows a page.
     #[must_use]
     pub fn new() -> Self {
+        // The engine caps a list at six rows. Reserving that once means the
+        // per-key updates reuse this allocation instead of growing the heap.
         Self {
-            items: Vec::new(),
+            items: Vec::with_capacity(avro_core::suggestion::MAX_CANDIDATES),
             page_size: DEFAULT_PAGE_SIZE,
             page: 0,
             active_in_page: 0,
@@ -340,7 +342,10 @@ impl CandidateViewModel {
     /// A shell that wants a highlight off the first row asks for it by index:
     /// that is how an arrow key or a click keeps its row when the list is
     /// rebuilt around the same words.
-    pub fn set_items(&mut self, items: Vec<String>, active_global_idx: usize) {
+    pub fn set_items<I>(&mut self, items: I, active_global_idx: usize)
+    where
+        I: IntoIterator<Item = String>,
+    {
         self.items.clear();
         self.items.extend(items);
         let target = active_global_idx.min(self.items.len().saturating_sub(1));

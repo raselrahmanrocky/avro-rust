@@ -26,7 +26,7 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(windows)]
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -260,6 +260,8 @@ thread_local! {
     /// Commands forwarded by a second launch before the UI is ready.
     static FORWARDED_COMMANDS: RefCell<VecDeque<ForwardedCommand>> =
         const { RefCell::new(VecDeque::new()) };
+    /// Last hook heartbeat processed by the 400 ms typing-pause trimmer.
+    static LAST_TYPING_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 #[cfg(windows)]
@@ -275,13 +277,21 @@ fn ui_handlers() -> Option<(Rc<avro_ui::shell::Shell>, Rc<AvroTopBarController>)
 #[cfg(windows)]
 fn pump_ui_events() {
     let mut events = Vec::new();
-    UI_RECEIVER.with(|slot| {
+    let activity = UI_RECEIVER.with(|slot| {
         if let Some(receiver) = slot.borrow().as_ref() {
+            receiver.begin_drain();
             receiver.drain(|event| events.push(event));
+            receiver.activity_generation()
+        } else {
+            0
         }
     });
     for event in events {
         dispatch_ui_event(event);
+    }
+    if activity != LAST_TYPING_GENERATION.with(Cell::get) {
+        LAST_TYPING_GENERATION.set(activity);
+        avro_ui::memory::note_typing_activity();
     }
 }
 
@@ -295,6 +305,7 @@ fn dispatch_ui_event(event: avro_ui::event_bridge::UiEvent) {
             avro_ui::hook_candidates::set_candidate_selection(index);
         }
         UiEvent::HideCandidates => avro_ui::hook_candidates::hide_candidates(),
+        UiEvent::TrimWorkingSet => avro_ui::memory::trim_process_memory_async(),
         UiEvent::ModeToggle(is_bangla) => {
             if let Some((_, controller)) = ui_handlers() {
                 controller.window().set_is_bangla(is_bangla);

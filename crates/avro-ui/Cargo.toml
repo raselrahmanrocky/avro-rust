@@ -42,6 +42,10 @@ slint = { version = "1.17", optional = true, default-features = false, features 
 ] }
 
 [target.'cfg(windows)'.dependencies]
+# A minimal font database for the candidate card: only the Bengali/Latin/emoji
+# faces it actually draws, not all ~400 MB of Windows fonts. The renderer still
+# falls back to `FontSystem::new()` when none of these files are present.
+fontdb = { version = "0.23", default-features = false, features = ["fs", "memmap", "std"] }
 # Windows input-language switching through the TSF profile manager
 # (`src/locale_sync.rs`). Optional so the platform-independent part of the
 # crate keeps building without it.
@@ -50,6 +54,7 @@ windows = { version = "0.101", optional = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_Threading",
@@ -111,3 +116,10 @@ required-features = ["settings"]
 name = "tsf_state"
 path = "examples/tsf_state.rs"
 required-features = ["settings-file"]
+
+# Drives the real candidate popup through a sustained phonetic-typing burst and
+# reports resident working-set statistics against the typing/commit budgets.
+[[example]]
+name = "typing_memory_bench"
+path = "examples/typing_memory_bench.rs"
+required-features = ["topbar", "settings"]

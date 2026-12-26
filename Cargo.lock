@@ -441,6 +441,7 @@ dependencies = [
  "avro-core",
  "avro-ipc",
  "serde_json",
+ "smallvec",
  "windows 0.101.0",
 ]
 
@@ -500,6 +501,7 @@ dependencies = [
  "avro-ipc",
  "cosmic-text",
  "emojicon",
+ "fontdb",
  "serde",
  "serde_json",
  "slint",

@@ -21,7 +21,9 @@ use std::time::Duration;
 use avro_config::AvroConfig;
 use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
+use avro_core::suggestion::MAX_CANDIDATES;
 use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
+use smallvec::SmallVec;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -77,17 +79,44 @@ pub struct ScreenRect {
     pub bottom: i32,
 }
 
+/// The candidate words on one card.
+///
+/// Six strings live inline in the card, so publishing a snapshot does not
+/// allocate a backing `Vec`. The core enforces the same six-item ceiling;
+/// engines and tests cannot grow the card beyond a single page.
+pub type CandidateItems = SmallVec<[String; MAX_CANDIDATES]>;
+
 /// One candidate card the hook asks its host to draw.
 #[derive(Debug, Clone)]
 pub struct CandidateCard {
     /// The candidate words in display order.
-    pub items: Vec<String>,
+    pub items: CandidateItems,
     /// The zero-based highlighted row.
     pub active: usize,
     /// The caret or fallback anchor in physical screen pixels.
     pub anchor: ScreenRect,
     /// The theme the user asked the card to be drawn in.
     pub theme: CardTheme,
+}
+
+impl CandidateCard {
+    /// Builds a card from an iterator, bounded by the core's hard candidate
+    /// ceiling. Extra items are ignored rather than growing the snapshot.
+    #[must_use]
+    pub fn from_items(
+        items: impl IntoIterator<Item = String>,
+        active: usize,
+        anchor: ScreenRect,
+        theme: CardTheme,
+    ) -> Self {
+        let items: CandidateItems = items.into_iter().take(MAX_CANDIDATES).collect();
+        Self {
+            items,
+            active: active.min(MAX_CANDIDATES.saturating_sub(1)),
+            anchor,
+            theme,
+        }
+    }
 }
 
 /// The UI half of the hook's candidate popup.
@@ -107,6 +136,13 @@ pub trait CandidateHost: Send + Sync {
     /// Builds the window, fonts and first bitmap while nothing is showing, so
     /// the first suggestion does not pay for them on a keystroke.
     fn prewarm(&self) {}
+    /// Reports that a real typing key was handled. The host uses this only as
+    /// a lightweight heartbeat for its debounced working-set trim; it must not
+    /// block or allocate.
+    fn activity(&self) {}
+    /// Reports that the engine finished a word (Enter, Space, punctuation or a
+    /// candidate click). The host trims the working set asynchronously.
+    fn word_committed(&self) {}
 }
 
 static HOST: OnceLock<Mutex<Option<Arc<dyn CandidateHost>>>> = OnceLock::new();
@@ -125,6 +161,29 @@ fn candidate_host() -> Option<Arc<dyn CandidateHost>> {
     lock.lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .clone()
+}
+
+/// Reports a typing heartbeat without cloning the host's `Arc` on every key.
+fn notify_candidate_activity() {
+    let Some(lock) = HOST.get() else {
+        return;
+    };
+    let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(host) = guard.as_ref() {
+        host.activity();
+    }
+}
+
+/// Reports a word commit to the host without taking the hook runtime lock
+/// again (callers already hold it).
+fn notify_word_committed() {
+    let Some(lock) = HOST.get() else {
+        return;
+    };
+    let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(host) = guard.as_ref() {
+        host.word_committed();
+    }
 }
 
 /// Reports a popup page flip or wheel notch: moves the highlight to `index`
@@ -264,9 +323,13 @@ impl Runtime {
     }
 
     fn finish_composition_and_hide(&mut self) {
+        let had_composition = self.session.is_composing() || self.suggestion.is_some();
         self.session.finish_word();
         self.displayed.clear();
         self.clear_candidates();
+        if had_composition {
+            notify_word_committed();
+        }
     }
 
     fn move_in_list(&mut self, next: usize) {
@@ -342,10 +405,15 @@ impl Runtime {
         self.session.reset();
         self.displayed.clear();
         self.clear_candidates();
+        notify_word_committed();
         true
     }
 
     fn refresh_candidates(&mut self, config: &AvroConfig) {
+        // A real typing key reached the candidate path. The host uses this
+        // allocation-free heartbeat to re-arm its 400 ms pause trimmer; it does
+        // not queue a UI event per key.
+        notify_candidate_activity();
         if !config.phonetic.show_suggestion_window
             || !self.session.is_phonetic()
             || !self.session.is_composing()
@@ -356,7 +424,7 @@ impl Runtime {
         let suggestion = {
             let tables = self.store.tables();
             self.session.suggestion(&SuggestionOptions {
-                limit: 40,
+                limit: MAX_CANDIDATES,
                 include_emoji: true,
                 include_english: true,
                 autocorrect: Some(tables.autocorrect()),
@@ -385,21 +453,22 @@ impl Runtime {
             self.clear_candidates();
             return;
         };
-        let items: Vec<String> = suggestion
+        let items: CandidateItems = suggestion
             .candidates()
             .iter()
+            .take(MAX_CANDIDATES)
             .map(|candidate| candidate.text().to_owned())
             .collect();
         let selected = suggestion.selected();
         self.suggestion = Some(suggestion);
         self.suggestion_moved = moved;
         if let Some(host) = candidate_host() {
-            host.show(CandidateCard {
+            host.show(CandidateCard::from_items(
                 items,
-                active: selected,
+                selected,
                 anchor,
-                theme: card_theme(config),
-            });
+                card_theme(config),
+            ));
         }
     }
 
@@ -532,6 +601,7 @@ impl Runtime {
 
         let produced = produced_char(hook_key.vk, hook_key.scan, &bytes);
         let event = key::event(hook_key, produced, modifiers);
+        let was_composing = self.session.is_composing();
         let edit = self.session.key(event);
         let hook_plan = plan(&edit);
         if self.session.is_composing() {
@@ -546,6 +616,9 @@ impl Runtime {
             self.refresh_candidates(&config);
         } else {
             self.clear_candidates();
+            if was_composing {
+                notify_word_committed();
+            }
         }
         if hook_plan.pass_to_host {
             HookOutcome::Pass

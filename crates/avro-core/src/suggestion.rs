@@ -36,6 +36,14 @@ use std::collections::BTreeMap;
 
 use crate::learned::LearnedWords;
 
+/// The hard ceiling on a candidate list.
+///
+/// Six matches the card's single page (`DEFAULT_PAGE_SIZE`), so a popup never
+/// needs a second page or a taller software framebuffer. A shell may ask for
+/// fewer, but no caller can ask for more: typing must not let the list (and
+/// therefore the glyph cache and candidate strings) grow with the dictionary.
+pub const MAX_CANDIDATES: usize = 6;
+
 /// Where a candidate came from. The variants are ordered, and that order is
 /// the order a candidate window shows them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -165,7 +173,7 @@ impl Default for SuggestionOptions<'_> {
             include_emoji: true,
             include_dictionary: true,
             phonetic_first: false,
-            limit: 10,
+            limit: MAX_CANDIDATES,
             autocorrect: None,
             picks: None,
             learned: None,
@@ -374,7 +382,10 @@ pub(crate) fn suggest_with_phonetic(
         pinned.push((word.as_str(), Origin::Dictionary));
     }
     pin(&mut candidates, &pinned);
-    candidates.truncate(options.limit.max(1));
+    // Hard ceiling, not merely a default: shells used to pass 40, which let
+    // the native candidate card rasterize up to forty words twice per key and
+    // made the glyph cache and transient allocations grow during typing.
+    candidates.truncate(options.limit.clamp(1, MAX_CANDIDATES));
 
     Suggestion {
         phonetic,
@@ -658,7 +669,8 @@ mod tests {
 
         // Asked for, it is the second row - never last, and never cut by the
         // window: a prefix that spells many dictionary words still shows it.
-        for limit in [10usize, 1_000] {
+        // Any requested limit above the hard ceiling is clamped, not honoured.
+        for limit in [3usize, 10, 1_000] {
             let options = SuggestionOptions {
                 include_english: true,
                 limit,
@@ -666,9 +678,30 @@ mod tests {
             };
             let list = suggest("bhalo", &options);
             assert_eq!(list.candidates()[1].text(), "bhalo", "limit {limit}");
-            assert!(list.len() <= limit, "limit {limit}");
-            assert_eq!(list.len(), limit.min(139), "limit {limit} fills the window");
+            let effective = limit.min(MAX_CANDIDATES);
+            assert!(list.len() <= effective, "limit {limit}");
+            assert!(list.len() > 1, "limit {limit} still offers the pinned rows");
+            assert!(
+                list.len() <= MAX_CANDIDATES,
+                "the hard ceiling is never exceeded (requested {limit})"
+            );
         }
+    }
+
+    #[test]
+    fn a_request_for_forty_candidates_is_hard_capped_at_six() {
+        let list = suggest(
+            "bhalo",
+            &SuggestionOptions {
+                include_english: true,
+                limit: 40,
+                ..SuggestionOptions::default()
+            },
+        );
+        assert_eq!(list.len(), MAX_CANDIDATES);
+        assert!(list.len() <= 6);
+        assert_eq!(list.candidates()[0].text(), "ভাল");
+        assert_eq!(list.candidates()[1].text(), "bhalo");
     }
 
     /// The options a phonetic shell asks for: the raw keys at row two.

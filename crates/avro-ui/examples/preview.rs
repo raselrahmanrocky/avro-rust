@@ -143,7 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for batch in BATCHES {
         let mut view = CandidateViewModel::new();
         view.set_items(
-            batch.items.iter().map(|word| (*word).to_owned()).collect(),
+            batch.items.iter().map(|word| (*word).to_owned()),
             batch.active,
         );
         for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {

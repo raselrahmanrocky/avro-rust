@@ -86,10 +86,10 @@ struct Transparency {
     hovered: bool,
     /// Mouse buttons at the previous poll, for outside-click menu dismissal.
     buttons: [bool; 3],
-    /// When the bar last saw user activity, for the one-shot idle trim.
+    /// When the bar last saw user activity, for the idle trim cadence.
     idle_since: Option<Instant>,
-    /// Whether the idle working set was already trimmed this idle period.
-    idle_trimmed: bool,
+    /// When the idle working set was last trimmed, for the periodic re-trim.
+    last_idle_trim: Option<Instant>,
 }
 
 impl Default for Transparency {
@@ -104,7 +104,7 @@ impl Default for Transparency {
             hovered: false,
             buttons: [false; 3],
             idle_since: None,
-            idle_trimmed: false,
+            last_idle_trim: None,
         }
     }
 }
@@ -124,13 +124,30 @@ const PER_WINDOW_TICK: Duration = Duration::from_millis(100);
 const PROFILE_SWITCH_SETTLE_MS: u64 = 1200;
 /// How often the visible idle bar looks for a foreground/pointer change.
 const IDLE_TICK: Duration = Duration::from_millis(250);
+/// While the bar is settled idle, page the working set out again this often.
+///
+/// Periodic UI work (foreground/locale polling, hook watchdog refreshes and
+/// TSF pipe activity) faults a few previously-trimmed heap pages back in over
+/// time. A one-shot trim therefore drifts upward again after a typing session;
+/// re-trimming every two seconds keeps the idle footprint flat.
+const IDLE_TRIM_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Asks Windows to page out the idle bar's working set.
 ///
 /// The pages stay in standby memory, so the next interaction faults them back
 /// quickly, while an idle bar stops occupying physical RAM.
 fn trim_idle_working_set() {
-    crate::memory::trim_process_memory();
+    crate::memory::trim_process_memory_async();
+}
+
+/// Whether a periodic idle trim may run right now.
+///
+/// It must not page out the candidate card while a real typing heartbeat is
+/// recent, nor page out a live Avro dialog (Settings, Layout Viewer, splash)
+/// while one of our own windows is in the foreground.
+fn idle_trim_allowed() -> bool {
+    !crate::memory::typing_recently()
+        && crate::window_mode::foreground_process_id() != Some(std::process::id())
 }
 
 /// The shared pieces the fade scheduler callback needs.
@@ -304,7 +321,6 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
     let active_now = if !fade { true } else { interacting };
     if interacting {
         state.idle_since = None;
-        state.idle_trimmed = false;
     } else if state.idle_since.is_none() {
         state.idle_since = Some(now);
     }
@@ -349,14 +365,19 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
         state.applied = Some(state.alpha);
         crate::topbar_transparency::release_foreground_to_app();
     }
-    let settled_idle = !interacting
-        && state.alpha == state.target
-        && state.applied == Some(state.alpha)
+    // Keep the idle working set bounded even when the pointer happens to rest
+    // over the bar (which counts as "interacting" for the fade), and regardless
+    // of the five-second fade. Skip only while a menu is open or a real typing
+    // heartbeat arrived just now, so the candidate card is never paged out in
+    // the middle of a word.
+    let settled_opacity = state.alpha == state.target && state.applied == Some(state.alpha);
+    let trim_quiet = !menu && settled_opacity && idle_trim_allowed();
+    if trim_quiet
         && state
-            .idle_since
-            .is_some_and(|since| now.duration_since(since) >= IDLE_FADE_AFTER);
-    if settled_idle && !state.idle_trimmed {
-        state.idle_trimmed = true;
+            .last_idle_trim
+            .is_none_or(|last| now.duration_since(last) >= IDLE_TRIM_INTERVAL)
+    {
+        state.last_idle_trim = Some(now);
         transparency.set(state);
         trim_idle_working_set();
         return;
@@ -656,6 +677,9 @@ pub struct AvroTopBarController {
     locale_follow: Rc<Cell<bool>>,
     /// The Named Pipe bridge to the TSF text service.
     ipc: Rc<IpcBridge>,
+    /// Repeated timer that keeps the idle working set flat after a typing
+    /// session, even when the bar is hidden in the tray.
+    idle_trimmer: slint::Timer,
 }
 
 impl AvroTopBarController {
@@ -720,10 +744,12 @@ impl AvroTopBarController {
             locale_follower: Rc::new(RefCell::new(LocaleFollower::default())),
             locale_follow: Rc::new(Cell::new(false)),
             ipc: Rc::new(IpcBridge::default()),
+            idle_trimmer: slint::Timer::default(),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
         controller.start_transparency();
+        controller.start_idle_trimmer();
         // The emblem's crMultiDrag cursor is installed on the native window
         // once the backend has created it.
         install_cursor_until_ready(ALPHA_TRIES);
@@ -737,6 +763,30 @@ impl AvroTopBarController {
     fn start_transparency(&self) {
         self.refresh_transparency();
         self.resume_transparency();
+    }
+
+    /// Starts the one-second idle trimmer.
+    ///
+    /// The fade loop stops when the bar is hidden in the tray; this timer keeps
+    /// running so a typing session followed by tray-minimise still returns to
+    /// the low idle footprint. It only queues an asynchronous trim and skips
+    /// while the bar is typing, has a menu open, or one of our own dialogs is
+    /// in the foreground.
+    fn start_idle_trimmer(&self) {
+        let weak = self.ui.as_weak();
+        self.idle_trimmer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(1),
+            move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let menu_open = ui.get_open_menu() != 0 || ui.get_context_open();
+                if !menu_open && idle_trim_allowed() {
+                    trim_idle_working_set();
+                }
+            },
+        );
     }
 
     fn loop_parts(&self) -> TransparencyLoop {
@@ -1348,7 +1398,7 @@ impl AvroTopBarController {
         let mut state = self.transparency.get();
         state.applied = None;
         state.idle_since = None;
-        state.idle_trimmed = false;
+        state.last_idle_trim = None;
         self.transparency.set(state);
         tick_transparency(&self.ui, &self.transparency, Instant::now());
         self.resume_transparency();

@@ -55,6 +55,13 @@ const REPOSITION_MS: u32 = 200;
 const CARD_GAP: f32 = 4.0;
 /// The room a card leaves at each edge of the monitor's work area.
 const WORK_AREA_MARGIN_PX: u32 = 12;
+/// The widest the candidate card may grow, in logical pixels.
+///
+/// The work-area limit alone lets a long compound word allocate a bitmap as
+/// wide as a 4K monitor. Four hundred eighty logical pixels fits the card's
+/// longest useful word and keeps the per-paint DIB at roughly 480 × 190 × 4
+/// bytes at 100% scale even on a wide display.
+const MAX_CARD_LOGICAL_WIDTH: f32 = 480.0;
 /// The window class the hook popup registers.
 const CLASS_NAME: &str = "AvroHookCandidates";
 /// The message Windows broadcasts after the personalisation settings change.
@@ -73,14 +80,20 @@ thread_local! {
     static CARD_TARGET: Cell<Option<CardTarget>> = const { Cell::new(None) };
     /// The popup is created lazily on the UI thread and lives only there.
     static POPUP: RefCell<Popup> = const { RefCell::new(Popup { hwnd: 0, data: 0 }) };
-    /// Cancels a pending popup release when a new card is shown.
+    /// Cancels a pending popup-shell release when the next word starts.
     static RELEASE_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
-/// How long an unused candidate popup stays allocated before its fonts, bitmap
-/// and renderer are dropped. Long enough to cover a normal word-to-word pause,
-/// short enough that an idle host keeps none of the card's footprint.
-const RELEASE_AFTER_HIDE: Duration = Duration::from_secs(5);
+/// How long the empty popup shell (native window + font/shaper runtime) is kept
+/// between words before it is destroyed.
+///
+/// Hiding a card already releases the heavy parts immediately: the DIB
+/// surface, the software pixmap, the rendered pixels, the glyph cache and the
+/// view items. Keeping only the empty window and the font database for a short
+/// grace avoids rebuilding them on every word during continuous typing, which
+/// fragmented the heap and left more committed memory behind. Once the user
+/// pauses for this long, the shell is destroyed and the working set trimmed.
+const RELEASE_AFTER_HIDE: Duration = Duration::from_millis(1500);
 
 fn wheel_delta(wparam: usize) -> i32 {
     i32::from(((wparam >> 16) & 0xffff) as u16 as i16)
@@ -105,10 +118,15 @@ fn system_light_apps() -> Option<bool> {
     status.is_ok().then_some(value != 0)
 }
 
-fn max_card_width(work: &RECT) -> Option<u32> {
+fn max_card_width(work: &RECT, scale: f32) -> Option<u32> {
+    // The monitor is the outer bound; MAX_CARD_LOGICAL_WIDTH is the bitmap
+    // budget. `max_width_px` is in physical pixels, so the logical budget is
+    // scaled here before the renderer computes its tightly fitted bitmap.
+    let budget = (MAX_CARD_LOGICAL_WIDTH * scale).round().max(1.0) as u32;
     u32::try_from(work.right - work.left)
         .ok()
         .map(|width| width.saturating_sub(WORK_AREA_MARGIN_PX))
+        .map(|width| width.min(budget))
         .filter(|width| *width > 0)
 }
 
@@ -356,7 +374,7 @@ impl WindowData {
         let theme = self.theme.resolve(system_light_apps());
         self.painted_theme = theme;
         let work = self.target_work_area(hwnd);
-        let available = max_card_width(&work);
+        let available = max_card_width(&work, scale);
         self.painted_available = available;
         let options = RenderOptions::new(theme)
             .with_scale(scale)
@@ -679,7 +697,7 @@ unsafe fn follow_caret(hwnd: HWND, pointer: *mut WindowData) {
                 let scale = data.scale(hwnd);
                 let theme = data.theme.resolve(system_light_apps());
                 let work = data.target_work_area(hwnd);
-                let available = max_card_width(&work);
+                let available = max_card_width(&work, scale);
                 let repaint = data.surface.is_none()
                     || (data.scale - scale).abs() > f32::EPSILON
                     || data.painted_theme != theme
@@ -1002,7 +1020,7 @@ impl Popup {
 
 impl CandidateHost for HookCandidateHost {
     fn show(&self, card: CandidateCard) {
-        self.ui.send(UiEvent::ShowCandidates(card));
+        self.ui.show_candidates(card);
     }
 
     fn set_selected(&self, index: usize) {
@@ -1012,20 +1030,13 @@ impl CandidateHost for HookCandidateHost {
     fn hide(&self) {
         self.ui.hide_candidates();
     }
-}
 
-/// Applies one candidate event on the UI thread.
-///
-/// The popup is created on the first `ShowCandidates`; a hide before the first
-/// card is a no-op and allocates nothing.
-fn apply_event(event: &UiEvent) {
-    match event {
-        UiEvent::ShowCandidates(card) => show_candidates(card.clone()),
-        UiEvent::SetCandidateSelection(index) => {
-            set_candidate_selection(*index);
-        }
-        UiEvent::HideCandidates => hide_candidates(),
-        _ => {}
+    fn activity(&self) {
+        self.ui.note_typing();
+    }
+
+    fn word_committed(&self) {
+        self.ui.send(UiEvent::TrimWorkingSet);
     }
 }
 
@@ -1041,10 +1052,26 @@ pub fn set_candidate_selection(index: usize) {
     POPUP.with(|slot| slot.borrow_mut().set_selected(index));
 }
 
-/// Hides the candidate card on the UI thread.
+/// Hides the candidate card immediately and releases its heavy resources.
+///
+/// `Popup::hide` clears the view, DIB surface, rendered pixels and glyph cache
+/// before returning. The empty native window and font database are retained
+/// for [`RELEASE_AFTER_HIDE`] so a stream of words does not rebuild them per
+/// word; after that short idle grace the popup shell is destroyed and the
+/// working set is trimmed asynchronously. No work happens on the hook thread.
 pub fn hide_candidates() {
     POPUP.with(|slot| slot.borrow_mut().hide());
     schedule_release();
+    crate::memory::trim_process_memory_async();
+}
+
+/// Destroys the lazily-created popup and releases its fonts and surface.
+///
+/// Must be called on the UI thread when the event loop is ending. After this
+/// returns the slot is empty, so a later candidate event creates a fresh popup.
+pub fn shutdown() {
+    cancel_release();
+    POPUP.with(|slot| slot.borrow_mut().destroy());
 }
 
 fn cancel_release() {
@@ -1053,9 +1080,8 @@ fn cancel_release() {
     });
 }
 
-/// After the card has been hidden for a few seconds, drop its native window,
-/// font database, glyph cache and DIB, then trim the process working set. A
-/// later suggestion creates a fresh popup through the same lazy path.
+/// Destroys the empty popup shell after a short idle grace, unless another
+/// word started in the meantime.
 fn schedule_release() {
     let generation = RELEASE_GENERATION.with(|slot| {
         let next = slot.get().wrapping_add(1);
@@ -1067,27 +1093,8 @@ fn schedule_release() {
             return;
         }
         POPUP.with(|slot| slot.borrow_mut().destroy());
-        crate::memory::trim_process_memory();
+        crate::memory::trim_process_memory_async();
     });
-}
-
-/// Applies a batch of events drained from the UI bridge.
-///
-/// Must be called on the UI thread. Non-candidate variants are ignored here;
-/// the binary's UI pump dispatches those to their own handlers.
-pub fn apply_events(events: &[UiEvent]) {
-    for event in events {
-        apply_event(event);
-    }
-}
-
-/// Destroys the lazily-created popup and releases its fonts and surface.
-///
-/// Must be called on the UI thread when the event loop is ending. After this
-/// returns the slot is empty, so a later candidate event creates a fresh popup.
-pub fn shutdown() {
-    cancel_release();
-    POPUP.with(|slot| slot.borrow_mut().destroy());
 }
 
 /// Installs the hook candidate host for the dedicated hook thread.
@@ -1110,29 +1117,33 @@ mod tests {
     fn the_thread_safe_host_only_posts_snapshots_to_the_bridge() {
         let (sender, receiver) = crate::event_bridge::channel(8, || {});
         let host = HookCandidateHost { ui: sender };
-        let card = CandidateCard {
-            items: vec![String::from("আমি"), String::from("আমার")],
-            active: 0,
-            anchor: ScreenRect {
+        let card = CandidateCard::from_items(
+            [String::from("আমি"), String::from("আমার")],
+            0,
+            ScreenRect {
                 left: 10,
                 top: 20,
                 right: 11,
                 bottom: 40,
             },
-            theme: CardTheme::Auto,
-        };
+            CardTheme::Auto,
+        );
 
         CandidateHost::show(&host, card);
         CandidateHost::set_selected(&host, 1);
         CandidateHost::hide(&host);
+        CandidateHost::activity(&host);
+        CandidateHost::word_committed(&host);
 
         let mut events = Vec::new();
         receiver.drain(|event| events.push(event));
         assert!(matches!(events[0], UiEvent::ShowCandidates(_)));
         assert!(matches!(events[1], UiEvent::SetCandidateSelection(1)));
         assert!(matches!(events[2], UiEvent::HideCandidates));
+        assert!(matches!(events[3], UiEvent::TrimWorkingSet));
+        assert_eq!(receiver.activity_generation(), 1);
         // This test never creates an HWND, proving the producer half is
         // independent of the UI thread's popup ownership.
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 4);
     }
 }

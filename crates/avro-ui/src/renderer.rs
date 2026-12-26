@@ -105,7 +105,7 @@ pub const INDEX_FONT_WEIGHT: u16 = 500;
 /// bounded by the faces the card uses, but a long session can still walk
 /// through every combination. Clearing it once it grows past this bound keeps
 /// the popup's footprint flat without paying for a fresh font system.
-const GLYPH_CACHE_LIMIT: usize = 2048;
+const GLYPH_CACHE_LIMIT: usize = 256;
 
 /// The fonts the card is set in, best first. Every name is a hint: the shaper
 /// falls back to whatever the system does have and still shapes Bengali
@@ -416,7 +416,7 @@ impl CandidateRenderer {
     /// A renderer with the system's fonts read and its glyph cache ready.
     #[must_use]
     pub fn new() -> Self {
-        let font_system = FontSystem::new();
+        let font_system = new_font_system();
         let family = pick_family(&font_system);
         Self {
             font_system,
@@ -678,6 +678,58 @@ impl CandidateRenderer {
         out.truncated = truncated;
         self.trim_glyph_cache();
     }
+}
+
+/// Builds the font system with only the faces the candidate card draws.
+///
+/// `FontSystem::new()` maps and parses every font file Windows has installed —
+/// hundreds of faces, several MB of metadata — even though the card only needs
+/// one Bengali family, Latin text and an emoji face. Loading just those files
+/// keeps the first popup's resident footprint small. If none of the known
+/// Bengali files exist (a non-Windows host, or an unusual Windows install) the
+/// full system database is used, so the card still shapes text correctly.
+fn new_font_system() -> FontSystem {
+    #[cfg(windows)]
+    if let Some(font_system) = limited_windows_font_system() {
+        return font_system;
+    }
+    FontSystem::new()
+}
+
+#[cfg(windows)]
+fn limited_windows_font_system() -> Option<FontSystem> {
+    use std::path::PathBuf;
+
+    // The card's primary Bengali family (Nirmala UI regular/bold) covers the
+    // Bengali words, the Latin raw-key row and the index digits. Segoe UI Emoji
+    // is only needed when an emoji is among the candidates. Keeping the list
+    // this small matters: every extra face is another font file mapped into a
+    // popup that is created and destroyed with every word.
+    const FILES: &[&str] = &["Nirmala.ttf", "NirmalaB.ttf", "seguiemj.ttf"];
+    let fonts = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    let mut db = fontdb::Database::new();
+    let mut has_bengali = false;
+    for name in FILES {
+        let path = fonts.join(name);
+        if path.is_file()
+            && db.load_font_file(&path).is_ok()
+            && (name.starts_with("Nirmala")
+                || name.starts_with("vrinda")
+                || name.starts_with("Shonar"))
+        {
+            has_bengali = true;
+        }
+    }
+    if !has_bengali || db.is_empty() {
+        return None;
+    }
+    Some(FontSystem::new_with_locale_and_db(
+        String::from("en-US"),
+        db,
+    ))
 }
 
 /// The first preferred family the system has, or the generic sans face when it
@@ -1818,7 +1870,7 @@ mod tests {
         // the shape that showed a clipped rail and a cramped card.
         for (items, short_page) in [(7usize, 1usize), (8, 2), (13, 1), (40, 4)] {
             let mut view = CandidateViewModel::new();
-            view.set_items((1..=items).map(|index| format!("শব্দ{index}")).collect(), 0);
+            view.set_items((1..=items).map(|index| format!("শব্দ{index}")), 0);
             let pages = view.total_pages();
             assert!(pages > 1, "{items} items must page");
             view.go_to_page(pages - 1);

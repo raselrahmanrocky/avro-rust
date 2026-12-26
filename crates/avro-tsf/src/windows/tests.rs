@@ -73,7 +73,7 @@ fn arrow_navigation_then_space_commits_the_whole_row() {
         "আনন্দ",
     ];
     let mut view = CandidateViewModel::new();
-    view.set_items(rows.iter().map(|row| (*row).to_owned()).collect(), 0);
+    view.set_items(rows.iter().map(|row| (*row).to_owned()), 0);
     let mut shown = "আমার".to_owned();
     let mut composition = units_of(&shown);
     let mut previewed: Option<String> = None;
@@ -198,7 +198,7 @@ fn a_three_page_list_walks_one_page_per_notch() {
     // The end-to-end shape of the bug: three pages of six, one notch at a
     // time, through the same view model the popup paints.
     let mut view = CandidateViewModel::new();
-    view.set_items((1..=18).map(|index| format!("শব্দ{index}")).collect(), 0);
+    view.set_items((1..=18).map(|index| format!("শব্দ{index}")), 0);
     assert_eq!(view.total_pages(), 3);
     let mut carry = 0;
     let mut walk = Vec::new();

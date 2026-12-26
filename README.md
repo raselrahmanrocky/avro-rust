@@ -146,6 +146,16 @@ starts a second host PID. See
 [`docs/SINGLE_PROCESS_ARCHITECTURE.md`](docs/SINGLE_PROCESS_ARCHITECTURE.md)
 for the thread model, window-style contract and verification script.
 
+For the active-typing memory pass (bounded candidate lists, drop-oldest event
+queue, immediate glyph/surface release with a short popup-shell grace and
+periodic asynchronous working-set trimming),
+see [`docs/TYPING_MEMORY_OPTIMIZATION.md`](docs/TYPING_MEMORY_OPTIMIZATION.md).
+The release benchmark is:
+
+```powershell
+cargo run --release -p avro-ui --features topbar,settings --example typing_memory_bench -- --words 80
+```
+
 Windows note: the default `x86_64-pc-windows-msvc` toolchain needs the Visual
 Studio C++ build tools for linking. Without them, either install the build
 tools or use the self-contained GNU toolchain for local runs:
