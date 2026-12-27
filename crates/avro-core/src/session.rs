@@ -132,6 +132,7 @@ impl ActiveEngine {
                 engine.set_settings(state.settings);
                 engine.set_mode(state.mode);
                 engine.set_ansi_mapping(state.mapping.clone());
+                engine.set_style(state.style);
             }
         }
     }

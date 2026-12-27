@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use avro_layout::studio::{StudioLayout, StudioSequence};
-use avro_layout::{Layout, LayoutError, LayoutId};
+use avro_layout::{Layout, LayoutError, LayoutId, TypingStyle};
 use regex::Regex;
 
 use crate::typing::{
@@ -118,6 +118,9 @@ pub struct StudioFixedEngine {
     layout: LayoutId,
     studio: StudioLayout,
     settings: TypingSettings,
+    /// The typing style the session asked for (`FullOldStyle` is strict
+    /// forward-only pre-kar buffering; modern keeps the studio reorder).
+    style: TypingStyle,
     mode: OutputMode,
     mapping: AnsiMapping,
     buffer: String,
@@ -146,6 +149,7 @@ impl StudioFixedEngine {
             layout: layout.id,
             studio,
             settings: TypingSettings::default(),
+            style: TypingStyle::Modern,
             mode: OutputMode::Unicode,
             mapping: AnsiMapping::builtin(),
             buffer: String::new(),
@@ -175,6 +179,26 @@ impl StudioFixedEngine {
     /// Replaces the typing settings.
     pub fn set_settings(&mut self, settings: TypingSettings) {
         self.settings = settings;
+    }
+
+    /// The typing style in force.
+    #[must_use]
+    pub fn style(&self) -> TypingStyle {
+        self.style
+    }
+
+    /// Switches the typing style. A different style starts a new word, because
+    /// the half-typed text was shaped by the other style's rules.
+    pub fn set_style(&mut self, style: TypingStyle) {
+        if style != self.style {
+            self.clear_state();
+        }
+        self.style = style;
+    }
+
+    /// Whether this engine runs the strict old-style pre-kar rule.
+    fn strict_pre_kar(&self) -> bool {
+        self.style == TypingStyle::Old
     }
 
     /// Installs an ANSI mapping.
@@ -209,10 +233,33 @@ impl StudioFixedEngine {
     }
 
     fn emit(&mut self, text: String) -> Edit {
-        let screen = self.render(&text);
+        let screen = self.screen_for(&text);
         let edit = diff(&self.previous_screen, &screen);
         self.previous_screen = screen;
         edit
+    }
+
+    /// The glyphs the live word puts on screen.
+    ///
+    /// Old style holds a pre-base kar strictly forward, so the held kar must
+    /// not be converted together with the text behind it: the converter would
+    /// reorder a logical `চিরি` into `wPwi`, putting the kar back over the
+    /// `র`. Converting the buffer alone and appending the kar's own glyph keeps
+    /// it at the caret (`wPiw`), which is the character the user typed.
+    fn screen_for(&self, text: &str) -> String {
+        if self.mode == OutputMode::Ansi
+            && self.strict_pre_kar()
+            && let Some(kar) = self.pending_pre_vowel
+            && text.ends_with(kar)
+        {
+            let keep = text.len() - kar.len_utf8();
+            return format!(
+                "{}{}",
+                self.mapping.convert(&text[..keep]),
+                self.mapping.convert(&kar.to_string())
+            );
+        }
+        self.render(text)
     }
 
     fn simulator_text(&self) -> String {
@@ -671,6 +718,7 @@ impl StudioFixedEngine {
             layout: self.layout.clone(),
             studio: self.studio.clone(),
             settings: self.settings,
+            style: self.style,
             mode: self.mode,
             mapping: self.mapping.clone(),
             buffer: assembled,
@@ -773,6 +821,27 @@ impl StudioFixedEngine {
 
     fn emit_mapped_str(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+
+        // Old style is strictly forward-only: every pre-base kar waits at the
+        // caret for the consonant that follows it and never reorders the text
+        // already typed (no ORIGINAL_SHIFT, no conjunct reordering).
+        if self.strict_pre_kar() {
+            for ch in text.chars() {
+                if self.studio.behaviors.pre_base_vowel_reordering && is_pre_base_vowel(ch) {
+                    self.pending_pre_vowel = Some(ch);
+                    continue;
+                }
+                let held = self.pending_pre_vowel.take();
+                self.buffer.push(ch);
+                if let Some(vowel) = held {
+                    // A consonant, its hasanta, or a following conjunct takes
+                    // the kar forward: the kar is stored after it, which is the
+                    // logical (visual) order an 8-bit font renders.
+                    self.buffer.push(vowel);
+                }
+            }
             return;
         }
 
@@ -1319,6 +1388,131 @@ mod tests {
         let mut session = Session::new(layout(fixture)).expect("studio fixed layout opens");
         session.set_keyboard_mode(KeyboardMode::Bangla);
         session
+    }
+
+    /// A Bangla session in one typing style. A studio layout takes either
+    /// style (`Session::set_style` accepts both on this route).
+    fn styled_session(fixture: &str, style: TypingStyle) -> Session {
+        let mut session = bangla_session(fixture);
+        session
+            .set_style(style)
+            .expect("a studio layout takes either style");
+        session
+    }
+
+    #[test]
+    fn test_old_style_no_backward_swap_after_consonant() {
+        // `ি` `চ` `র` `ি` `দ` `ন`: the second kar is typed after `র` but belongs
+        // to the upcoming `দ`. Old style holds it forward, so `র` is never
+        // rewritten into `চি রি` and the word completes as `চিরদিন`.
+        let mut session = styled_session("jatiya", TypingStyle::Old);
+        let mut document = String::new();
+        for token in ["KeyD", "KeyY", "KeyV", "KeyD", "KeyL", "KeyB"] {
+            press(&mut session, &mut document, token);
+        }
+        assert_eq!(
+            document, "\u{099A}\u{09BF}\u{09B0}\u{09A6}\u{09BF}\u{09A8}",
+            "old style must keep the kar forward, not swap it back over `র`"
+        );
+
+        // The step that used to swap is the kar press after `র`.
+        let mut session = styled_session("jatiya", TypingStyle::Old);
+        let mut document = String::new();
+        for token in ["KeyD", "KeyY", "KeyV"] {
+            press(&mut session, &mut document, token);
+        }
+        let before = document.clone();
+        press(&mut session, &mut document, "KeyD");
+        assert!(
+            document.starts_with(&before),
+            "the kar press must not rewrite text behind it: {before:?} then {document:?}"
+        );
+        assert_eq!(document, "\u{099A}\u{09BF}\u{09B0}\u{09BF}");
+
+        // The next consonant claims the held kar forward.
+        press(&mut session, &mut document, "KeyL");
+        assert_eq!(
+            document, "\u{099A}\u{09BF}\u{09B0}\u{09A6}\u{09BF}",
+            "`দ` takes the pending kar, it does not sit before it"
+        );
+    }
+
+    #[test]
+    fn test_old_style_pre_kar_after_vowel_no_swap() {
+        // An independent vowel is never a kar host: a pre-base kar typed after
+        // it stays at the caret and binds the upcoming consonant instead.
+        for (vowel_key, shift, vowel) in [("KeyF", true, "\u{0985}"), ("KeyF", false, "\u{09BE}")] {
+            for (kar, kar_char) in [
+                ("KeyD", '\u{09BF}'),
+                ("KeyC", '\u{09C7}'),
+                ("Shift+KeyC", '\u{09C8}'),
+            ] {
+                let mut session = styled_session("jatiya", TypingStyle::Old);
+                let mut document = String::new();
+                press_modified(&mut session, &mut document, vowel_key, shift);
+                assert_eq!(document, vowel);
+                let before = document.clone();
+                press(&mut session, &mut document, kar);
+                assert!(
+                    document.starts_with(&before),
+                    "{kar} after {vowel_key} must not reorder the vowel: {document:?}"
+                );
+                press(&mut session, &mut document, "KeyJ");
+                let ka = '\u{0995}';
+                assert_eq!(
+                    document,
+                    format!("{vowel}{ka}{kar_char}"),
+                    "the consonant comes first, with its kar after it"
+                );
+                // The kar landed after the consonant, so reading backwards the
+                // last character is the kar and the one before it the consonant.
+                let tail: Vec<char> = document.chars().rev().take(2).collect();
+                assert_eq!(tail[0], kar_char, "the kar ends the syllable: {document:?}");
+                assert_eq!(
+                    tail[1], ka,
+                    "the consonant comes before its kar: {document:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modern_style_keeps_the_studio_reordering() {
+        // The strict path is old-style only: modern still swaps the kar in front
+        // of its consonant, which is what the studio preview draws.
+        let mut session = styled_session("jatiya", TypingStyle::Modern);
+        let mut document = String::new();
+        for token in ["KeyD", "KeyY"] {
+            press(&mut session, &mut document, token);
+        }
+        assert_eq!(
+            document, "\u{099A}\u{09BF}",
+            "modern emits the consonant first with its kar after it"
+        );
+        // Typing a consonant-first still reorders in modern style.
+        let mut session = styled_session("jatiya", TypingStyle::Modern);
+        let mut document = String::new();
+        for token in ["KeyJ", "KeyD"] {
+            press(&mut session, &mut document, token);
+        }
+        assert_eq!(document, "\u{0995}\u{09BF}");
+    }
+
+    /// One press with an explicit Shift state, for the independent vowels that
+    /// sit on a letter's shift layer.
+    fn press_modified(session: &mut Session, document: &mut String, key: &str, shift: bool) {
+        let vk = avro_layout::studio::studio_vk(key).expect("a studio key name");
+        let event = KeyEvent {
+            vk,
+            ch: None,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            phase: Phase::Down,
+        };
+        let edit = session.key(event);
+        apply_edit(document, &edit);
     }
 
     #[test]

@@ -3267,3 +3267,12 @@ and `cargo test --workspace` plus `cargo clippy --workspace --all-targets --
 existing staged pipeline would need a real rule interpreter instead of the
 `Mapping` tables; a user-facing ANSI font that renders logical Unicode order
 directly would retire the pre-base-kar exception altogether.
+
+**The studio layouts follow `typing_style` too (R-D62).** The shipped layouts
+are prototype-layout-studio JSON documents, so they route to
+`StudioFixedEngine`, not to `ModernEngine`/`OldEngine`. That engine now stores
+the session's `TypingStyle` and branches the pre-base kar rule on it: in
+`FullOldStyle` every `ি`/`ে`/`ৈ` is held strictly forward at the caret and
+appended after the consonant that follows (`চির` + `ি` + `দ` = `চিরদি`, never
+`চি রি`), and in Unicode the same rule keeps an independent vowel in front of
+the held kar. Modern style keeps its original studio reordering untouched.
