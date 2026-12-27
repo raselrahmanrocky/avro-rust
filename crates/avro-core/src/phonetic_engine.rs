@@ -132,9 +132,9 @@ impl PhoneticEngine {
         self.phonetic
     }
 
-    /// Installs an ANSI mapping (R-D21). The phonetic path converts whole words
-    /// with the built-in Bijoy table, so the engine keeps the mapping for
-    /// [`ansi_mapping`](Self::ansi_mapping) and does not read it while typing.
+    /// Installs an ANSI mapping (R-D21). The phonetic path converts whole
+    /// words with it, so the preview and the committed text follow the
+    /// selected encoding.
     pub fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
         self.mapping = mapping;
     }
@@ -215,10 +215,9 @@ impl PhoneticEngine {
     fn render(&self, text: &str) -> String {
         match self.state.mode {
             OutputMode::Unicode => text.to_owned(),
-            // `OutputIsBijoy = 'YES'`: the same word as Bijoy bytes, which is
-            // also what the erase counts are measured in.
-            OutputMode::Ansi => avro_ansi::to_ansi(text, avro_ansi::AnsiVariant::Bijoy2000)
-                .unwrap_or_else(|_| text.to_owned()),
+            // `OutputIsBijoy = 'YES'`: the same word as the selected encoding's
+            // bytes, which is also what the erase counts are measured in.
+            OutputMode::Ansi => self.mapping.convert(text),
         }
     }
 

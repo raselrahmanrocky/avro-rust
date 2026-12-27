@@ -11,10 +11,13 @@ use avro_layout::studio::{StudioLayout, StudioSequence};
 use avro_layout::{Layout, LayoutError, LayoutId};
 use regex::Regex;
 
-use crate::typing::{AnsiMapping, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, diff};
+use crate::typing::{
+    AnsiMapping, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, diff, hasanta_vowel,
+};
 use crate::{Edit, Engine, KeyEvent, OutputMode, Phase};
 
 const HASANTA: char = '\u{09CD}';
+const ZWNJ: char = '\u{200C}';
 const CHANDRABINDU: char = '\u{0981}';
 const RA: char = '\u{09B0}';
 const AA_KAAR: char = '\u{09BE}';
@@ -97,6 +100,18 @@ struct EvalSeg {
     stroke: Option<(String, bool)>,
 }
 
+/// Hasanta state of the fixed layout state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum HasantaState {
+    /// No hasanta at the end of the buffer.
+    #[default]
+    Normal,
+    /// A single hasanta is visible and waits for the next key.
+    Hasanta,
+    /// Two hasanta presses produced a visible hasanta locked by ZWNJ.
+    ExplicitHasanta,
+}
+
 /// A fixed layout built in prototype-layout-studio.
 #[derive(Debug, Clone)]
 pub struct StudioFixedEngine {
@@ -108,6 +123,7 @@ pub struct StudioFixedEngine {
     buffer: String,
     pending_pre_vowel: Option<char>,
     link_armed: bool,
+    hasanta_state: HasantaState,
     history: Vec<KeyHistoryEntry>,
     word_base_buffer: String,
     word_carry_prefix: String,
@@ -135,6 +151,7 @@ impl StudioFixedEngine {
             buffer: String::new(),
             pending_pre_vowel: None,
             link_armed: false,
+            hasanta_state: HasantaState::Normal,
             history: Vec::new(),
             word_base_buffer: String::new(),
             word_carry_prefix: String::new(),
@@ -176,6 +193,7 @@ impl StudioFixedEngine {
         self.buffer.clear();
         self.pending_pre_vowel = None;
         self.link_armed = false;
+        self.hasanta_state = HasantaState::Normal;
         self.history.clear();
         self.word_base_buffer.clear();
         self.word_carry_prefix.clear();
@@ -221,9 +239,10 @@ impl StudioFixedEngine {
         let is_link_key = !self.studio.behaviors.link_key.is_empty()
             && key_code == self.studio.behaviors.link_key;
 
-        if is_link_key && !self.link_armed && !altgr && !shift {
-            self.link_armed = true;
-            return self.simulator_text();
+        // The hasanta key is visible text. One press emits `্` at once;
+        // a second press appends ZWNJ so the hasanta stays explicit.
+        if is_link_key && !altgr && !shift {
+            return self.press_hasanta_key(key_code);
         }
 
         let (resolved, _layer) = self.resolve_mapping(key_code, shift, altgr);
@@ -266,12 +285,6 @@ impl StudioFixedEngine {
                 .unwrap_or(false);
 
             if !has_explicit_link {
-                let link_normal = self
-                    .studio
-                    .keymap
-                    .get(&self.studio.behaviors.link_key)
-                    .map(|mapping| mapping.normal.clone())
-                    .unwrap_or_default();
                 let fallback_layer = if shift {
                     avro_layout::StudioKeyLayer::Shift
                 } else {
@@ -283,26 +296,54 @@ impl StudioFixedEngine {
                     .get(key_code)
                     .map(|mapping| mapping.get(fallback_layer).to_string())
                     .unwrap_or_default();
-
-                let before_len = self.buffer.chars().count();
-                self.emit_mapped_str(&link_normal);
-                self.history.push(KeyHistoryEntry {
-                    stroke_token: self.studio.behaviors.link_key.clone(),
-                    emitted_len_chars: self.buffer.chars().count().saturating_sub(before_len),
-                });
+                let target_char = crate::typing::single_char(Some(&target_ch));
 
                 let before_target = self.buffer.chars().count();
-                self.emit_mapped_str(&target_ch);
+                if let Some(ch) = target_char {
+                    if let Some(vowel) = hasanta_vowel(ch) {
+                        // A kar/vowel abandons the visible hasanta: `্` + `া`
+                        // is the independent vowel `আ`.
+                        if self.buffer.ends_with(HASANTA) {
+                            self.buffer.pop();
+                            if let Some(last) = self.history.last_mut()
+                                && last.stroke_token == self.studio.behaviors.link_key
+                                && last.emitted_len_chars > 0
+                            {
+                                last.emitted_len_chars -= 1;
+                            }
+                        }
+                        self.buffer.push(vowel);
+                    } else {
+                        // A consonant keeps the visible hasanta so the pair
+                        // stays a conjunct cluster (`দ` + `্` + `দ` is `দ্দ`).
+                        self.emit_mapped_str(&target_ch);
+                    }
+                } else {
+                    self.emit_mapped_str(&target_ch);
+                }
                 self.history.push(KeyHistoryEntry {
                     stroke_token: stroke_token.clone(),
                     emitted_len_chars: self.buffer.chars().count().saturating_sub(before_target),
                 });
+                self.hasanta_state = HasantaState::Normal;
 
                 self.apply_sequences();
                 self.apply_orthographic_rules();
                 self.sync_word_tail_from_buffer();
                 return self.simulator_text();
             }
+
+            // An explicit link value replaces the hasanta already emitted.
+            if self.buffer.ends_with(HASANTA) {
+                self.buffer.pop();
+                if let Some(last) = self.history.last_mut()
+                    && last.stroke_token == self.studio.behaviors.link_key
+                    && last.emitted_len_chars > 0
+                {
+                    last.emitted_len_chars -= 1;
+                }
+            }
+            self.hasanta_state = HasantaState::Normal;
         }
 
         let before_len = self.buffer.chars().count();
@@ -312,7 +353,45 @@ impl StudioFixedEngine {
             stroke_token,
             emitted_len_chars: after_len.saturating_sub(before_len),
         });
+        self.hasanta_state = if self.buffer.ends_with(HASANTA) {
+            HasantaState::Hasanta
+        } else {
+            HasantaState::Normal
+        };
 
+        self.apply_sequences();
+        self.apply_orthographic_rules();
+        self.sync_word_tail_from_buffer();
+        self.simulator_text()
+    }
+
+    /// Hasanta key press: show the mark immediately, and turn a second press
+    /// into ZWNJ so the conjunct does not merge with the next consonant.
+    fn press_hasanta_key(&mut self, key_code: &str) -> String {
+        if self.hasanta_state == HasantaState::Hasanta && self.buffer.ends_with(HASANTA) {
+            let before_len = self.buffer.chars().count();
+            self.buffer.push(ZWNJ);
+            self.history.push(KeyHistoryEntry {
+                stroke_token: key_code.to_string(),
+                emitted_len_chars: self.buffer.chars().count().saturating_sub(before_len),
+            });
+            self.hasanta_state = HasantaState::ExplicitHasanta;
+            self.link_armed = false;
+            self.pending_pre_vowel = None;
+            self.sync_word_tail_from_buffer();
+            return self.simulator_text();
+        }
+
+        self.link_armed = false;
+        let (resolved, _layer) = self.resolve_mapping(key_code, false, false);
+        let before_len = self.buffer.chars().count();
+        self.emit_mapped_str(&resolved);
+        self.history.push(KeyHistoryEntry {
+            stroke_token: key_code.to_string(),
+            emitted_len_chars: self.buffer.chars().count().saturating_sub(before_len),
+        });
+        self.hasanta_state = HasantaState::Hasanta;
+        self.link_armed = true;
         self.apply_sequences();
         self.apply_orthographic_rules();
         self.sync_word_tail_from_buffer();
@@ -597,6 +676,7 @@ impl StudioFixedEngine {
             buffer: assembled,
             pending_pre_vowel: None,
             link_armed: false,
+            hasanta_state: HasantaState::Normal,
             history: Vec::new(),
             word_base_buffer: String::new(),
             word_carry_prefix: String::new(),
@@ -792,6 +872,18 @@ impl StudioFixedEngine {
     }
 
     fn apply_orthographic_rules(&mut self) {
+        if self.buffer.chars().count() >= 2 {
+            let mut chars: Vec<char> = self.buffer.chars().collect();
+            let len = chars.len();
+            if chars[len - 2] == HASANTA {
+                if let Some(independent) = hasanta_vowel(chars[len - 1]) {
+                    chars.truncate(len - 2);
+                    chars.push(independent);
+                    self.buffer = chars.into_iter().collect();
+                }
+            }
+        }
+
         if self.studio.behaviors.compound_vowels {
             if self.buffer.ends_with(&format!("{E_KAAR}{AA_KAAR}")) {
                 self.pop_chars(2);
@@ -854,6 +946,13 @@ impl StudioFixedEngine {
                 self.history.pop();
             }
         }
+        self.hasanta_state = if self.buffer.ends_with(HASANTA) {
+            HasantaState::Hasanta
+        } else if self.buffer.ends_with(ZWNJ) {
+            HasantaState::ExplicitHasanta
+        } else {
+            HasantaState::Normal
+        };
         let (base, carry) = split_word_context(&self.buffer);
         self.word_base_buffer = base;
         self.word_carry_prefix = carry;
@@ -1234,7 +1333,7 @@ mod tests {
                 (&["KeyC", "KeyJ"][..], "\u{0995}\u{09C7}"),
                 (&["Shift+KeyF", "KeyF"][..], "\u{0986}"),
                 (&["KeyG", "KeyJ"][..], "\u{09CD}\u{0995}"),
-                (&["KeyJ", "KeyG"][..], "\u{0995}"),
+                (&["KeyJ", "KeyG"][..], "\u{0995}\u{09CD}"),
                 (&["KeyC", "KeyG", "KeyJ"][..], "\u{09CD}\u{0995}\u{09C7}"),
                 (&["Shift+KeyA", "KeyJ"][..], "\u{09B0}\u{09CD}\u{0995}"),
                 (&["KeyJ", "Shift+KeyA"][..], "\u{09B0}\u{09CD}\u{0995}"),
@@ -1261,16 +1360,20 @@ mod tests {
         press(&mut session, &mut document, "KeyJ");
         assert_eq!(document, "\u{0995}");
         press(&mut session, &mut document, "KeyG");
+        assert_eq!(
+            document, "\u{0995}\u{09CD}",
+            "the hasanta is visible at once"
+        );
         // The space is the host's; the engine still has to drop its word.
         let edit = session.key(KeyEvent::key(VK_SPACE, Phase::Down));
         apply_edit(&mut document, &edit);
         assert!(
-            document == "\u{0995}",
+            document == "\u{0995}\u{09CD}",
             "the space itself belongs to the host"
         );
         document.push(' ');
         press(&mut session, &mut document, "KeyJ");
-        assert_eq!(document, "\u{0995} \u{0995}");
+        assert_eq!(document, "\u{0995}\u{09CD} \u{0995}");
     }
 
     #[test]

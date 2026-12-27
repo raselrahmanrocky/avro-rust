@@ -16,12 +16,13 @@ desktop.ini
 oracle/bin/
 oracle/dcu/
 
-# ANSI mapping files ("Ansi V1" ... "Ansi V7") are private: they ship with the
-# app, never with this repository. Keep every copy out of git (R-D21), and see
-# `no_mapping_file_lives_in_this_repository` in
-# crates/avro-ansi/tests/mapping_files.rs, which fails if one is added.
+# The seven shipped ANSI mapping definitions are bundled app data under
+# `assets/ansi_mappings` and are tracked (R-D61). Any other copy of one of
+# those files is private: it could leak the table from the owner's app
+# checkout (R-D21), so stray copies stay ignored.
 V[1-7]*.json
 assets/V*.json
+!assets/ansi_mappings/V*.json
 
 # Private mapping output. A capture taken with one of those files reveals that
 # file's table, so these stay local too, and the checks that read them stand
@@ -32,4 +33,3 @@ tests/corpus-versions/
 
 # Build output directory
 dist/
-

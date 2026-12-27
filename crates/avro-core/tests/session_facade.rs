@@ -190,7 +190,11 @@ fn the_two_styles_give_the_old_engines_backspace() {
     modern.set_mode(OutputMode::Ansi);
     assert_eq!(modern.key(down(VK_J)).insert, "K");
     let edit = modern.key(down(VK_D));
-    assert_eq!((edit.erase, edit.insert.as_str()), (1, "wK"));
+    assert_eq!(
+        (edit.erase, edit.insert.as_str()),
+        (0, "w"),
+        "the kar is emitted at the caret, not attached backwards"
+    );
 }
 
 #[test]

@@ -22,7 +22,7 @@ use avro_config::AvroConfig;
 use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::suggestion::MAX_CANDIDATES;
-use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
+use avro_core::{Modifiers, Session, Suggestion, SuggestionOptions};
 use smallvec::SmallVec;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -630,11 +630,7 @@ impl Runtime {
 }
 
 fn rendered_word(session: &Session, text: &str) -> String {
-    match session.mode() {
-        OutputMode::Unicode => text.to_owned(),
-        OutputMode::Ansi => avro_core::ansi::to_ansi(text, avro_core::ansi::AnsiVariant::Bijoy2000)
-            .unwrap_or_else(|_| text.to_owned()),
-    }
+    session.render_output(text)
 }
 
 fn card_theme(config: &AvroConfig) -> CardTheme {

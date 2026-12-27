@@ -58,21 +58,36 @@ shell supplied a table, and the literal English when asked for it. That is the
 candidate model Bongo's keyboard shows, minus the learned file (R-D26,
 R-D27, R-D28).
 
-The ANSI mapping is a file, as it is in the shipped app: `AnsiMapping` (default =
-the built-in table) is set per engine with `Engine::set_ansi_mapping`, or per
-session with `Session::set_ansi_mapping`. Type with a version instead of the
-built-in table:
+The ANSI engine is data-driven, as it is in the shipped app (R-D61). The seven
+`Ansi V1` … `Ansi V7` definitions are bundled JSON documents under
+[`assets/ansi_mappings/`](assets/ansi_mappings): `avro-ansi::encoding` parses
+one into an `AnsiEncodingDefinition` (`Metadata`, `Constants`,
+`PreReplacements`, `FullFormReplacements`, `PostReplacements`, `VowelRules`,
+`ConsonantGroups`, `RaPhalaGroups`, `RfolaRules`, `KarCorrections`) and runs
+the converter's stages from it. A session picks one through
+`AnsiMapping`/`Session::set_ansi_mapping`; the selection lives in
+`AvroConfig::output.ansi_encoding` and defaults to `V2 (Bijoy Modern)`.
+
+Type with a bundled version, or with a mapping file of your own:
 
 ```
 avro-cli corpus run tests/corpus-versions/v3 \
     --ansi-mapping "C:/…/Avro-Dev/assets/V3 (STM & Soumili).json"
 ```
 
-All seven convert their captured 239 strings exactly (`tests/mapping_files.rs`)
-and replay their captured 44 ANSI key scripts exactly
-(`tests/corpus-versions/`). Both of those live only on the owner's machine: a
-capture taken with a mapping file is that file's output, so it is private too.
-The tests stand down when the files or the captures are not there.
+All seven parse without an unresolved `#$`/`#{…}` reference
+(`tests/encoding.rs`), and `avro-cli --ansi-mapping` types the corpus with any
+of them. The bundled documents are tracked app data; captures taken with them
+(`converted.15.vN.tsv`, `tests/corpus-versions/`) are still private and stay
+out of git.
+
+ANSI typing runs the **same Unicode state machine** as Unicode mode — auto
+vowel forming (`্` + `া` → `আ`), conjuncts (`হ্ম`, `ম্ম`, `দ্দ`) and double
+hasanta (`্` + `্` → ZWNJ) all execute normally — and the canonical text is
+converted only at the output boundary. The single typing exception is a
+pre-base kar (`ি`, `ে`, `ৈ`): in ANSI it stays at the caret for the next
+consonant instead of pulling backwards over the consonant already typed, so
+`চির` + `ি` + `দ` + `ন` lands as `চিরদিন` (`` wPiw`b ``) in typewriter order.
 
 ## The C ABI
 
@@ -95,14 +110,18 @@ the caller's buffer, and `avro_engine_phonetic_text` copies the
 transliteration. Every key call drops the list, so the shell asks again when
 the window repaints.
 
-The mapping files themselves are private and never committed: `.gitignore`
-ignores `V1` … `V7` files, `no_mapping_file_lives_in_this_repository`
-(`tests/mapping_files.rs`) fails if one is put in the tree, and
+The bundled definitions under `assets/ansi_mappings/` are the only copies that
+are tracked (R-D61). Any other copy of one of those files is private:
+`.gitignore` keeps a stray `V1` … `V7` out of a commit,
+`no_private_mapping_file_lives_in_this_repository` (`tests/mapping_files.rs`)
+fails if one appears outside the bundled folder, and
 `no_private_mapping_output_is_tracked` fails if a capture derived from one is
-ever staged. Tests read them from the app checkout, or from `AVRO_ASSETS` when
-it is set. A clone that wants the same wall before a push runs
-`git config core.hooksPath .githooks` once: `.githooks/pre-push` refuses any
-commit that carries one of these paths, including one added with `git add -f`.
+ever staged. Tests that read per-version captures take them from the app
+checkout, or from `AVRO_ASSETS` when it is set. A clone that wants the same
+wall before a push runs `git config core.hooksPath .githooks` once:
+`.githooks/pre-push` refuses any commit that carries a private copy or a
+capture, including one added with `git add -f`, while allowing the bundled
+seven.
 
 ## What is NOT in this repo
 
@@ -114,9 +133,11 @@ commit that carries one of these paths, including one added with `git add -f`.
   the word, the key handling and the edit around them. `StubEngine` remains for
   shells not wired yet. What is still open is listed in `docs/PARITY.md`.
 - **Any shell.** No TSF DLL, no IMK bundle, no IBus engine.
-- **The ANSI mapping files (`Ansi V1` … `Ansi V7`)** — they ship with the app
-  and stay out of this repository (R-D21); see above for how the tests find
-  them.
+- **Per-version ANSI capture output** — a capture taken with an `Ansi V1` …
+  `Ansi V7` table names that table's glyphs, so `converted.15.vN.tsv`,
+  `edits.*.versions.vN.tsv` and `tests/corpus-versions/` stay local (R-D21,
+  R-D61). The definitions themselves are bundled; their derived captures are
+  not.
 - **Anything from the private `Avro-Dev` repository** — no `keys/`, no
   `Secrets/`, no `AvroEncoEngine/`, no maintainer tooling.
 

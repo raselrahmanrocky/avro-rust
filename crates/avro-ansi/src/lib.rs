@@ -14,12 +14,11 @@
 //! of those 238 rows and panics on one of them — so it is kept only as the
 //! comparison baseline in that test, not as the conversion the engine uses.
 //!
-//! The named variants [`AnsiVariant::V1`]–[`AnsiVariant::V7`] are **user
-//! mapping files** in the shipped app (the registry stores `AnsiVersion`, the
-//! unit keeps it, and the picker lists files), not built-in tables.
-//! [`mapping::Mapping::from_json`] reads one, and [`delphi::convert_with`] runs
-//! the converter from it; [`to_ansi`], which takes only a variant name, still
-//! reports [`AnsiError::MappingFileNeeded`] because a name is not a file.
+//! The named variants [`AnsiVariant::V1`]–[`AnsiVariant::V7`] are the seven
+//! shipped ANSI encodings, bundled as JSON documents under
+//! `assets/ansi_mappings` and read through [`encoding`] (R-D61). [`to_ansi`]
+//! loads the document a variant names and converts with its tables; a shell
+//! that wants the parsed definition or the raw document uses the same module.
 //!
 //! [`to_unicode`] has nothing to delegate to yet: the Delphi unit converts one
 //! way, and `clsBijoy2000ToUnicode` is a separate unit that is not ported.
@@ -30,26 +29,34 @@ use std::fmt;
 
 mod bijoy2000_table;
 pub mod delphi;
+pub mod encoding;
 pub mod mapping;
+
+pub use encoding::{
+    AnsiEncodingDefinition, AnsiLoadError, BUILTIN_ENCODINGS, Constant, DEFAULT_ENCODING,
+    KarCorrection, Metadata, RaPhalaGroups, ReplacementRule, RfolaRule, VowelMappingConfig,
+    VowelRuleConfig, ansi_encoding_index, builtin_encoding_json, load_builtin_encoding,
+    load_builtin_encodings, load_encoding_from_json,
+};
 
 /// The ANSI mapping variants Avro ships (work package 1.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnsiVariant {
     /// The built-in Unicode → Bijoy 2000 table.
     Bijoy2000,
-    /// `Ansi V1` — a user mapping file in the shipped app.
+    /// `Ansi V1` — the bundled `V1 (Avro & Bijoy 2003)` document.
     V1,
-    /// `Ansi V2` — a user mapping file in the shipped app.
+    /// `Ansi V2` — the bundled `V2 (Bijoy Modern)` document.
     V2,
-    /// `Ansi V3` — a user mapping file in the shipped app.
+    /// `Ansi V3` — the bundled `V3 (STM & Soumili)` document.
     V3,
-    /// `Ansi V4` — a user mapping file in the shipped app.
+    /// `Ansi V4` — the bundled `V4 (Perfect Typist)` document.
     V4,
-    /// `Ansi V5` — a user mapping file in the shipped app.
+    /// `Ansi V5` — the bundled `V5 (SRV & Samit & TopType)` document.
     V5,
-    /// `Ansi V6` — a user mapping file in the shipped app.
+    /// `Ansi V6` — the bundled `V6 (BanglaPedia-Lekhoni)` document.
     V6,
-    /// `Ansi V7` — a user mapping file in the shipped app.
+    /// `Ansi V7` — the bundled `V7 (AdarshaLipi-Proshika)` document.
     V7,
 }
 
@@ -83,11 +90,6 @@ impl AnsiVariant {
             other => Err(AnsiError::UnknownVariant(other.to_owned())),
         }
     }
-
-    /// Whether the mapping is the built-in table rather than a user file.
-    const fn is_built_in(self) -> bool {
-        matches!(self, Self::Bijoy2000)
-    }
 }
 
 /// Why a conversion could not be performed.
@@ -95,8 +97,8 @@ impl AnsiVariant {
 pub enum AnsiError {
     /// The reverse mapping is not ported yet.
     NotPorted,
-    /// The variant is a user mapping file, which cannot be loaded yet.
-    MappingFileNeeded(AnsiVariant),
+    /// A bundled encoding document could not be parsed (a build defect).
+    Load(AnsiLoadError),
     /// The variant name is not one this crate knows.
     UnknownVariant(String),
 }
@@ -105,11 +107,7 @@ impl fmt::Display for AnsiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotPorted => f.write_str("the ANSI -> Unicode mapping is not ported yet"),
-            Self::MappingFileNeeded(variant) => write!(
-                f,
-                "ANSI variant `{}` needs a mapping file, which is not loaded yet",
-                variant.as_str()
-            ),
+            Self::Load(error) => write!(f, "the ANSI encoding could not be loaded: {error}"),
             Self::UnknownVariant(name) => write!(f, "unknown ANSI variant `{name}`"),
         }
     }
@@ -134,10 +132,14 @@ impl std::error::Error for AnsiError {}
 /// );
 /// ```
 pub fn to_ansi(text: &str, variant: AnsiVariant) -> Result<String, AnsiError> {
-    if variant.is_built_in() {
-        return Ok(delphi::convert(text));
+    match variant {
+        AnsiVariant::Bijoy2000 => Ok(delphi::convert(text)),
+        other => {
+            let definition =
+                encoding::load_builtin_encoding(other.as_str()).map_err(AnsiError::Load)?;
+            Ok(definition.convert(text))
+        }
     }
-    Err(AnsiError::MappingFileNeeded(variant))
 }
 
 /// Maps a legacy ANSI byte sequence back to logical Unicode text.
@@ -188,10 +190,25 @@ mod tests {
     }
 
     #[test]
-    fn a_named_variant_asks_for_its_mapping_file() {
-        let error = to_ansi("ক", AnsiVariant::V1).unwrap_err();
-        assert_eq!(error, AnsiError::MappingFileNeeded(AnsiVariant::V1));
-        assert!(error.to_string().contains("mapping file"));
+    fn every_named_variant_converts_from_its_bundled_document() {
+        // The seven shipped encodings are bundled app data: each variant
+        // converts আ with its own document's glyph.
+        for (variant, expected) in [
+            (AnsiVariant::V1, "Av"),
+            (AnsiVariant::V2, "Av"),
+            (AnsiVariant::V3, "xy"),
+            (AnsiVariant::V4, "xy"),
+            (AnsiVariant::V5, "\u{00D5}\u{00B1}"),
+            (AnsiVariant::V6, "Av"),
+            (AnsiVariant::V7, "B"),
+        ] {
+            assert_eq!(
+                to_ansi("আ", variant).unwrap(),
+                expected,
+                "{}",
+                variant.as_str()
+            );
+        }
     }
 
     #[test]

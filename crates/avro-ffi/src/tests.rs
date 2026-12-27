@@ -81,8 +81,14 @@ fn the_two_styles_are_two_engines() {
     modern.set_mode(avro_output_mode::ANSI);
     assert_eq!(insert_of(&modern.key(key(0x4A)).expect("ka")), "K");
     let edit = modern.key(key(0x44)).expect("a kar");
-    assert_eq!(edit.erase, 1);
-    assert_eq!(insert_of(&edit), "wK", "modern style rewrites the word");
+    // ANSI typing is append-at-caret: the kar stays after the consonant it was
+    // typed after instead of pulling backwards over it.
+    assert_eq!(edit.erase, 0);
+    assert_eq!(
+        insert_of(&edit),
+        "w",
+        "modern style emits the kar at the caret"
+    );
 }
 
 #[test]

@@ -262,6 +262,12 @@ pub(crate) const REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("A_B_D", "FullForms", "\u{9ac}\u{9cd}\u{9a6}", "\u{e3}"),
     ("A_B_Dh", "FullForms", "\u{9ac}\u{9cd}\u{9a7}", "\u{e4}"),
     ("A_Bh_R", "FullForms", "\u{9ad}\u{9cd}\u{9b0}", "\u{e5}"),
+    (
+        "A_M_M",
+        "FullForms",
+        "\u{9ae}\u{9cd}\u{9ae}",
+        "\u{a4}\u{a7}",
+    ),
     ("A_M_N", "FullForms", "\u{9ae}\u{9cd}\u{9a8}", "\u{e6}"),
     ("A_M_Ph", "FullForms", "\u{9ae}\u{9cd}\u{9ab}", "\u{e7}"),
     ("A_L_K", "FullForms", "\u{9b2}\u{9cd}\u{995}", "\u{e9}"),

@@ -157,11 +157,26 @@ capture cannot depend on how the machine was left.
   takes `ansi` as a fifth argument, and Jatiya captured in that mode differs from
   Unicode in the ledgers, not only the bytes — `j,d` emits the kar at once
   (`0|K`, `0|w`) where Unicode old style buffers it, ZWNJ emits nothing because
-  Bijoy has no byte for it, a punctuation commit erases one unit more (`1|,`),
-  and modern retypes a pre-base kar in front of its consonant (`1|wK`). Both
-  engines now emit those streams and the twelve presses per style are corpus
-  cases (`c003001`–`c003012` old, `c003101`–`c003112` modern); all 24 match.
-  Block 13 is the same keys in Unicode for comparison, not a gate (R-D19).
+  Bijoy has no byte for it, and a punctuation commit erases one unit more
+  (`1|,`). Both engines emit those streams and the twelve presses per style are
+  corpus cases (`c003001`–`c003012` old, `c003101`–`c003112` modern); all 24
+  match. Block 13 is the same keys in Unicode for comparison, not a gate
+  (R-D19).
+
+  **One deliberate departure from the Delphi capture (R-D61).** The shipped
+  engine's modern style bound a pre-base kar *backwards* over the consonant
+  already typed, so `j,d` re-typed the consonant after the kar (`1|wK`). The
+  port no longer does: ANSI runs the same Unicode state machine as Unicode mode
+  and converts only at the output boundary, with one exception — a pre-base kar
+  (`ি`, `ে`, `ৈ`) typed after existing text stays at the caret for the next
+  consonant instead of pulling backwards. `j,d` is therefore `0|K`, `0|w`, and
+  `চির` + `ি` + `দ` + `ন` completes `চিরদিন`. The affected modern cases
+  (`c003103`, `c003105`, `c005302`, `c005303`, `c005304`, `c005306`,
+  `c005309`, `c005310`, `c005902` and the six layouts' block-16 rows) were
+  re-captured to the append-at-caret stream, so the corpus still gates the port
+  byte for byte — against the agreed stream, not the superseded one. The
+  old-style engine already put the kar on screen before its consonant, so its
+  22 scripts and every block 11/17/19 old row are unchanged.
 - **ANSI on every layout (blocks 16 and 17):** block 16 repeats block 14's ten
   presses per style in ANSI for the six layouts block 11 never reached (Avro
   Easy, Bijoy, Bornona, Kyo Arabic, Munir Optima, Probhat — `c0051xx` modern,
@@ -204,33 +219,50 @@ capture cannot depend on how the machine was left.
   and the consonant that binds only the last press (`c0068xx`/`c0069xx`) —
   `j,ে,ি,j` is `R‡wR`, which needs `AnsiSplice`'s anchor to keep the frozen
   glyph in the position it was typed at.
-- **The seven ANSI mapping files are read, not compiled in (block 15, per
-  version):** `AvroOracle convert ansi … <mapping.json>` captures what
+- **The seven ANSI definitions are data-driven, and bundled (block 15, per
+  version; R-D61):** `AvroOracle convert ansi … <mapping.json>` captures what
   `clsUnicodeToBijoy2000` returns with `Ansi V1` … `Ansi V7` loaded
-  (`converted.15.v1.tsv` … `v7`, same 239 strings as the built-in capture), and
-  `avro-ansi::mapping` reads the same files and runs them as the engine does: a
-  file is an override layer over the compiled table (`Constants`), plus
-  `PreReplacements`/`FullFormReplacements`/`PostReplacements`, `VowelRules`
-  with `ConsonantGroups` (the `pre`, main and `post` cluster passes),
-  `RaPhalaGroups` with `RfolaRules` (the `MatchRfola` tail match and its
-  fallback) and `KarCorrections`.   `convert_with` matches **239/239 on every one
-  of the seven versions**, and `tests/mapping_files.rs` holds it there against
-  the captures — which are private with the files, so that test stands down on
-  a clone that does not have them (R-D21).
+  (`converted.15.v1.tsv` … `v7`, same 239 strings as the built-in capture).
+  The seven definitions themselves are tracked JSON documents under
+  `assets/ansi_mappings/` and embedded with `include_str!`; a shell install
+  needs nothing from the app checkout to offer the picker.
+  `avro-ansi::encoding` parses one into an `AnsiEncodingDefinition`
+  (`Metadata`, `Constants`, `PreReplacements`, `FullFormReplacements`,
+  `PostReplacements`, `VowelRules`, `ConsonantGroups`, `RaPhalaGroups`,
+  `RfolaRules`, `KarCorrections`) and runs the same stages as the engine: a
+  file is an override layer over the compiled table (`Constants`),
+  `VowelRules` resolve through `ConsonantGroups` in the `pre`, main and `post`
+  passes, and `RfolaRules` do the `MatchRfola` tail match and its fallback.
+  An unresolved `#{Macro}` or a malformed `#$XXXX` is refused with
+  `AnsiLoadError` instead of becoming literal text. `convert_with` matches
+  **239/239 on every one of the seven versions**; `tests/mapping_files.rs`
+  holds that against the captures, which are private with the app and stay
+  gitignored (R-D21), so the test stands down on a clone without them.
+  `tests/encoding.rs` covers the bundled side instead: all seven parse, and
+  V1/V2/V6 are pinned on `আ`, `হ্ম`, `দ্দ` and `চিরদিন`.
+
+  The active encoding is configuration, not a constructor argument:
+  `AvroConfig::output.ansi_encoding` (default `V2 (Bijoy Modern)`) names it,
+  the Tools menu and the Global Output page select it, `Import Mapping…` adds a
+  validated `.json` to `%APPDATA%\Avro\assets\ansi_mappings`, and a change
+  bumps `config_version` so the hook and TSF sessions reload the table live.
 
   The engines type with the mapping they are given too: `AnsiMapping` (in
   `avro-core`, default = the built-in table) is set through
   `Engine::set_ansi_mapping` or the inherent setter on both engines, and every
   conversion the engine makes — the word diff, the kar run, the backspace
-  ladder — goes through `AnsiMapping::convert`. `tests/ansi_mapping.rs` types
-  with a file whose ক is `X` and shows the edit follows it.
+  ladder, and the candidate rows a shell renders through
+  `Session::render_output` — goes through `AnsiMapping::convert`.
+  `tests/ansi_mapping.rs` types with a file whose ক is `X` and shows the edit
+  follows it; `tests/encoding.rs` shows `to_ansi(…, V1 … V7)` picking each
+  bundled table's own glyph.
 
 - **Typing under each version matches the real engine (per version, 44 rows
   each):** the harness's engine mode takes a mapping file as its sixth argument,
   so the Jatiya ANSI key scripts of blocks 11 and 14 were replayed with each of
   the seven files (`oracle/capture/edits.{modern,old}.versions.vN.tsv`) and
   imported into `tests/corpus-versions/vN/` (local and private, like the
-  files). `avro-cli corpus run tests/corpus-versions/vN --ansi-mapping <file>`
+  captures). `avro-cli corpus run tests/corpus-versions/vN --ansi-mapping <file>`
   is 44/44 on all seven — 22 modern and 22 old key scripts, the edit streams
   included, not just the final text. One finding this exposed: a file fills the full-form tables, so its
   engines collapse ক্ত to the file's glyph (`³` under V1) where the built-in

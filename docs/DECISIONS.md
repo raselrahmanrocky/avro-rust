@@ -45,6 +45,7 @@ cannot see.
 | R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
 | R-D45 | Every "the user moved on" signal finishes the word and takes the card away | in force |
 | R-D46 | The Top Bar is an optional Slint target, and its state needs no display | in force |
+| R-D61 | ANSI conversions are data-driven from bundled V1–V7 JSON definitions, and ANSI typing runs the Unicode state machine | in force |
 
 ---
 
@@ -574,12 +575,14 @@ written by the settings dialog, while the mapping is the version picker's
 choice — one value per engine, switched the way `uAnsiEngineManager` switches
 them.
 
-**The files are private and never committed.** `Ansi V1` … `Ansi V7` belong to
-the app, not to this repository: `.gitignore` keeps a copy out of a commit, and
-`no_mapping_file_lives_in_this_repository` in `tests/mapping_files.rs` fails if
-one appears in the tree at all. Everything this repo checks about them reads the
-files from outside (by default the Avro checkout, or `AVRO_ASSETS`). Nothing
-else copies a table in: the loader takes the file's text and a shell reads it.
+**The definitions are bundled now.** When R-D21 was written the seven files were
+private app data that had to be read from outside this repository. R-D61 made
+them bundled, tracked assets under `assets/ansi_mappings/`, because a shipped
+keyboard must let the user pick a version with no external app installed.
+Stray copies elsewhere are still private: `.gitignore` keeps a `V1` … `V7`
+outside the bundled folder out of a commit, and
+`no_private_mapping_file_lives_in_this_repository` in `tests/mapping_files.rs`
+fails if one appears there.
 
 **Their output is private with them.** A capture taken with one of those files
 tells you that file's glyphs, so `converted.15.v1..v7.tsv`,
@@ -3188,3 +3191,79 @@ observed centered and focused.
 **What would change it.** A Slint version that exposes the native window handle
 would let the pipeline take handles directly instead of resolving them by
 title, removing the title uniqueness requirement.
+
+## R-D61: ANSI is data-driven from bundled V1–V7 definitions, and ANSI typing runs the Unicode state machine
+
+**Decision.** Two changes stand together.
+
+*The definitions are bundled.* The seven ANSI encodings — `V1 (Avro & Bijoy
+2003)`, `V2 (Bijoy Modern)`, `V3 (STM & Soumili)`, `V4 (Perfect Typist)`,
+`V5 (SRV & Samit & TopType)`, `V6 (BanglaPedia-Lekhoni)`, `V7
+(AdarshaLipi-Proshika)` — are tracked JSON documents under
+`assets/ansi_mappings/`, embedded with `include_str!` and parsed by
+`avro-ansi::encoding`. An `AnsiEncodingDefinition` exposes the document's
+`Metadata`, `Constants`, `PreReplacements`, `FullFormReplacements`,
+`PostReplacements`, `VowelRules`, `ConsonantGroups`, `RaPhalaGroups`,
+`RfolaRules` and `KarCorrections`, and converts through the same
+`avro-ansi::delphi` pipeline the shipped app's converter uses, so the table a
+version names is the table that types. A document that leaves a `#{Macro}`
+unresolved or spells a `#$XXXX` it cannot decode is refused with
+`AnsiLoadError` rather than silently producing literal text.
+
+*The selection is configuration.* `AvroConfig::output.ansi_encoding` stores the
+active encoding by menu label and defaults to `V2 (Bijoy Modern)`. The Top Bar
+Tools menu and the Settings dialog's Global Output page list the shipped seven
+plus any imported `.json` mappings, and `Import Mapping…` validates a file,
+copies it into `%APPDATA%\Avro\assets\ansi_mappings`, and selects it. Export,
+Information and Delete act on the same folder. A selection writes the dialog
+record, the typed `config` object and the `config_version` publication, so the
+low-level hook and the TSF service reload the new table without a restart;
+`AvroConfig::ansi_mapping_document` resolves a built-in label from the bundled
+documents and a custom one from the profile folder.
+
+*ANSI typing runs the Unicode state machine.* `OutputMode::Ansi` no longer
+changes what a key means: auto vowel forming (`্` + `া` → `আ`), conjuncts
+(`হ্ম`, `ম্ম`, `দ্দ`), the double hasanta (`্` + `্` → ZWNJ) and every other rule
+execute exactly as they do in Unicode, and the canonical text is converted only
+at the output boundary. This is what the original keyboard, Borno and Kontho
+all do, and it is why one engine now serves both modes.
+
+**The one typing exception.** A pre-base kar (`ি`, `ে`, `ৈ`) typed in ANSI after
+existing text stays at the caret as a pending kar for the next consonant; it
+does not pull backwards over the consonant already typed. `চির` then `ি` leaves
+the kar at the caret, and `দ` + `ন` complete `চিরদিন` in typewriter order. A
+kar pressed right after a hasanta is *not* this exception: `্` + `া` still forms
+`আ`.
+
+**Why.** The shipped app has no compiled-in version — `uAnsiEngineManager`
+parses a file and the converter's whole table becomes that file's — but it also
+ships those files with the product, so a keyboard that only knows a built-in
+table types the wrong glyphs the moment the user picks V3 or V6. Bundling the
+definitions keeps the "a version is a file" model without asking a user to
+install a second application to get it. The typing change follows from the
+same principle as R-D3: Unicode is the model, ANSI is a rendering of it, so the
+grammar must not fork. Backward kar binding in ANSI was a rendering artefact of
+an 8-bit font, and it made `চির` + `ি` produce `চিরি` — a different word than
+the one typed.
+
+**What it binds.** `avro-ansi::to_ansi(…, V1 … V7)` now converts from the
+bundled document instead of reporting `MappingFileNeeded`. The corpus cases
+whose Delphi capture recorded the backward kar swap (`c003103`, `c003105`,
+`c005302` and the rest of the modern ANSI block) were re-captured to the
+append-at-caret stream; the old-style engine, whose kar is already ink before
+its consonant, was unaffected and its 22 scripts still match. The per-version
+captures remain private (R-D21), but the definitions no longer do.
+
+**Evidence.** `tests/encoding.rs` parses all seven documents and pins V2's,
+V1's and V6's glyphs (`আ` → `Av`, `হ্ম` → `þ`, `চিরদিন` → `` wPiw`b ``,
+`দ্দ` → `Ï` under V1/V2 and `ó` under V6). `tests/unicode_hasanta_ansi.rs`
+holds the pipeline to `test_ansi_pipeline_auto_vowel_aa`,
+`test_ansi_pipeline_conjunct_hm`, `…_mm`, `…_dd`,
+`test_ansi_pipeline_double_hasanta_zwnj` and `test_ansi_no_backward_kar_swap`,
+and `cargo test --workspace` plus `cargo clippy --workspace --all-targets --
+-D warnings` are the gate.
+
+**What would change it.** An encoding whose rules cannot be expressed as the
+existing staged pipeline would need a real rule interpreter instead of the
+`Mapping` tables; a user-facing ANSI font that renders logical Unicode order
+directly would retire the pre-base-kar exception altogether.

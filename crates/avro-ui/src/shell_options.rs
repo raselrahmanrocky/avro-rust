@@ -219,61 +219,97 @@ pub fn run_common_command(
             true
         }
         Command::SetAnsiEncoding(index) => {
+            let labels = crate::settings_file::ansi_encoding_menu_labels();
+            let label = labels.get(index).cloned().unwrap_or_else(|| {
+                crate::settings_file::load_ansi_encoding_label(
+                    path.unwrap_or(std::path::Path::new("")),
+                )
+            });
             bar.window()
                 .set_ansi_encoding(i32::try_from(index).unwrap_or(0));
             if let Some(path) = path
-                && let Err(error) = crate::settings_file::save_ansi_encoding(path, index)
+                && let Err(error) = crate::settings_file::save_ansi_encoding_label(path, &label)
             {
                 eprintln!("ANSI encoding was not saved to {}: {error}", path.display());
             }
             true
         }
         Command::AnsiInformation(index) => {
+            let labels = crate::settings_file::ansi_encoding_menu_labels();
+            let label = labels
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or(ansi_label(index));
+            let details = avro_config::ansi_mappings::describe_ansi_mapping(
+                label,
+                avro_config::ansi_mappings::default_ansi_mappings_dir().as_deref(),
+            );
             crate::external::notice(
                 "ANSI Encoding",
-                &format!(
-                    "{}\n\nANSI mapping details are not included in this build.",
-                    ansi_label(index)
-                ),
+                &details.unwrap_or_else(|| label.to_owned()),
             );
             true
         }
         Command::AnsiExport(index) => {
-            crate::external::notice(
-                "Export Mapping",
-                &format!(
-                    "Exporting the {} mapping is not included in this build.",
-                    ansi_label(index)
+            let labels = crate::settings_file::ansi_encoding_menu_labels();
+            let Some(label) = labels.get(index).cloned() else {
+                return true;
+            };
+            let Some(dir) = avro_config::ansi_mappings::default_ansi_mappings_dir() else {
+                crate::external::notice(
+                    "Export Mapping",
+                    "The ANSI mappings folder is not available on this system.",
+                );
+                return true;
+            };
+            let suggested = format!("{label}.json");
+            let Some(chosen) = crate::file_dialog::save_ansi_mapping(Some(&dir), &suggested) else {
+                return true;
+            };
+            match avro_config::ansi_mappings::export_ansi_mapping(&label, &chosen, Some(&dir)) {
+                Ok(()) => crate::external::notice(
+                    "Export Mapping",
+                    &format!("The {label} mapping was exported to:\n{}", chosen.display()),
                 ),
-            );
+                Err(error) => crate::external::notice(
+                    "Export Mapping",
+                    &format!("The mapping could not be exported.\n\n{error}"),
+                ),
+            }
             true
         }
         Command::AnsiDelete(index) => {
-            crate::external::notice(
-                "Delete Mapping",
-                &format!(
-                    "Deleting the {} mapping is not included in this build.",
-                    ansi_label(index)
+            let labels = crate::settings_file::ansi_encoding_menu_labels();
+            let Some(label) = labels.get(index).cloned() else {
+                return true;
+            };
+            let Some(dir) = avro_config::ansi_mappings::default_ansi_mappings_dir() else {
+                return true;
+            };
+            match avro_config::ansi_mappings::remove_ansi_mapping(&label, &dir) {
+                Ok(path) => {
+                    crate::external::notice(
+                        "Delete Mapping",
+                        &format!("{} was deleted.", path.display()),
+                    );
+                }
+                Err(error) => crate::external::notice(
+                    "Delete Mapping",
+                    &format!("The mapping could not be deleted.\n\n{error}"),
                 ),
-            );
+            }
             true
         }
-        Command::AnsiImport => {
-            crate::external::notice(
-                "Import Mapping",
-                "Importing ANSI mapping files is not included in this build.",
-            );
-            true
-        }
+        // Import is the shell's job: it needs the running bar to select the
+        // new row and persist it (shell.rs `import_ansi_mapping`).
+        Command::AnsiImport => false,
         Command::AnsiLocate => {
-            let folder = std::env::var_os("PROGRAMDATA")
-                .map(std::path::PathBuf::from)
-                .map(|root| root.join("Avro Keyboard").join("AnsiMapping"));
+            let folder = avro_config::ansi_mappings::default_ansi_mappings_dir();
             match folder {
                 Some(folder) if folder.is_dir() && crate::external::open_path(&folder) => {}
                 _ => crate::external::notice(
                     "Locate Mapping",
-                    "The ANSI mapping folder was not found.",
+                    "The ANSI mappings folder was not found.",
                 ),
             }
             true

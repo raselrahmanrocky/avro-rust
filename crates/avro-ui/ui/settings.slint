@@ -770,8 +770,18 @@ export global Settings {
     in-out property <bool> auto-fix-chandra-position: true;
     in-out property <bool> enable-bangla-in-numpad: true;
 
-    // Global Output (7)
+    // Global Output (9)
     in-out property <bool> output-as-ansi: false;
+    in-out property <int> ansi-encoding-index: 1;
+    in property <[string]> ansi-encodings: [
+        "V1 (Avro & Bijoy 2003)",
+        "V2 (Bijoy Modern)",
+        "V3 (STM & Soumili)",
+        "V4 (Perfect Typist)",
+        "V5 (SRV & Samit & TopType)",
+        "V6 (BanglaPedia-Lekhoni)",
+        "V7 (AdarshaLipi-Proshika)",
+    ];
     in-out property <int> mode-switch-scope-idx: 0;
     in-out property <bool> show-hotkeys-on-menu: false;
     in-out property <bool> show-ansi-warning: false;
@@ -1772,6 +1782,22 @@ export component SettingsWindow inherits Window {
                                 checked: Settings.output-as-ansi;
                                 clicked => {
                                     Settings.output-as-ansi = true;
+                                }
+                            }
+
+                            if Settings.output-as-ansi: FluentGroupBox {
+                                title: "ANSI Encoding";
+
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 4px;
+
+                                    FluentComboBox {
+                                        model: Settings.ansi-encodings;
+                                        current-index <=> Settings.ansi-encoding-index;
+                                        min-width: 250px;
+                                        max-width: 250px;
+                                    }
                                 }
                             }
 

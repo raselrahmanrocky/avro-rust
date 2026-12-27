@@ -54,13 +54,18 @@ release, no DLL and no installable IME yet.**
    Never present a green corpus as evidence that an unported or half-ported
    behaviour works. New behaviour needs `"source":"delphi"` cases before it can
    be called done.
-4. **The ANSI mapping files are private** (`R-D21`). `Ansi V1` … `Ansi V7` live
-   in the app checkout, never here; so do `oracle/capture/converted.15.v*.tsv`,
-   `oracle/capture/edits.*.versions.v*.tsv` and `tests/corpus-versions/`.
-   `.gitignore`, `tests/mapping_files.rs`, `.githooks/pre-push` and
-   `.github/workflows/private-mapping.yml` enforce it — do not weaken them, do
-   not add one to a commit with `git add -f`, and make sure every test you add
-   stands down when those files are absent (a fresh clone must pass).
+4. **The ANSI definitions are bundled; their captures are private** (`R-D21`,
+   `R-D61`). The seven `Ansi V1` … `Ansi V7` definitions are tracked JSON
+   documents under `assets/ansi_mappings/` — a shipped keyboard must offer the
+   picker with no app checkout beside it. Everything derived from them stays
+   local: `oracle/capture/converted.15.v*.tsv`,
+   `oracle/capture/edits.*.versions.v*.tsv` and `tests/corpus-versions/`, plus
+   any stray copy of a definition outside the bundled folder. `.gitignore`,
+   `tests/mapping_files.rs`, `.githooks/pre-push` and
+   `.github/workflows/private-mapping.yml` enforce the private half — do not
+   weaken them, do not add a capture to a commit with `git add -f`, and make
+   sure every test you add stands down when those captures are absent (a fresh
+   clone must pass).
 5. **Commits**: Conventional Commits (`feat(ansi): …`, `fix(core): …`), one
    logical change per commit, no AI attribution, no `Co-Authored-By`, no
    "Generated with". Explain *why* in the body when the diff does not.
@@ -103,7 +108,7 @@ RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test --workspace
 | Path | State |
 | --- | --- |
 | `crates/avro-core` | Real `ModernEngine` + `OldEngine`, `KeyEvent`/`Edit` boundary, `TypingSettings`, `AnsiMapping`, `dispatch::route`. **No phonetic engine yet.** |
-| `crates/avro-ansi` | Delphi `UnicodeToBijoy2000` port + `Mapping` loader (built-in table and the private version files), rule stages. 239/239 × 7 versions (owner machine only). |
+| `crates/avro-ansi` | Delphi `UnicodeToBijoy2000` port + `Mapping` loader (built-in table and the bundled V1–V7 definitions under `assets/ansi_mappings/`), rule stages, and `encoding` (`R-D61`). 239/239 × 7 versions; the per-version captures stay owner-machine only. |
 | `crates/avro-layout` | JSON layout reader (`serde_json`), key-name resolution, `Layout`, `LayoutId`, `TypingStyle`. The legacy XML reader is gone. |
 | `crates/avro-phonetic` | Wrapper over `rupantor::avro::AvroPhonetic`: `translate(&str) -> String`. Non-ASCII passes through (rupantor 0.3 panics on multi-byte input). |
 | `crates/avro-dict` | `suggest`, `stem`, `to_phonetic` over `upodesh`/`mul`/`dhoni`. No user dictionary, no autocorrect, no ranking. |
@@ -332,9 +337,10 @@ Steps
 1. Slint Top Bar (always on top, `R-D4`): current layout, on/off, Unicode/ANSI,
    one-click open of Settings; the widget only reads state from the engine
    facade and sends commands back.
-2. Tauri v2 Settings: layout picker, the five `TypingSettings`, ANSI mapping
-   picker (loads the user's `V1`…`V7` file through the CLI/FFI path — the file
-   never enters this repository), font/encoding preview.
+2. Tauri v2 Settings: layout picker, the five `TypingSettings`, ANSI encoding
+   picker (`V1`…`V7`, which are bundled — `R-D61` — plus any mapping the user
+   imported, selected through `avro_config::output.ansi_encoding`), and a
+   font/encoding preview.
 3. Converter window: `AnsiMapping::convert` on a text box, with a warning that
    the result needs a legacy font.
 4. Emoji picker: use the existing `avro_ui::emoji` lookups.

@@ -38,8 +38,8 @@
 use avro_layout::{Layout, LayoutError, LayoutId};
 
 use crate::chars::{
-    B_AAKAR, B_CHANDRA, B_EKAR, B_HASANTA, B_LENGTH_MARK, B_O, B_OKAR, B_OUKAR, B_R, B_Z, ZWJ,
-    ZWNJ, is_kar, is_pure_consonant,
+    B_AAKAR, B_CHANDRA, B_EKAR, B_HASANTA, B_IKAR, B_LENGTH_MARK, B_O, B_OIKAR, B_OKAR, B_OUKAR,
+    B_R, B_Z, ZWJ, ZWNJ, is_kar, is_pure_consonant,
 };
 use crate::typing::{
     AnsiMapping, REPH, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, Word, Z_PHALA, diff,
@@ -49,6 +49,12 @@ use crate::{Edit, Engine, KeyEvent, OutputMode, Phase};
 
 /// The size of the look-back window; see [`crate::typing`].
 pub use crate::typing::TRACK_LEN;
+
+/// Whether `ch` is a pre-base kar the ANSI typing exception holds for the next
+/// consonant: `ি`, `ে` and `ৈ`.
+fn is_ansi_pre_base_kar(ch: char) -> bool {
+    matches!(ch, B_IKAR | B_EKAR | B_OIKAR)
+}
 
 /// The buffer and the settings: everything that changes while typing.
 ///
@@ -71,6 +77,11 @@ struct Core {
     /// Host characters behind the caret that are not in the ledger
     /// (`PendingHostChars`).
     pending_host_chars: usize,
+    /// ANSI only: the pre-base kar (ি/ে/ৈ) typed after existing text, held at
+    /// the caret for the next consonant.
+    pending_pre_kar: Option<char>,
+    /// ANSI only: the glyphs actually on screen for the live word.
+    ansi_screen: String,
 }
 
 impl Core {
@@ -81,6 +92,15 @@ impl Core {
     /// e-kar instead of stacking on it, and a second kar does not stack at all.
     fn insert_kar(&mut self, kar: char) -> String {
         crate::typing::insert_kar(&mut self.word, self.settings.fix_chandra, kar)
+    }
+
+    /// ANSI only: a pre-base kar lands at the caret and waits for a consonant.
+    fn hold_pre_base_kar(&mut self, kar: char) -> String {
+        if self.pending_pre_kar.replace(kar).is_some() {
+            // A second pre-base kar replaces the held one.
+            self.word.backspace(1);
+        }
+        String::from(kar)
     }
 
     /// `InsertReph`: places a reph, moving it in front of the syllable when
@@ -168,6 +188,8 @@ impl Core {
     /// Forgets the word: the buffer and the look-back window (`ResetLastChar`).
     fn reset_word(&mut self) {
         self.word.reset();
+        self.pending_pre_kar = None;
+        self.ansi_screen.clear();
     }
 
     /// Forgets everything this session typed; see [`Engine::reset`].
@@ -193,12 +215,13 @@ impl Core {
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
         let edit = if self.mode == OutputMode::Ansi {
-            // The Pascal keeps the previous buffer in logical order and
-            // converts both sides for every keystroke, so a kar reorder shows
-            // up as an erase-and-retype (``j, d`` is ``1|wK``, not ``0|wK``).
-            let before = self.mapping.convert(&self.previous);
-            let after = self.mapping.convert(&new);
-            diff(&before, &after)
+            // The screen is the ANSI glyphs; a held pre-base kar renders at the
+            // caret, so the diff base is the last rendered screen, not a fresh
+            // conversion of the logical buffer.
+            let after = self.ansi_render(&new);
+            let edit = diff(&self.ansi_screen, &after);
+            self.ansi_screen = after;
+            edit
         } else {
             diff(&self.previous, &new)
         };
@@ -207,8 +230,34 @@ impl Core {
         edit
     }
 
-    /// `DoBackspace`, Unicode mode.
+    /// The ANSI glyphs `word` puts on screen right now.
+    ///
+    /// A held pre-base kar sits at the caret — after the converted text that
+    /// precedes it — instead of being reordered backwards over the consonant
+    /// typed before it, which is the one ANSI typing exception.
+    fn ansi_render(&self, word: &str) -> String {
+        if let Some(kar) = self.pending_pre_kar
+            && word.ends_with(kar)
+        {
+            let keep = word.len() - kar.len_utf8();
+            format!(
+                "{}{}",
+                self.mapping.convert(&word[..keep]),
+                self.mapping.convert(&kar.to_string())
+            )
+        } else {
+            self.mapping.convert(word)
+        }
+    }
+
+    /// `DoBackspace`.
     fn do_backspace(&mut self) -> Edit {
+        // ANSI: a held pre-base kar is deleted as the character at the caret,
+        // so the exception state ends with it.
+        if self.mode == OutputMode::Ansi {
+            self.pending_pre_kar = None;
+        }
+
         let chars: Vec<char> = self.word.shown.chars().collect();
         let len = chars.len();
 
@@ -282,6 +331,7 @@ impl Core {
                 self.committed = new_committed;
                 self.reset_word();
                 self.previous.clear();
+                self.ansi_screen.clear();
                 return diff(&before, &after);
             }
 
@@ -309,6 +359,7 @@ impl Core {
                     let edit = diff(&before, &after);
                     self.reset_word();
                     self.previous.clear();
+                    self.ansi_screen.clear();
                     return edit;
                 }
                 self.reset_word();
@@ -323,6 +374,7 @@ impl Core {
             // spend the key twice once the host deletes as well.
             self.reset_word();
             self.previous.clear();
+            self.ansi_screen.clear();
             return Edit::noop();
         }
 
@@ -339,6 +391,7 @@ impl Core {
                 self.word.shown.push(saved);
                 self.word.push(&String::from(saved));
                 self.previous = self.word.shown.clone();
+                self.ansi_screen = self.mapping.convert(&self.word.shown);
                 return Edit::replace(erase, insert);
             }
             self.word.backspace(3);
@@ -375,6 +428,7 @@ impl Core {
 
         let key = Layout::character_for(layout, event.vk, self.settings.key_state(&event));
         let key = key.filter(|text| !text.is_empty());
+
         let produced = self.dispatch(event.vk, key);
 
         match produced {
@@ -400,6 +454,32 @@ impl Core {
     fn dispatch(&mut self, vk: u32, key: Option<&str>) -> Option<String> {
         let single = single_char(key);
         let text = key.unwrap_or("");
+
+        // ANSI mode, one typing exception: a pre-base kar (ি/ে/ৈ) typed after
+        // existing text stays at the caret as a pending kar for the next
+        // consonant. It never pulls backwards over the consonant typed before
+        // it, and the next consonant binds it forward. A kar after a hasanta
+        // is not this exception: `্` + kar keeps forming the independent vowel
+        // (`্` + `া` → `আ`), exactly as in Unicode mode.
+        if self.mode == OutputMode::Ansi {
+            if let Some(ch) = single
+                && is_ansi_pre_base_kar(ch)
+                && self.word.last_char() != B_HASANTA
+            {
+                return Some(self.hold_pre_base_kar(ch));
+            }
+            if self.pending_pre_kar.is_some() {
+                let is_plain_consonant =
+                    single.is_some_and(is_pure_consonant) && text.chars().count() == 1;
+                if is_plain_consonant {
+                    let kar = self.pending_pre_kar.take().unwrap();
+                    self.word.backspace(1);
+                    return Some(format!("{text}{kar}"));
+                }
+                // A non-consonant key commits the held kar in place.
+                self.pending_pre_kar = None;
+            }
+        }
 
         // E-kar ligature: ে + া → ো, ে + ৌ/ৗ → ৌ. This runs before the
         // vowel-formation block so it wins in both settings.

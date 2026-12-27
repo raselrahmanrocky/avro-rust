@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use avro_config::EnabledProfilesConfig;
-use slint::{ComponentHandle as _, Global as _, SharedString};
+use slint::{ComponentHandle as _, Global as _, Model as _, SharedString};
 
 use crate::hotkey;
 use crate::settings_file::{self, AvroSettingsState};
@@ -85,6 +85,20 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_auto_fix_chandra_position(options.auto_fix_chandra_position);
     settings.set_enable_bangla_in_numpad(options.enable_bangla_in_numpad);
     settings.set_output_as_ansi(options.output_as_ansi);
+    // The ANSI encoding list: the seven shipped rows plus any imported custom
+    // mappings in the profile's mappings folder, in menu order.
+    let label_strings: Vec<String> = avro_config::ansi_mappings::ansi_mapping_labels(
+        avro_config::ansi_mappings::default_ansi_mappings_dir().as_deref(),
+    );
+    let index = label_strings
+        .iter()
+        .position(|label| label == &options.ansi_encoding)
+        .unwrap_or(avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX);
+    let labels: Vec<SharedString> = label_strings.into_iter().map(SharedString::from).collect();
+    settings.set_ansi_encodings(slint::ModelRc::new(std::rc::Rc::new(
+        slint::VecModel::from(labels),
+    )));
+    settings.set_ansi_encoding_index(i32::try_from(index).unwrap_or(1));
     settings.set_mode_switch_scope_idx(options.mode_switch_scope_idx);
     settings.set_enable_profile_phonetic(options.enabled_profiles.phonetic);
     settings.set_enable_profile_fixed(options.enabled_profiles.fixed);
@@ -131,6 +145,7 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         auto_fix_chandra_position: settings.get_auto_fix_chandra_position(),
         enable_bangla_in_numpad: settings.get_enable_bangla_in_numpad(),
         output_as_ansi: settings.get_output_as_ansi(),
+        ansi_encoding: ansi_encoding_label(ui),
         mode_switch_scope_idx: clamp_choice(settings.get_mode_switch_scope_idx(), 2),
         enabled_profiles: EnabledProfilesConfig {
             phonetic: settings.get_enable_profile_phonetic(),
@@ -142,6 +157,24 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         enable_ctrl_alt_v_unicode: settings.get_enable_ctrl_alt_v_unicode(),
         enable_ctrl_alt_b_ansi: settings.get_enable_ctrl_alt_b_ansi(),
         ignore_caps_lock: settings.get_ignore_caps_lock(),
+    }
+}
+
+/// The label of the encoding row the dialog currently shows.
+///
+/// The combo's `current-index` points into the encoding list the dialog was
+/// given; the label is that row's string, or the default when the index is out
+/// of range.
+fn ansi_encoding_label(ui: &SettingsWindow) -> String {
+    let settings = Settings::get(ui);
+    let index = settings.get_ansi_encoding_index().max(0) as usize;
+    let model = settings.get_ansi_encodings();
+    if index < model.row_count()
+        && let Some(label) = model.row_data(index)
+    {
+        label.to_string()
+    } else {
+        avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING.to_owned()
     }
 }
 

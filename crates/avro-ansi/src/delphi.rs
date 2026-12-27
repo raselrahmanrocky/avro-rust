@@ -433,6 +433,27 @@ fn replace_full_forms(m: &Mapping, text: &str) -> String {
     apply(text, &rows)
 }
 
+/// The precomposed conjunct glyphs the engine path always applies.
+///
+/// The built-in typing pipeline skips the full-form table, so these three
+/// conjuncts would only be assembled from half forms. Applying their mapped
+/// ligatures here keeps `হ্ম`, `ম্ম` and `দ্দ` as one table glyph while the
+/// rest of the captured engine stream stays unchanged.
+fn engine_conjunct_ligatures(m: &Mapping, text: &str) -> String {
+    let mut out = text.to_owned();
+    for (bengali, name) in [
+        ("\u{9b9}\u{9cd}\u{9ae}", "A_H_M"),
+        ("\u{9ae}\u{9cd}\u{9ae}", "A_M_M"),
+        ("\u{9a6}\u{9cd}\u{9a6}", "A_D_D"),
+    ] {
+        let glyph = glyph(m, name);
+        if !glyph.is_empty() {
+            out = out.replace(bengali, glyph);
+        }
+    }
+    out
+}
+
 /// `ReplaceKarsVowels`: the two forms of the e-kar and oi-kar depend on what is
 /// in front of them, then the remaining kars and the independent vowels.
 fn replace_kars_vowels(m: &Mapping, text: &str) -> String {
@@ -982,6 +1003,7 @@ fn convert_stages(m: &Mapping, text: &str, prepared: bool) -> String {
         out = replace_full_forms(m, &out);
     }
     out = replace_kars_vowels(m, &out);
+    out = engine_conjunct_ligatures(m, &out);
     out = r_fola_z_fola_hasanta(m, &out);
     out = first_half_forms(m, &out);
     out = second_half_forms(m, &out);

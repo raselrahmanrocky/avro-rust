@@ -1085,13 +1085,7 @@ fn format_anchor(text: &str) -> Option<String> {
 /// are measured in those bytes, so a row taken from the list has to be rendered
 /// the same way before it can be diffed against the composition.
 fn rendered(session: &Session, text: &str) -> String {
-    match session.mode() {
-        avro_core::OutputMode::Unicode => text.to_owned(),
-        avro_core::OutputMode::Ansi => {
-            avro_core::ansi::to_ansi(text, avro_core::ansi::AnsiVariant::Bijoy2000)
-                .unwrap_or_else(|_| text.to_owned())
-        }
-    }
+    session.render_output(text)
 }
 
 /// The TSF text input processor.

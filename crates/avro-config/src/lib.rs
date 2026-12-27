@@ -17,8 +17,18 @@ use avro_core::{EngineSettings, LayoutId, PhoneticSettings, TypingSettings, Typi
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub mod ansi_mappings;
 pub mod layouts;
 
+pub use ansi_mappings::{
+    AnsiMappingError, AnsiMappingImportPlan, AnsiMappingMetadata, AnsiMappingRecord,
+    BUILTIN_ANSI_ENCODINGS, DEFAULT_ANSI_ENCODING, DEFAULT_ANSI_ENCODING_INDEX,
+    ansi_mapping_labels, ansi_mapping_records, builtin_ansi_encoding_index,
+    builtin_ansi_encoding_label, canonical_ansi_encoding, default_ansi_mappings_dir,
+    describe_ansi_mapping, export_ansi_mapping, import_ansi_mapping, legacy_ansi_mappings_dirs,
+    list_custom_ansi_mappings, metadata_of, plan_import_ansi_mapping, remove_ansi_mapping,
+    resolve_ansi_mapping_document,
+};
 pub use layouts::{
     ImportPlan, LayoutFormat, LayoutInfo, LayoutRecord, SHIPPED_LAYOUTS, active_document,
     avrolayout_version, default_layouts_dir, document_by_slug, ensure_default_layouts,
@@ -535,7 +545,14 @@ pub struct OutputConfig {
     pub output_mode: OutputMode,
     /// The ANSI mapping profile.
     pub ansi_mapping: AnsiMappingProfile,
-    /// Index of the shipped ANSI mapping version (0 = built-in).
+    /// The selected ANSI encoding's menu label: a shipped `V1` … `V7` label or
+    /// the label of an imported custom mapping.
+    pub ansi_encoding: String,
+    /// Index of the shipped ANSI encoding, kept in sync for older readers.
+    ///
+    /// A profile written before [`OutputConfig::ansi_encoding`] existed only
+    /// carried this index; [`AvroConfig::from_settings_value`] migrates it to
+    /// the label (0 = V1, 1 = V2, …, 6 = V7).
     pub ansi_encoding_index: u32,
     /// Warn before switching to ANSI output.
     pub warn_on_ansi_switch: bool,
@@ -550,11 +567,22 @@ impl Default for OutputConfig {
         Self {
             output_mode: OutputMode::Unicode,
             ansi_mapping: AnsiMappingProfile::BuiltIn,
-            ansi_encoding_index: 0,
+            ansi_encoding: DEFAULT_ANSI_ENCODING.to_owned(),
+            ansi_encoding_index: DEFAULT_ANSI_ENCODING_INDEX as u32,
             warn_on_ansi_switch: false,
             ctrl_alt_v_unicode: true,
             ctrl_alt_b_ansi: false,
         }
+    }
+}
+
+impl OutputConfig {
+    /// Normalizes [`OutputConfig::ansi_encoding`] to a shipped menu label when
+    /// it is a shipped alias, and syncs [`OutputConfig::ansi_encoding_index`].
+    pub fn sync_ansi_encoding_index(&mut self) {
+        self.ansi_encoding = canonical_ansi_encoding(&self.ansi_encoding);
+        self.ansi_encoding_index = builtin_ansi_encoding_index(&self.ansi_encoding)
+            .map_or(DEFAULT_ANSI_ENCODING_INDEX as u32, |index| index as u32);
     }
 }
 
@@ -886,6 +914,9 @@ impl AvroConfig {
                 "custom mapping needs a path",
             );
         }
+        if self.output.ansi_encoding.trim().is_empty() {
+            push_issue(&mut issues, "output.ansi_encoding", "must not be empty");
+        }
         let bindings: [(&'static str, &str); 8] = [
             (
                 "hotkeys.toggle_keyboard_mode",
@@ -988,16 +1019,31 @@ impl AvroConfig {
         shipped_layout_document(&layouts.layout_id).map(str::to_owned)
     }
 
-    /// The custom ANSI mapping document when one is configured and readable.
+    /// The JSON document of the selected ANSI encoding.
     ///
-    /// `None` means the built-in mapping is selected (or a custom file could
-    /// not be read, which leaves the built-in mapping in place).
+    /// An explicit legacy [`AnsiMappingProfile::Custom`] path wins when it is
+    /// readable. Next comes a shipped encoding named by
+    /// [`OutputConfig::ansi_encoding`], resolved through the bundled documents,
+    /// and finally an imported mapping with that label in
+    /// [`default_ansi_mappings_dir`] or a legacy mappings folder. `None` means
+    /// nothing readable was selected, in which case the session keeps its
+    /// current table.
     #[must_use]
     pub fn ansi_mapping_document(&self) -> Option<String> {
-        match &self.output.ansi_mapping {
-            AnsiMappingProfile::Custom { path } => std::fs::read_to_string(path).ok(),
-            AnsiMappingProfile::BuiltIn => None,
+        self.ansi_mapping_document_in(default_ansi_mappings_dir().as_deref())
+    }
+
+    /// [`AvroConfig::ansi_mapping_document`] with the imported-mappings folder
+    /// named explicitly. `None` uses [`default_ansi_mappings_dir`].
+    #[must_use]
+    pub fn ansi_mapping_document_in(&self, dir: Option<&std::path::Path>) -> Option<String> {
+        if let AnsiMappingProfile::Custom { path } = &self.output.ansi_mapping
+            && !path.trim().is_empty()
+            && let Ok(document) = std::fs::read_to_string(path)
+        {
+            return Some(document);
         }
+        resolve_ansi_mapping_document(dir, &self.output.ansi_encoding)
     }
 
     /// Updates the fields the settings dialog edits, keeping typed fields the
@@ -1050,6 +1096,8 @@ impl AvroConfig {
         };
         let output = OutputConfig {
             output_mode: mapped.output.output_mode,
+            ansi_encoding: mapped.output.ansi_encoding,
+            ansi_encoding_index: mapped.output.ansi_encoding_index,
             warn_on_ansi_switch: mapped.output.warn_on_ansi_switch,
             ctrl_alt_v_unicode: mapped.output.ctrl_alt_v_unicode,
             ctrl_alt_b_ansi: mapped.output.ctrl_alt_b_ansi,
@@ -1075,7 +1123,31 @@ impl AvroConfig {
         if let Some(config) = root.get("config")
             && !config.is_null()
         {
-            return serde_json::from_value(config.clone());
+            let mut raw = config.clone();
+            if let Some(output) = raw.get_mut("output").and_then(Value::as_object_mut) {
+                let has_label = matches!(
+                    output.get("ansi_encoding"),
+                    Some(Value::String(label)) if !label.trim().is_empty()
+                );
+                if !has_label {
+                    // A profile written before `ansi_encoding` existed only
+                    // carried the shipped index (0 = V1 … 6 = V7); an older
+                    // value of 0 therefore stays V1 rather than becoming the
+                    // new default V2.
+                    let index = output
+                        .get("ansi_encoding_index")
+                        .and_then(Value::as_u64)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .unwrap_or(DEFAULT_ANSI_ENCODING_INDEX);
+                    output.insert(
+                        String::from("ansi_encoding"),
+                        Value::String(builtin_ansi_encoding_label(index).to_owned()),
+                    );
+                }
+            }
+            let mut parsed: Self = serde_json::from_value(raw)?;
+            parsed.output.sync_ansi_encoding_index();
+            return Ok(parsed);
         }
         let dialog = root.get("dialog").unwrap_or(&Value::Null);
         Ok(Self::from_dialog_value(dialog))
@@ -1102,6 +1174,40 @@ impl AvroConfig {
                 .and_then(Value::as_str)
                 .map_or_else(|| fallback.to_owned(), str::to_owned)
         };
+        let legacy_version = dialog
+            .get("ansi_version")
+            .and_then(Value::as_str)
+            .and_then(|value| {
+                value
+                    .trim()
+                    .trim_start_matches(['v', 'V'])
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|version| (1..=BUILTIN_ANSI_ENCODINGS.len() as u64).contains(version))
+            .map(|version| version - 1);
+        let ansi_encoding = match dialog.get("ansi_encoding") {
+            Some(Value::String(label)) if !label.trim().is_empty() => label.trim().to_owned(),
+            Some(Value::Number(number)) => builtin_ansi_encoding_label(
+                number
+                    .as_u64()
+                    .and_then(|index| usize::try_from(index).ok())
+                    .unwrap_or(DEFAULT_ANSI_ENCODING_INDEX),
+            )
+            .to_owned(),
+            _ => {
+                let index = dialog
+                    .get("ansi_encoding_index")
+                    .and_then(Value::as_u64)
+                    .or(legacy_version)
+                    .and_then(|index| usize::try_from(index).ok())
+                    .unwrap_or(DEFAULT_ANSI_ENCODING_INDEX);
+                builtin_ansi_encoding_label(index).to_owned()
+            }
+        };
+        let ansi_encoding = canonical_ansi_encoding(&ansi_encoding);
+        let ansi_encoding_index = builtin_ansi_encoding_index(&ansi_encoding)
+            .map_or(DEFAULT_ANSI_ENCODING_INDEX as u32, |index| index as u32);
         Self {
             config_version: CONFIG_VERSION,
             general: GeneralConfig {
@@ -1265,7 +1371,8 @@ impl AvroConfig {
                     OutputMode::Unicode
                 },
                 ansi_mapping: AnsiMappingProfile::BuiltIn,
-                ansi_encoding_index: 0,
+                ansi_encoding,
+                ansi_encoding_index,
                 warn_on_ansi_switch: boolean(
                     "show_ansi_warning",
                     defaults.output.warn_on_ansi_switch,
@@ -1435,6 +1542,7 @@ impl AvroConfig {
             "output_as_ansi".into(),
             json!(self.output.output_mode == OutputMode::Ansi),
         );
+        dialog.insert("ansi_encoding".into(), json!(self.output.ansi_encoding));
         dialog.insert(
             "mode_switch_scope_idx".into(),
             json!(match self.locale.mode_switch_scope {
@@ -1635,8 +1743,8 @@ mod tests {
         let object = dialog.as_object().expect("an object");
         assert_eq!(
             object.len(),
-            37,
-            "36 legacy fields plus input_backend_mode and enabled_profiles"
+            38,
+            "36 legacy fields plus input_backend_mode, enabled_profiles and ansi_encoding"
         );
         assert_eq!(
             object["enabled_profiles"],

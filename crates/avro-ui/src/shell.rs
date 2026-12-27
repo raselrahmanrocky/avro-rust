@@ -306,6 +306,7 @@ impl Shell {
                     shell.commit_options(options);
                 }
                 Command::LayoutImport => shell.import_layout(),
+                Command::AnsiImport => shell.import_ansi_mapping(),
                 command => {
                     if !shell_options::run_common_command(command, &bar, path.as_deref()) {
                         trace!("Menu => {label}");
@@ -462,6 +463,71 @@ impl Shell {
                 &format!("The layout could not be imported.\n\n{error}"),
             ),
         }
+    }
+
+    /// Imports a `.json` ANSI mapping file into the profile's mappings folder
+    /// and selects it.
+    fn import_ansi_mapping(self: &Rc<Self>) {
+        let Some(dir) = avro_config::ansi_mappings::default_ansi_mappings_dir() else {
+            crate::external::notice(
+                "Import Mapping",
+                "The ANSI mappings folder is not available on this system.",
+            );
+            return;
+        };
+        let Some(source) = crate::file_dialog::open_ansi_mapping(Some(&dir)) else {
+            return;
+        };
+        match avro_config::ansi_mappings::import_ansi_mapping(&source, &dir) {
+            Ok(record) => {
+                self.select_ansi_encoding(&record.label);
+                self.refresh_ansi_encoding_menu();
+                crate::external::notice(
+                    "Import Mapping",
+                    &format!(
+                        "\"{}\" was imported into the ANSI mappings folder and selected.",
+                        record.label
+                    ),
+                );
+            }
+            Err(error) => crate::external::notice(
+                "Import Mapping",
+                &format!("The mapping could not be imported.\n\n{error}"),
+            ),
+        }
+    }
+
+    /// Selects an ANSI encoding label: sets the Tools menu row and persists the
+    /// choice so the hook and TSF sessions reload it.
+    fn select_ansi_encoding(&self, label: &str) {
+        let labels = crate::settings_file::ansi_encoding_menu_labels();
+        let index = labels
+            .iter()
+            .position(|entry| entry == label)
+            .unwrap_or_else(|| {
+                avro_config::ansi_mappings::builtin_ansi_encoding_index(label)
+                    .unwrap_or(avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX)
+            });
+        self.bar
+            .window()
+            .set_ansi_encoding(i32::try_from(index).unwrap_or(1));
+        if let Some(path) = &self.path
+            && let Err(error) = crate::settings_file::save_ansi_encoding_label(path, label)
+        {
+            eprintln!("ANSI encoding was not saved to {}: {error}", path.display());
+        }
+    }
+
+    /// Refreshes the Tools menu's encoding rows with imported custom mappings.
+    fn refresh_ansi_encoding_menu(&self) {
+        let labels = crate::settings_file::ansi_encoding_menu_labels();
+        let model: Vec<slint::SharedString> =
+            labels.into_iter().map(slint::SharedString::from).collect();
+        self.bar
+            .window()
+            .set_ansi_encodings(slint::ModelRc::new(std::rc::Rc::new(
+                slint::VecModel::from(model),
+            )));
     }
 
     /// Exports one layout from the layouts folder as `.avrolayout` or `.json`.

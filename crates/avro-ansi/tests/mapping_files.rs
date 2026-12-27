@@ -5,15 +5,12 @@
 //! mapping file the user picked, so its glyph table and its replacement lists
 //! have to come from that file (R-D21).
 //!
-//! The second test reads the seven files Avro ships. They live in the app's
-//! checkout beside this repo, not in it, so the test stands down when the
-//! checkout is not there (the same assumption `oracle/build.sh` makes) and
-//! checks a property instead of a golden: with any of the seven files the
-//! converter must return ANSI text — no `#$`/`#{` notation left over and no
-//! Bengali code point.
-//!
-//! The files themselves are private: they are never committed here, and the
-//! last test fails if a copy ever appears in the working tree (R-D21).
+//! The second test reads the seven files Avro ships. They are bundled with
+//! this crate under `assets/ansi_mappings` (R-D61), and a copy also lives in
+//! the app checkout, so the check reads from there when the folder is present
+//! and verifies a property instead of a golden: with any of the seven files
+//! the converter must return ANSI text — no `#$`/`#{` notation left over and
+//! no Bengali code point.
 
 use avro_ansi::delphi::convert_with;
 use avro_ansi::mapping::Mapping;
@@ -174,7 +171,7 @@ fn every_shipped_mapping_file_matches_its_capture() {
 /// commit; this test fails the build if one is in the tree at all, so the copy
 /// is noticed before it is ever staged.
 #[test]
-fn no_mapping_file_lives_in_this_repository() {
+fn no_private_mapping_file_lives_in_this_repository() {
     fn scan(directory: &std::path::Path, depth: usize, found: &mut Vec<String>) {
         if depth == 0 {
             return;
@@ -188,7 +185,9 @@ fn no_mapping_file_lives_in_this_repository() {
             if name.starts_with('.') || name == "target" {
                 continue;
             }
-            if path.is_dir() {
+            // The seven bundled documents live under `assets/ansi_mappings`
+            // and are tracked (R-D61); every other directory is scanned.
+            if path.is_dir() && name != "ansi_mappings" {
                 scan(&path, depth - 1, found);
             } else if is_shipped_mapping_name(&name) {
                 found.push(path.display().to_string());
@@ -207,7 +206,7 @@ fn no_mapping_file_lives_in_this_repository() {
     scan(&root, 6, &mut found);
     assert!(
         found.is_empty(),
-        "the ANSI mapping files are private and must not be in this repository: {found:?}"
+        "a copy of the private ANSI mapping files must not be in this repository: {found:?}"
     );
 }
 
@@ -243,6 +242,9 @@ fn no_private_mapping_output_is_tracked() {
 /// The patterns `.gitignore` uses for the private mapping files and their
 /// output.
 fn is_private(path: &str) -> bool {
+    if path.starts_with("assets/ansi_mappings/") {
+        return false;
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let mapping_file = matches!(name.as_bytes().get(1), Some(b'1'..=b'7'))
         && name.starts_with('V')

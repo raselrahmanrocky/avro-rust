@@ -445,6 +445,19 @@ impl Session {
         &self.state.mapping
     }
 
+    /// Renders committed text the way the shell must put it on screen in the
+    /// session's output mode: unchanged in Unicode, converted through the
+    /// active ANSI mapping in ANSI mode. Candidate rows and committed words
+    /// are rendered with this call so a Bijoy session can never drift from
+    /// what the engine's edits put there.
+    #[must_use]
+    pub fn render_output(&self, text: &str) -> String {
+        match self.state.mode {
+            OutputMode::Unicode => text.to_owned(),
+            OutputMode::Ansi => self.state.mapping.convert(text),
+        }
+    }
+
     /// The engine on/off mode.
     #[must_use]
     pub fn keyboard_mode(&self) -> KeyboardMode {

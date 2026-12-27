@@ -20,6 +20,20 @@ pub fn save_layout(initial_dir: Option<&Path>, suggested_name: &str) -> Option<P
     imp::dialog(true, initial_dir, "Export Keyboard Layout", suggested_name)
 }
 
+/// Asks the user for an ANSI mapping `.json` file to import.
+///
+/// `initial_dir` is where the dialog opens, normally the ANSI mappings folder.
+#[must_use]
+pub fn open_ansi_mapping(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    imp::ansi_dialog(false, initial_dir, "Import ANSI Mapping", "")
+}
+
+/// Asks the user where to save an exported ANSI mapping.
+#[must_use]
+pub fn save_ansi_mapping(initial_dir: Option<&Path>, suggested_name: &str) -> Option<PathBuf> {
+    imp::ansi_dialog(true, initial_dir, "Export ANSI Mapping", suggested_name)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::OsStr;
@@ -91,20 +105,63 @@ mod imp {
         units
     }
 
+    fn ansi_filter_pairs() -> Vec<u16> {
+        let mut units: Vec<u16> = Vec::new();
+        for part in ["ANSI Mapping (*.json)", "*.json", "All Files (*.*)", "*.*"] {
+            units.extend(part.encode_utf16());
+            units.push(0);
+        }
+        units.push(0);
+        units
+    }
+
+    pub(super) fn ansi_dialog(
+        save: bool,
+        initial_dir: Option<&Path>,
+        title: &str,
+        suggested_name: &str,
+    ) -> Option<PathBuf> {
+        dialog_with_filter(
+            save,
+            initial_dir,
+            title,
+            suggested_name,
+            &ansi_filter_pairs(),
+            "json",
+        )
+    }
+
     pub(super) fn dialog(
         save: bool,
         initial_dir: Option<&Path>,
         title: &str,
         suggested_name: &str,
     ) -> Option<PathBuf> {
+        dialog_with_filter(
+            save,
+            initial_dir,
+            title,
+            suggested_name,
+            &filter_pairs(),
+            "avrolayout",
+        )
+    }
+
+    fn dialog_with_filter(
+        save: bool,
+        initial_dir: Option<&Path>,
+        title: &str,
+        suggested_name: &str,
+        filter: &[u16],
+        default_extension: &str,
+    ) -> Option<PathBuf> {
         let mut file_buffer = vec![0u16; 4096];
         let suggested: Vec<u16> = suggested_name.encode_utf16().collect();
         let copy = suggested.len().min(file_buffer.len() - 1);
         file_buffer[..copy].copy_from_slice(&suggested[..copy]);
 
-        let filter = filter_pairs();
         let title = wide_str(title);
-        let default_extension = wide_str("avrolayout");
+        let default_extension = wide_str(default_extension);
         let initial_dir = initial_dir.and_then(|dir| {
             let text = dir.as_os_str();
             (!text.is_empty()).then(|| wide(text))
@@ -181,6 +238,15 @@ mod imp {
     use std::path::{Path, PathBuf};
 
     pub(super) fn dialog(
+        _save: bool,
+        _initial_dir: Option<&Path>,
+        _title: &str,
+        _suggested_name: &str,
+    ) -> Option<PathBuf> {
+        None
+    }
+
+    pub(super) fn ansi_dialog(
         _save: bool,
         _initial_dir: Option<&Path>,
         _title: &str,

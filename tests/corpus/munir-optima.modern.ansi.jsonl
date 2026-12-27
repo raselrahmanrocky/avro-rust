@@ -1,8 +1,8 @@
 {"expected":{"edits":[{"erase":0,"text":"Z"}],"final":"Z"},"id":"c005141","keys":["j"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"}],"final":"Z&"},"id":"c005142","keys":["j","x"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"}],"final":"Î"},"id":"c005143","keys":["j","x","k"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
-{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":1,"text":"wÎ"}],"final":"wÎ"},"id":"c005144","keys":["j","x","k","l"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
-{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":1,"text":"wZ"}],"final":"wZ"},"id":"c005145","keys":["j","l"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":0,"text":"w"}],"final":"Îw"},"id":"c005144","keys":["j","x","k","l"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"w"}],"final":"Zw"},"id":"c005145","keys":["j","l"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":0,"text":""}],"final":"Z&"},"id":"c005146","keys":["j","x","oem5"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":0,"text":""}],"final":"Î"},"id":"c005147","keys":["j","x","k","space"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"&"},{"erase":2,"text":"Î"},{"erase":1,"text":"Z"}],"final":"Z"},"id":"c005148","keys":["j","x","k","backspace"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
@@ -82,7 +82,7 @@
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"E"}],"final":"ZE"},"id":"c007564","keys":["j","shift+z"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"J"}],"final":"ZJ"},"id":"c007565","keys":["j","shift+x"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"q"}],"final":"Zq"},"id":"c007566","keys":["j","shift+c"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
-{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":1,"text":"ˆZ"}],"final":"ˆZ"},"id":"c007567","keys":["j","shift+v"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
+{"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"ˆ"}],"final":"Zˆ"},"id":"c007567","keys":["j","shift+v"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"d"}],"final":"Zd"},"id":"c007568","keys":["j","shift+b"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":";"}],"final":"Z;"},"id":"c007569","keys":["j","shift+n"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
 {"expected":{"edits":[{"erase":0,"text":"Z"},{"erase":0,"text":"O"}],"final":"ZO"},"id":"c007570","keys":["j","shift+m"],"layout":"munir-optima","mode":"ansi","source":"delphi","style":"modern"}
