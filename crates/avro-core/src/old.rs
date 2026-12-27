@@ -1171,3 +1171,131 @@ impl Engine for OldEngine {
         self.core.install_mapping(mapping);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key::Modifiers;
+    use avro_layout::keymap::{Suffix, legacy_name};
+
+    const KEY_K: u32 = 0x4B;
+    const KEY_S: u32 = 0x53;
+    const KEY_HASANTA: u32 = 0x47;
+    const KEY_IKAR: u32 = 0x49;
+    const KEY_EKAR: u32 = 0x45;
+    const KEY_AAKAR: u32 = 0x41;
+    const KEY_LENGTH_MARK: u32 = 0x4C;
+    const KEY_REPH: u32 = 0x52;
+
+    fn layout() -> Layout {
+        let mut layout = Layout::new("test-old", "Test");
+        let keys: [(u32, &str); 8] = [
+            (KEY_K, "ক"),
+            (KEY_S, "স"),
+            (KEY_HASANTA, "্"),
+            (KEY_IKAR, "ি"),
+            (KEY_EKAR, "ে"),
+            (KEY_AAKAR, "া"),
+            (KEY_LENGTH_MARK, "ৗ"),
+            (KEY_REPH, "র্"),
+        ];
+        for (code, text) in keys {
+            let name = legacy_name(code, Suffix::Normal).expect("every test key is named");
+            layout
+                .insert_legacy_key(&name, text)
+                .expect("every test key is modelled");
+        }
+        layout
+    }
+
+    fn engine() -> OldEngine {
+        OldEngine::new(layout())
+    }
+
+    fn press(engine: &mut OldEngine, vk: u32) -> Edit {
+        engine.key(KeyEvent {
+            vk,
+            ch: None,
+            modifiers: Modifiers::default(),
+            phase: Phase::Down,
+        })
+    }
+
+    #[test]
+    fn test_old_style_pre_base_single_consonant() {
+        let mut engine = engine();
+        let pending = press(&mut engine, KEY_IKAR);
+        assert!(pending.swallow, "the pre-base kar is buffered");
+        assert_eq!(engine.pending_kar(), Some('\u{09BF}'));
+        assert_eq!(engine.buffer(), "");
+
+        press(&mut engine, KEY_K);
+        assert_eq!(engine.buffer(), "\u{0995}\u{09BF}");
+        assert_eq!(engine.pending_kar(), None);
+    }
+
+    #[test]
+    fn test_old_style_pre_base_conjunct() {
+        let mut engine = engine();
+        press(&mut engine, KEY_IKAR);
+        press(&mut engine, KEY_S);
+        press(&mut engine, KEY_HASANTA);
+        assert_eq!(
+            engine.buffer(),
+            "\u{09B8}\u{09BF}\u{09CD}",
+            "the visible kar stays before the pending hasanta"
+        );
+        press(&mut engine, KEY_K);
+        assert_eq!(engine.buffer(), "\u{09B8}\u{09CD}\u{0995}\u{09BF}");
+        assert_eq!(engine.pending_kar(), None);
+    }
+
+    #[test]
+    fn test_old_style_circumfix_o_kar() {
+        let mut engine = engine();
+        press(&mut engine, KEY_EKAR);
+        press(&mut engine, KEY_K);
+        assert_eq!(engine.buffer(), "\u{0995}\u{09C7}");
+
+        press(&mut engine, KEY_AAKAR);
+        assert_eq!(engine.buffer(), "\u{0995}\u{09CB}");
+    }
+
+    #[test]
+    fn test_old_style_circumfix_ou_kar() {
+        let mut engine = engine();
+        press(&mut engine, KEY_EKAR);
+        press(&mut engine, KEY_K);
+        assert_eq!(engine.buffer(), "\u{0995}\u{09C7}");
+
+        press(&mut engine, KEY_LENGTH_MARK);
+        assert_eq!(engine.buffer(), "\u{0995}\u{09CC}");
+    }
+
+    #[test]
+    fn test_old_style_reph_after_consonant() {
+        let mut engine = engine();
+        press(&mut engine, KEY_K);
+        press(&mut engine, KEY_REPH);
+        assert_eq!(engine.buffer(), "\u{09B0}\u{09CD}\u{0995}");
+    }
+
+    #[test]
+    fn test_old_style_backspace_on_pending_kar() {
+        let mut engine = engine();
+        press(&mut engine, KEY_K);
+        press(&mut engine, KEY_IKAR);
+        assert_eq!(engine.pending_kar(), Some('\u{09BF}'));
+
+        let edit = engine.key(KeyEvent {
+            vk: VK_BACK,
+            ch: None,
+            modifiers: Modifiers::default(),
+            phase: Phase::Down,
+        });
+        assert!(edit.swallow, "backspace only clears the pending kar");
+        assert_eq!(edit.erase, 0);
+        assert_eq!(engine.pending_kar(), None);
+        assert_eq!(engine.buffer(), "\u{0995}");
+    }
+}

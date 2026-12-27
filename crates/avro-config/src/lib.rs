@@ -181,14 +181,21 @@ pub enum FixedTypingStyle {
     #[default]
     Modern,
     /// `OldEngine` (classic / full-old-style).
-    Old,
+    #[serde(rename = "old", alias = "full_old_style")]
+    FullOldStyle,
+}
+
+#[allow(non_upper_case_globals)]
+impl FixedTypingStyle {
+    /// Backwards-compatible alias for [`FixedTypingStyle::FullOldStyle`].
+    pub const Old: Self = Self::FullOldStyle;
 }
 
 impl From<FixedTypingStyle> for TypingStyle {
     fn from(style: FixedTypingStyle) -> Self {
         match style {
             FixedTypingStyle::Modern => Self::Modern,
-            FixedTypingStyle::Old => Self::Old,
+            FixedTypingStyle::FullOldStyle => Self::Old,
         }
     }
 }
@@ -483,8 +490,9 @@ pub struct FixedLayoutsConfig {
     pub layout_name: String,
     /// Path to a custom layout JSON document; `None` uses the built-in layout.
     pub custom_layout_path: Option<String>,
-    /// Modern or Old typing engine.
-    pub style: FixedTypingStyle,
+    /// Modern or full old-style typing engine.
+    #[serde(rename = "style", alias = "typing_style")]
+    pub typing_style: FixedTypingStyle,
     /// Old-style reph placement.
     pub old_style_reph: bool,
     /// Form independent vowels from a bare kar.
@@ -507,7 +515,7 @@ impl Default for FixedLayoutsConfig {
             layout_id: "avrophonetic*".to_owned(),
             layout_name: "Avro Phonetic".to_owned(),
             custom_layout_path: None,
-            style: FixedTypingStyle::Modern,
+            typing_style: FixedTypingStyle::Modern,
             old_style_reph: true,
             auto_vowel_forming: true,
             fix_chandra_position: true,
@@ -931,7 +939,7 @@ impl AvroConfig {
         EngineSettings {
             layout_id: LayoutId::from(self.fixed_layouts.layout_id.as_str()),
             layout_name: self.fixed_layouts.layout_name.clone(),
-            style: self.fixed_layouts.style.into(),
+            style: self.fixed_layouts.typing_style.into(),
             output_mode: self.output.output_mode.into(),
             typing: TypingSettings {
                 vowel_formatting: self.fixed_layouts.auto_vowel_forming,
@@ -1030,7 +1038,7 @@ impl AvroConfig {
             ..self.phonetic.clone()
         };
         let fixed_layouts = FixedLayoutsConfig {
-            style: mapped.fixed_layouts.style,
+            typing_style: mapped.fixed_layouts.typing_style,
             old_style_reph: mapped.fixed_layouts.old_style_reph,
             auto_vowel_forming: mapped.fixed_layouts.auto_vowel_forming,
             fix_chandra_position: mapped.fixed_layouts.fix_chandra_position,
@@ -1220,8 +1228,8 @@ impl AvroConfig {
                 layout_id: defaults.fixed_layouts.layout_id.clone(),
                 layout_name: defaults.fixed_layouts.layout_name.clone(),
                 custom_layout_path: defaults.fixed_layouts.custom_layout_path.clone(),
-                style: match index("fixed_typing_style", 0) {
-                    1 => FixedTypingStyle::Old,
+                typing_style: match index("fixed_typing_style", 0) {
+                    1 => FixedTypingStyle::FullOldStyle,
                     _ => FixedTypingStyle::Modern,
                 },
                 old_style_reph: boolean(
@@ -1402,9 +1410,9 @@ impl AvroConfig {
         );
         dialog.insert(
             "fixed_typing_style".into(),
-            json!(match self.fixed_layouts.style {
+            json!(match self.fixed_layouts.typing_style {
                 FixedTypingStyle::Modern => 0,
-                FixedTypingStyle::Old => 1,
+                FixedTypingStyle::FullOldStyle => 1,
             }),
         );
         dialog.insert(
@@ -1521,7 +1529,7 @@ mod tests {
         config.output.ansi_mapping = AnsiMappingProfile::Custom {
             path: r"C:\maps\v2.json".to_owned(),
         };
-        config.fixed_layouts.style = FixedTypingStyle::Old;
+        config.fixed_layouts.typing_style = FixedTypingStyle::FullOldStyle;
         config.fixed_layouts.custom_layout_path = Some(r"C:\layouts\mine.json".to_owned());
         config.phonetic.suggestion_mode = SuggestionMode::ClassicOnly;
         config.locale.mode_switch_scope = ModeSwitchScope::PerApplication;
@@ -1597,7 +1605,7 @@ mod tests {
     fn engine_settings_maps_every_section() {
         let mut config = AvroConfig::default();
         config.output.output_mode = OutputMode::Ansi;
-        config.fixed_layouts.style = FixedTypingStyle::Old;
+        config.fixed_layouts.typing_style = FixedTypingStyle::FullOldStyle;
         config.fixed_layouts.layout_id = "avro-jatiyo".to_owned();
         config.fixed_layouts.layout_name = "National".to_owned();
         config.fixed_layouts.old_style_reph = false;
@@ -1654,7 +1662,7 @@ mod tests {
         changed.phonetic.suggestion_mode = SuggestionMode::ClassicOnly;
         changed.phonetic.show_suggestion_window = false;
         changed.phonetic.auto_correct = false;
-        changed.fixed_layouts.style = FixedTypingStyle::Old;
+        changed.fixed_layouts.typing_style = FixedTypingStyle::FullOldStyle;
         changed.fixed_layouts.jo_nukta_shift_j = false;
         changed.output.output_mode = OutputMode::Ansi;
         changed.output.warn_on_ansi_switch = true;
@@ -1681,7 +1689,10 @@ mod tests {
             InputBackendMode::ForceLowLevelHook
         );
         assert_eq!(config.output.output_mode, OutputMode::Ansi);
-        assert_eq!(config.fixed_layouts.style, FixedTypingStyle::Old);
+        assert_eq!(
+            config.fixed_layouts.typing_style,
+            FixedTypingStyle::FullOldStyle
+        );
         assert_eq!(config.hotkeys.toggle_keyboard_mode, "CTRL+SPACE");
         assert_eq!(config.interface.transparency_level, 60.0);
     }
