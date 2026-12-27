@@ -772,16 +772,10 @@ export global Settings {
 
     // Global Output (9)
     in-out property <bool> output-as-ansi: false;
-    in-out property <int> ansi-encoding-index: 1;
-    in property <[string]> ansi-encodings: [
-        "V1 (Avro & Bijoy 2003)",
-        "V2 (Bijoy Modern)",
-        "V3 (STM & Soumili)",
-        "V4 (Perfect Typist)",
-        "V5 (SRV & Samit & TopType)",
-        "V6 (BanglaPedia-Lekhoni)",
-        "V7 (AdarshaLipi-Proshika)",
-    ];
+    in-out property <int> ansi-encoding-index: 0;
+    /// Discovered at runtime by the controller: the mapping file stems, or a
+    /// single `Default` row when no mapping file is installed.
+    in property <[string]> ansi-encodings: ["Default"];
     in-out property <int> mode-switch-scope-idx: 0;
     in-out property <bool> show-hotkeys-on-menu: false;
     in-out property <bool> show-ansi-warning: false;

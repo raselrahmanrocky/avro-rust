@@ -85,20 +85,19 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_auto_fix_chandra_position(options.auto_fix_chandra_position);
     settings.set_enable_bangla_in_numpad(options.enable_bangla_in_numpad);
     settings.set_output_as_ansi(options.output_as_ansi);
-    // The ANSI encoding list: the seven shipped rows plus any imported custom
-    // mappings in the profile's mappings folder, in menu order.
-    let label_strings: Vec<String> = avro_config::ansi_mappings::ansi_mapping_labels(
-        avro_config::ansi_mappings::default_ansi_mappings_dir().as_deref(),
-    );
+    // The ANSI encoding list is discovered from the local mapping folders at
+    // runtime (R-D63): the file stems found on disk, or a single `Default`
+    // row for the compiled fallback when none exist.
+    let label_strings: Vec<String> = avro_config::ansi_mappings::ansi_mapping_labels(None);
     let index = label_strings
         .iter()
         .position(|label| label == &options.ansi_encoding)
-        .unwrap_or(avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX);
+        .unwrap_or(0);
     let labels: Vec<SharedString> = label_strings.into_iter().map(SharedString::from).collect();
     settings.set_ansi_encodings(slint::ModelRc::new(std::rc::Rc::new(
         slint::VecModel::from(labels),
     )));
-    settings.set_ansi_encoding_index(i32::try_from(index).unwrap_or(1));
+    settings.set_ansi_encoding_index(i32::try_from(index).unwrap_or(0));
     settings.set_mode_switch_scope_idx(options.mode_switch_scope_idx);
     settings.set_enable_profile_phonetic(options.enabled_profiles.phonetic);
     settings.set_enable_profile_fixed(options.enabled_profiles.fixed);

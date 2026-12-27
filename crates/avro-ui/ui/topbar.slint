@@ -622,16 +622,10 @@ export component AvroTopBar inherits Window {
     property <int> pending-ansi-action: 0;
     /// The selected ANSI encoding row in the Tools menu.
     in-out property <int> ansi-encoding: 0;
-    /// Every ANSI encoding row, in the original's order.
-    in property <[string]> ansi-encodings: [
-        "V1 (Avro & Bijoy 2003)",
-        "V2 (Bijoy Modern)",
-        "V3 (STM & Soumili)",
-        "V4 (Perfect Typist)",
-        "V5 (SRV & Samit & TopType)",
-        "V6 (BanglaPedia-Lekhoni)",
-        "V7 (AdarshaLipi-Proshika)",
-    ];
+    /// Every ANSI encoding row, discovered from the local mapping folders at
+    /// runtime. `Default` is shown only until the controller fills this list
+    /// (and stays the single row when no mapping file exists).
+    in property <[string]> ansi-encodings: ["Default"];
     /// The numbered icons that belong to those encodings.
     in property <[image]> ansi-icons: [
         @image-url("images/Default/menu/ansi-v1.png"),

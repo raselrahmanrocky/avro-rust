@@ -103,6 +103,7 @@ impl Shell {
             options: RefCell::new(options),
             dialog: RefCell::new(None),
         });
+        shell.refresh_ansi_encoding_menu();
         shell.bind_shell_callbacks();
         shell.bind_session_callbacks();
         if desktop {
@@ -503,14 +504,11 @@ impl Shell {
         let labels = crate::settings_file::ansi_encoding_menu_labels();
         let index = labels
             .iter()
-            .position(|entry| entry == label)
-            .unwrap_or_else(|| {
-                avro_config::ansi_mappings::builtin_ansi_encoding_index(label)
-                    .unwrap_or(avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX)
-            });
+            .position(|entry| entry.eq_ignore_ascii_case(label.trim()))
+            .unwrap_or(0);
         self.bar
             .window()
-            .set_ansi_encoding(i32::try_from(index).unwrap_or(1));
+            .set_ansi_encoding(i32::try_from(index).unwrap_or(0));
         if let Some(path) = &self.path
             && let Err(error) = crate::settings_file::save_ansi_encoding_label(path, label)
         {
@@ -888,11 +886,23 @@ mod tests {
         assert!(options.output_as_ansi);
         assert!(!bar.window().get_output_unicode());
 
-        // Selecting an ANSI encoding updates the check mark and is saved.
+        // Selecting an ANSI encoding row updates the check mark and is saved.
+        // The rows are discovered from the local mapping folders: on a clean
+        // machine that is the single compiled "Default" fallback.
+        let ansi_labels = settings_file::ansi_encoding_menu_labels();
+        assert!(
+            !ansi_labels.is_empty(),
+            "the menu always has at least Default"
+        );
+        let chosen = ansi_labels.len() - 1;
         bar.window()
-            .invoke_menu_command(String::from("V2 (Bijoy Modern)").into());
-        assert_eq!(bar.window().get_ansi_encoding(), 1);
-        assert_eq!(settings_file::load_ansi_encoding(&path), 1);
+            .invoke_menu_command(ansi_labels[chosen].clone().into());
+        assert_eq!(bar.window().get_ansi_encoding(), chosen as i32);
+        assert_eq!(settings_file::load_ansi_encoding(&path), chosen);
+        assert_eq!(
+            settings_file::load_ansi_encoding_label(&path),
+            ansi_labels[chosen]
+        );
 
         // Picking a layout in the Top Bar menu updates the bar and persists the
         // slug the hook and TSF hot-reload into their sessions.

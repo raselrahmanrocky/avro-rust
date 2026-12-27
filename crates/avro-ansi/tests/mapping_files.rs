@@ -164,49 +164,42 @@ fn every_shipped_mapping_file_matches_its_capture() {
     assert_eq!(checked, 7, "every shipped ANSI version was checked");
 }
 
-/// The mapping files are the owner's, not the repository's (R-D21).
+/// The mapping files are the owner's external assets, not the repository's
+/// (R-D21, R-D63).
 ///
-/// They ship with the app; anyone with a checkout of this repo must not be
-/// able to read V1 … V7's tables. `.gitignore` keeps a stray copy out of a
-/// commit; this test fails the build if one is in the tree at all, so the copy
-/// is noticed before it is ever staged.
+/// They may sit in a local mapping folder on the owner's machine, which
+/// `.gitignore` keeps out of a commit; this test asks git what is tracked and
+/// fails if a `V1` … `V7` definition has been committed. It stands down when
+/// git or the checkout is not available.
 #[test]
 fn no_private_mapping_file_lives_in_this_repository() {
-    fn scan(directory: &std::path::Path, depth: usize, found: &mut Vec<String>) {
-        if depth == 0 {
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name == "target" {
-                continue;
-            }
-            // The seven bundled documents live under `assets/ansi_mappings`
-            // and are tracked (R-D61); every other directory is scanned.
-            if path.is_dir() && name != "ansi_mappings" {
-                scan(&path, depth - 1, found);
-            } else if is_shipped_mapping_name(&name) {
-                found.push(path.display().to_string());
-            }
-        }
-    }
-
-    fn is_shipped_mapping_name(name: &str) -> bool {
-        matches!(name.as_bytes().get(1), Some(b'1'..=b'7'))
-            && name.starts_with('V')
-            && name.ends_with(".json")
-    }
-
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut found = Vec::new();
-    scan(&root, 6, &mut found);
+    let Ok(output) = std::process::Command::new("git")
+        .arg("ls-files")
+        .current_dir(&root)
+        .output()
+    else {
+        eprintln!("no git here: standing down");
+        return;
+    };
+    if !output.status.success() {
+        eprintln!("not a git checkout: standing down");
+        return;
+    }
+    let tracked = String::from_utf8_lossy(&output.stdout);
+    let leaks: Vec<&str> = tracked
+        .lines()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            (matches!(name.as_bytes().get(1), Some(b'1'..=b'7'))
+                && name.starts_with('V')
+                && name.ends_with(".json"))
+                || (path.starts_with("assets/ansi_mappings/") && name.ends_with(".json"))
+        })
+        .collect();
     assert!(
-        found.is_empty(),
-        "a copy of the private ANSI mapping files must not be in this repository: {found:?}"
+        leaks.is_empty(),
+        "private ANSI mapping files must not be tracked: {leaks:?}"
     );
 }
 
@@ -242,16 +235,18 @@ fn no_private_mapping_output_is_tracked() {
 /// The patterns `.gitignore` uses for the private mapping files and their
 /// output.
 fn is_private(path: &str) -> bool {
-    if path.starts_with("assets/ansi_mappings/") {
-        return false;
-    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let mapping_file = matches!(name.as_bytes().get(1), Some(b'1'..=b'7'))
         && name.starts_with('V')
         && name.ends_with(".json");
+    let bundled_dir = path.starts_with("assets/ansi_mappings/") && name.ends_with(".json");
     let converted = name.starts_with("converted.15.v") && name.ends_with(".tsv");
     let version_edits = name.starts_with("edits.")
         && name.contains(".versions.v")
         && path.contains("oracle/capture/");
-    mapping_file || converted || version_edits || path.starts_with("tests/corpus-versions/")
+    mapping_file
+        || bundled_dir
+        || converted
+        || version_edits
+        || path.starts_with("tests/corpus-versions/")
 }

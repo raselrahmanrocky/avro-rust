@@ -22,11 +22,11 @@ pub mod layouts;
 
 pub use ansi_mappings::{
     AnsiMappingError, AnsiMappingImportPlan, AnsiMappingMetadata, AnsiMappingRecord,
-    BUILTIN_ANSI_ENCODINGS, DEFAULT_ANSI_ENCODING, DEFAULT_ANSI_ENCODING_INDEX,
-    ansi_mapping_labels, ansi_mapping_records, builtin_ansi_encoding_index,
-    builtin_ansi_encoding_label, canonical_ansi_encoding, default_ansi_mappings_dir,
-    describe_ansi_mapping, export_ansi_mapping, import_ansi_mapping, legacy_ansi_mappings_dirs,
-    list_custom_ansi_mappings, metadata_of, plan_import_ansi_mapping, remove_ansi_mapping,
+    DEFAULT_ANSI_ENCODING, ansi_mapping_labels, ansi_mapping_records, ansi_mapping_search_dirs,
+    canonical_ansi_encoding, default_ansi_mappings_dir, describe_ansi_mapping,
+    discover_ansi_mappings, executable_ansi_mappings_dirs, export_ansi_mapping, find_ansi_mapping,
+    import_ansi_mapping, legacy_ansi_mappings_dirs, metadata_of, plan_import_ansi_mapping,
+    remove_ansi_mapping, remove_discovered_ansi_mapping, resolve_ansi_encoding_definition,
     resolve_ansi_mapping_document,
 };
 pub use layouts::{
@@ -545,15 +545,9 @@ pub struct OutputConfig {
     pub output_mode: OutputMode,
     /// The ANSI mapping profile.
     pub ansi_mapping: AnsiMappingProfile,
-    /// The selected ANSI encoding's menu label: a shipped `V1` … `V7` label or
-    /// the label of an imported custom mapping.
+    /// The selected ANSI encoding's menu label: the file stem of a discovered
+    /// mapping file, or `Default` for the compiled fallback (R-D63).
     pub ansi_encoding: String,
-    /// Index of the shipped ANSI encoding, kept in sync for older readers.
-    ///
-    /// A profile written before [`OutputConfig::ansi_encoding`] existed only
-    /// carried this index; [`AvroConfig::from_settings_value`] migrates it to
-    /// the label (0 = V1, 1 = V2, …, 6 = V7).
-    pub ansi_encoding_index: u32,
     /// Warn before switching to ANSI output.
     pub warn_on_ansi_switch: bool,
     /// Ctrl+Alt+V converts the selection to Unicode.
@@ -568,21 +562,10 @@ impl Default for OutputConfig {
             output_mode: OutputMode::Unicode,
             ansi_mapping: AnsiMappingProfile::BuiltIn,
             ansi_encoding: DEFAULT_ANSI_ENCODING.to_owned(),
-            ansi_encoding_index: DEFAULT_ANSI_ENCODING_INDEX as u32,
             warn_on_ansi_switch: false,
             ctrl_alt_v_unicode: true,
             ctrl_alt_b_ansi: false,
         }
-    }
-}
-
-impl OutputConfig {
-    /// Normalizes [`OutputConfig::ansi_encoding`] to a shipped menu label when
-    /// it is a shipped alias, and syncs [`OutputConfig::ansi_encoding_index`].
-    pub fn sync_ansi_encoding_index(&mut self) {
-        self.ansi_encoding = canonical_ansi_encoding(&self.ansi_encoding);
-        self.ansi_encoding_index = builtin_ansi_encoding_index(&self.ansi_encoding)
-            .map_or(DEFAULT_ANSI_ENCODING_INDEX as u32, |index| index as u32);
     }
 }
 
@@ -1022,28 +1005,46 @@ impl AvroConfig {
     /// The JSON document of the selected ANSI encoding.
     ///
     /// An explicit legacy [`AnsiMappingProfile::Custom`] path wins when it is
-    /// readable. Next comes a shipped encoding named by
-    /// [`OutputConfig::ansi_encoding`], resolved through the bundled documents,
-    /// and finally an imported mapping with that label in
-    /// [`default_ansi_mappings_dir`] or a legacy mappings folder. `None` means
-    /// nothing readable was selected, in which case the session keeps its
-    /// current table.
+    /// readable. Otherwise the label in [`OutputConfig::ansi_encoding`] is
+    /// matched against the mapping files discovered in the local mapping
+    /// folders (R-D63). `None` means the selection is the compiled `Default`
+    /// fallback or no file matches; the session then uses the built-in Bijoy
+    /// Modern table.
     #[must_use]
     pub fn ansi_mapping_document(&self) -> Option<String> {
-        self.ansi_mapping_document_in(default_ansi_mappings_dir().as_deref())
+        self.ansi_mapping_document_in(None)
     }
 
-    /// [`AvroConfig::ansi_mapping_document`] with the imported-mappings folder
-    /// named explicitly. `None` uses [`default_ansi_mappings_dir`].
+    /// [`AvroConfig::ansi_mapping_document`] with the search folders named
+    /// explicitly. `None` scans [`ansi_mapping_search_dirs`] (the profile
+    /// folder, the executable's mapping folders and the legacy folders).
     #[must_use]
-    pub fn ansi_mapping_document_in(&self, dir: Option<&std::path::Path>) -> Option<String> {
+    pub fn ansi_mapping_document_in(&self, dirs: Option<&[std::path::PathBuf]>) -> Option<String> {
         if let AnsiMappingProfile::Custom { path } = &self.output.ansi_mapping
             && !path.trim().is_empty()
             && let Ok(document) = std::fs::read_to_string(path)
         {
             return Some(document);
         }
-        resolve_ansi_mapping_document(dir, &self.output.ansi_encoding)
+        resolve_ansi_mapping_document(dirs, &self.output.ansi_encoding)
+    }
+
+    /// The parsed ANSI encoding definition the selection names.
+    ///
+    /// A discovered mapping file is loaded through
+    /// `load_ansi_encoding_from_path`; the `Default` selection, an empty
+    /// mapping folder or a label with no matching file all return the compiled
+    /// fallback `fallback_encoding()`, so ANSI output never breaks because a
+    /// proprietary file is missing.
+    #[must_use]
+    pub fn ansi_encoding_definition(&self) -> avro_core::ansi::AnsiEncodingDefinition {
+        if let AnsiMappingProfile::Custom { path } = &self.output.ansi_mapping
+            && !path.trim().is_empty()
+            && let Ok(definition) = avro_core::ansi::load_ansi_encoding_from_path(path)
+        {
+            return definition;
+        }
+        resolve_ansi_encoding_definition(None, &self.output.ansi_encoding)
     }
 
     /// Updates the fields the settings dialog edits, keeping typed fields the
@@ -1097,7 +1098,6 @@ impl AvroConfig {
         let output = OutputConfig {
             output_mode: mapped.output.output_mode,
             ansi_encoding: mapped.output.ansi_encoding,
-            ansi_encoding_index: mapped.output.ansi_encoding_index,
             warn_on_ansi_switch: mapped.output.warn_on_ansi_switch,
             ctrl_alt_v_unicode: mapped.output.ctrl_alt_v_unicode,
             ctrl_alt_b_ansi: mapped.output.ctrl_alt_b_ansi,
@@ -1123,30 +1123,10 @@ impl AvroConfig {
         if let Some(config) = root.get("config")
             && !config.is_null()
         {
-            let mut raw = config.clone();
-            if let Some(output) = raw.get_mut("output").and_then(Value::as_object_mut) {
-                let has_label = matches!(
-                    output.get("ansi_encoding"),
-                    Some(Value::String(label)) if !label.trim().is_empty()
-                );
-                if !has_label {
-                    // A profile written before `ansi_encoding` existed only
-                    // carried the shipped index (0 = V1 … 6 = V7); an older
-                    // value of 0 therefore stays V1 rather than becoming the
-                    // new default V2.
-                    let index = output
-                        .get("ansi_encoding_index")
-                        .and_then(Value::as_u64)
-                        .and_then(|index| usize::try_from(index).ok())
-                        .unwrap_or(DEFAULT_ANSI_ENCODING_INDEX);
-                    output.insert(
-                        String::from("ansi_encoding"),
-                        Value::String(builtin_ansi_encoding_label(index).to_owned()),
-                    );
-                }
-            }
-            let mut parsed: Self = serde_json::from_value(raw)?;
-            parsed.output.sync_ansi_encoding_index();
+            // A profile written before the label existed only carried an index
+            // into a list that no longer exists; the serde default ("Default")
+            // applies, and the selection matches whatever files are discovered.
+            let parsed: Self = serde_json::from_value(config.clone())?;
             return Ok(parsed);
         }
         let dialog = root.get("dialog").unwrap_or(&Value::Null);
@@ -1174,40 +1154,13 @@ impl AvroConfig {
                 .and_then(Value::as_str)
                 .map_or_else(|| fallback.to_owned(), str::to_owned)
         };
-        let legacy_version = dialog
-            .get("ansi_version")
-            .and_then(Value::as_str)
-            .and_then(|value| {
-                value
-                    .trim()
-                    .trim_start_matches(['v', 'V'])
-                    .parse::<u64>()
-                    .ok()
-            })
-            .filter(|version| (1..=BUILTIN_ANSI_ENCODINGS.len() as u64).contains(version))
-            .map(|version| version - 1);
         let ansi_encoding = match dialog.get("ansi_encoding") {
             Some(Value::String(label)) if !label.trim().is_empty() => label.trim().to_owned(),
-            Some(Value::Number(number)) => builtin_ansi_encoding_label(
-                number
-                    .as_u64()
-                    .and_then(|index| usize::try_from(index).ok())
-                    .unwrap_or(DEFAULT_ANSI_ENCODING_INDEX),
-            )
-            .to_owned(),
-            _ => {
-                let index = dialog
-                    .get("ansi_encoding_index")
-                    .and_then(Value::as_u64)
-                    .or(legacy_version)
-                    .and_then(|index| usize::try_from(index).ok())
-                    .unwrap_or(DEFAULT_ANSI_ENCODING_INDEX);
-                builtin_ansi_encoding_label(index).to_owned()
-            }
+            // A numeric index belonged to a static list this build no longer
+            // has; the safe value is the compiled Default table.
+            _ => DEFAULT_ANSI_ENCODING.to_owned(),
         };
         let ansi_encoding = canonical_ansi_encoding(&ansi_encoding);
-        let ansi_encoding_index = builtin_ansi_encoding_index(&ansi_encoding)
-            .map_or(DEFAULT_ANSI_ENCODING_INDEX as u32, |index| index as u32);
         Self {
             config_version: CONFIG_VERSION,
             general: GeneralConfig {
@@ -1372,7 +1325,6 @@ impl AvroConfig {
                 },
                 ansi_mapping: AnsiMappingProfile::BuiltIn,
                 ansi_encoding,
-                ansi_encoding_index,
                 warn_on_ansi_switch: boolean(
                     "show_ansi_warning",
                     defaults.output.warn_on_ansi_switch,

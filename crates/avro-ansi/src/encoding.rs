@@ -1,8 +1,8 @@
-//! The data-driven ANSI encoding model (R-D61).
+//! The data-driven ANSI encoding model (R-D61, R-D63).
 //!
-//! Avro ships seven ANSI encoding definitions — `V1 (Avro & Bijoy 2003)`
-//! through `V7 (AdarshaLipi-Proshika)` — as JSON documents bundled with this
-//! crate (the same files the original app ships under `assets`). This module
+//! Avro's ANSI encoding definitions are external JSON documents, the way the
+//! original app keeps them: they live beside the executable (or in the user's
+//! profile folder) and are read at runtime, never compiled in. This module
 //! parses one of those documents into a typed [`AnsiEncodingDefinition`] and
 //! runs the conversion pipeline from it.
 //!
@@ -21,25 +21,30 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::Path;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
 use crate::delphi;
 use crate::mapping::{Mapping, MappingError};
 
-/// The seven shipped ANSI encodings, in menu order.
-pub const BUILTIN_ENCODINGS: [&str; 7] = [
-    "V1 (Avro & Bijoy 2003)",
-    "V2 (Bijoy Modern)",
-    "V3 (STM & Soumili)",
-    "V4 (Perfect Typist)",
-    "V5 (SRV & Samit & TopType)",
-    "V6 (BanglaPedia-Lekhoni)",
-    "V7 (AdarshaLipi-Proshika)",
-];
+/// The label the picker shows when no mapping file is installed.
+///
+/// The definitions are external assets (R-D63), so a fresh install has an
+/// empty mappings folder. The picker then offers this one row, and selecting
+/// it runs [`fallback_encoding`]: the compiled ANSI V2 (Bijoy Modern) table.
+pub const DEFAULT_ENCODING: &str = "Default";
 
-/// The label of the encoding selected on a fresh profile.
-pub const DEFAULT_ENCODING: &str = "V2 (Bijoy Modern)";
+/// Whether `label` names the compiled fallback row rather than a file.
+///
+/// Accepts the menu label and the `default` spelling a settings file may
+/// carry, so an old profile that stored `"Default"` keeps meaning the same
+/// table.
+#[must_use]
+pub fn is_default_encoding(label: &str) -> bool {
+    label.trim().eq_ignore_ascii_case(DEFAULT_ENCODING) || label.trim().is_empty()
+}
 
 /// The metadata block of an ANSI encoding document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -192,6 +197,8 @@ pub enum AnsiLoadError {
     Mapping(String),
     /// The requested encoding is not one of the seven shipped documents.
     UnknownEncoding(String),
+    /// The mapping file could not be read from disk.
+    Io(String),
 }
 
 impl fmt::Display for AnsiLoadError {
@@ -205,6 +212,7 @@ impl fmt::Display for AnsiLoadError {
             Self::BadHex(hex) => write!(formatter, "malformed code point `{hex}`"),
             Self::Mapping(message) => write!(formatter, "mapping parse failed: {message}"),
             Self::UnknownEncoding(name) => write!(formatter, "unknown ANSI encoding `{name}`"),
+            Self::Io(message) => write!(formatter, "the mapping file could not be read: {message}"),
         }
     }
 }
@@ -233,47 +241,42 @@ impl AnsiEncodingDefinition {
     }
 }
 
-/// The zero-based menu position of a shipped encoding.
+/// Reads and parses one mapping file from disk.
 ///
-/// Accepts the menu label, its `vN` id, and the file's own
-/// `Metadata.Encoding` name. `None` for anything else.
-#[must_use]
-pub fn ansi_encoding_index(encoding: &str) -> Option<usize> {
-    let trimmed = encoding.trim();
-    BUILTIN_ENCODINGS
-        .iter()
-        .position(|label| label.eq_ignore_ascii_case(trimmed))
-        .or_else(|| {
-            let token = trimmed
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            token
-                .strip_prefix('v')
-                .and_then(|digits| digits.parse::<usize>().ok())
-                .filter(|version| (1..=BUILTIN_ENCODINGS.len()).contains(version))
-                .map(|version| version - 1)
-        })
+/// The definitions are external, proprietary assets (R-D63), so nothing here
+/// is compiled in: a shell points this at the file it found beside the
+/// executable or in the user's profile folder.
+///
+/// # Errors
+///
+/// [`AnsiLoadError::Io`] when the file cannot be read, or the parse errors
+/// [`load_encoding_from_json`] reports.
+pub fn load_ansi_encoding_from_path<P: AsRef<Path>>(
+    path: P,
+) -> Result<AnsiEncodingDefinition, AnsiLoadError> {
+    let path = path.as_ref();
+    let content = std::fs::read_to_string(path)
+        .map_err(|error| AnsiLoadError::Io(format!("{}: {error}", path.display())))?;
+    load_encoding_from_json(&content)
 }
 
-/// The bundled JSON document for a shipped encoding.
+/// The compiled-in fallback definition: the ANSI V2 (Bijoy Modern / SutonnyMJ)
+/// table, used when no mapping file is installed.
 ///
-/// `name` may be the menu label (`"V2 (Bijoy Modern)"`), its `vN` id
-/// (`"V2"` / `"v2"`), or anything [`ansi_encoding_index`] resolves. `None`
-/// when it is not a shipped encoding.
+/// An empty package — or a profile whose mappings folder was never populated —
+/// must still type ANSI rather than lose the mode, so the binary carries the
+/// ANSI V2 (Bijoy Modern) definition (`crate::fallback_data`) and parses it
+/// with the same pipeline as any external mapping file. It is the table the
+/// `Default` row runs when no document is on disk.
 #[must_use]
-pub fn builtin_encoding_json(name: &str) -> Option<&'static str> {
-    let index = ansi_encoding_index(name)?;
-    Some(match index {
-        0 => include_str!("../../../assets/ansi_mappings/V1 (Avro & Bijoy 2003).json"),
-        1 => include_str!("../../../assets/ansi_mappings/V2 (Bijoy Modern).json"),
-        2 => include_str!("../../../assets/ansi_mappings/V3 (STM & Soumili).json"),
-        3 => include_str!("../../../assets/ansi_mappings/V4 (Perfect Typist).json"),
-        4 => include_str!("../../../assets/ansi_mappings/V5 (SRV & Samit & TopType).json"),
-        5 => include_str!("../../../assets/ansi_mappings/V6 (BanglaPedia-Lekhoni).json"),
-        _ => include_str!("../../../assets/ansi_mappings/V7 (AdarshaLipi-Proshika).json"),
-    })
+pub fn fallback_encoding() -> AnsiEncodingDefinition {
+    static FALLBACK: OnceLock<AnsiEncodingDefinition> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            load_encoding_from_json(crate::fallback_data::FALLBACK_ENCODING_JSON)
+                .expect("the embedded ANSI V2 (Bijoy Modern) fallback definition parses")
+        })
+        .clone()
 }
 
 /// Parses an ANSI encoding document.
@@ -330,31 +333,6 @@ pub fn load_encoding_from_json(json: &str) -> Result<AnsiEncodingDefinition, Ans
         kar_corrections: kar_corrections(&doc, known)?,
         mapping,
     })
-}
-
-/// Loads one shipped encoding by label or `vN` id.
-///
-/// # Errors
-///
-/// [`AnsiLoadError::UnknownEncoding`] when `name` is not one of the seven
-/// shipped encodings, or a parse error for a bundled document (which would be
-/// a build defect).
-pub fn load_builtin_encoding(name: &str) -> Result<AnsiEncodingDefinition, AnsiLoadError> {
-    let json = builtin_encoding_json(name)
-        .ok_or_else(|| AnsiLoadError::UnknownEncoding(name.trim().to_owned()))?;
-    load_encoding_from_json(json)
-}
-
-/// Loads all seven shipped encodings in menu order.
-///
-/// # Errors
-///
-/// A parse error for any bundled document, which would be a build defect.
-pub fn load_builtin_encodings() -> Result<Vec<AnsiEncodingDefinition>, AnsiLoadError> {
-    BUILTIN_ENCODINGS
-        .iter()
-        .map(|label| load_builtin_encoding(label))
-        .collect()
 }
 
 /// The metadata block of a mapping document, or empty fields when it has none.

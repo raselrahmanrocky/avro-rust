@@ -45,7 +45,8 @@ cannot see.
 | R-D44 | A committed candidate is learned, and the core owns the store but no file | in force |
 | R-D45 | Every "the user moved on" signal finishes the word and takes the card away | in force |
 | R-D46 | The Top Bar is an optional Slint target, and its state needs no display | in force |
-| R-D61 | ANSI conversions are data-driven from bundled V1–V7 JSON definitions, and ANSI typing runs the Unicode state machine | in force |
+| R-D61 | ANSI conversions are data-driven from V1–V7 JSON definitions, and ANSI typing runs the Unicode state machine | in force (bundling superseded by R-D63) |
+| R-D63 | ANSI mapping definitions are external runtime-discovered JSON assets, with a compiled `Default` fallback | in force |
 
 ---
 
@@ -575,14 +576,13 @@ written by the settings dialog, while the mapping is the version picker's
 choice — one value per engine, switched the way `uAnsiEngineManager` switches
 them.
 
-**The definitions are bundled now.** When R-D21 was written the seven files were
-private app data that had to be read from outside this repository. R-D61 made
-them bundled, tracked assets under `assets/ansi_mappings/`, because a shipped
-keyboard must let the user pick a version with no external app installed.
-Stray copies elsewhere are still private: `.gitignore` keeps a `V1` … `V7`
-outside the bundled folder out of a commit, and
+**The definitions stay external and untracked.** R-D61 briefly bundled and
+tracked the seven files; R-D63 supersedes that half: the definitions are
+proprietary local assets again, read at runtime from the executable's mapping
+folders or the user's profile, and never committed. `.gitignore` keeps
+`V1` … `V7` and `assets/ansi_mappings/` out of a commit, and
 `no_private_mapping_file_lives_in_this_repository` in `tests/mapping_files.rs`
-fails if one appears there.
+fails if one appears in the tree.
 
 **Their output is private with them.** A capture taken with one of those files
 tells you that file's glyphs, so `converted.15.v1..v7.tsv`,
@@ -3192,7 +3192,13 @@ observed centered and focused.
 would let the pipeline take handles directly instead of resolving them by
 title, removing the title uniqueness requirement.
 
-## R-D61: ANSI is data-driven from bundled V1–V7 definitions, and ANSI typing runs the Unicode state machine
+## R-D61: ANSI is data-driven from V1–V7 definitions, and ANSI typing runs the Unicode state machine
+
+> **Bundling superseded by R-D63.** The definitions are no longer embedded or
+> tracked: they are external local `.json` files discovered at runtime, with
+> the compiled `Default` fallback when none exist. The conversion pipeline and
+> the Unicode state machine decision below remain in force. The text below is
+> the original record; read "bundled" as "discovered at runtime".
 
 **Decision.** Two changes stand together.
 
@@ -3276,3 +3282,81 @@ the session's `TypingStyle` and branches the pre-base kar rule on it: in
 appended after the consonant that follows (`চির` + `ি` + `দ` = `চিরদি`, never
 `চি রি`), and in Unicode the same rule keeps an independent vowel in front of
 the held kar. Modern style keeps its original studio reordering untouched.
+
+## R-D63: ANSI mapping definitions are external runtime-discovered assets, with a compiled `Default` fallback
+
+**Decision.** The ANSI mapping definitions are proprietary external `.json`
+files, the way the original Avro-Dev keeps its ANSI assets: they are never
+tracked in git and never compiled in as menu entries. `include_str!` is gone
+from `avro-ansi::encoding`; the only ANSI table carried in the binary is the
+fallback definition behind `Default`. Two functions replace it:
+
+- `avro-ansi::encoding::load_ansi_encoding_from_path(path)` reads and parses
+  one file from disk (a missing or malformed file is an `AnsiLoadError`, never
+  a panic);
+- `avro-ansi::encoding::fallback_encoding()` returns the compiled **ANSI V2
+  (Bijoy Modern)** definition: `fallback_data.rs` carries the attached V2 JSON
+  and parses it through the same pipeline as an external file. Its metadata is
+  `ANSI V2 (Bijoy Modern)` / version `2.1` / `SutonnyMJ`, and V2-only values
+  such as `ম্ন` → `¤œ` and `ণ্ড` → `Ð` distinguish it from V1 (`æ` / `Ê`). It
+  is used when no mapping file is installed.
+
+`avro-config::ansi_mappings` is the single filesystem owner. At startup or when
+a menu opens it scans, in priority order: `AVRO_ANSI_MAPPINGS` when set,
+`%APPDATA%\Avro\assets\ansi_mappings` (where `Import Mapping…` writes),
+`assets\ansi_mappings` and `mappings` beside the executable (and under the
+current directory when running from a checkout), then the legacy folders
+(`AVRO_ANSI_DIR`, `%PROGRAMDATA%\Avro Keyboard\AnsiMapping`,
+`%APPDATA%\Avro\AnsiMapping`). Every valid `.json` file found becomes a menu
+row named by its file stem; invalid files are skipped; a duplicate label is
+taken from the first folder. The menu has **no static list**: if three files
+exist, three rows appear; if seven exist, seven appear; **no `Default` row is
+shown while any file exists**.
+
+When no valid mapping file is found anywhere, the menu shows exactly one row,
+`Default`. Selecting it, or having a saved label that matches no discovered
+file, resolves to `fallback_encoding()` — the compiled ANSI V2 (Bijoy Modern)
+table — so a fresh clone or an empty package still types ANSI correctly. `Default` is
+a reserved label: a file named `Default.json` is skipped at discovery and
+refused at import.
+
+The selection is persisted in `AvroConfig::output.ansi_encoding` (default
+`Default`). The old `ansi_encoding_index` field and the static
+`BUILTIN_ANSI_ENCODINGS`/`ANSI_ENCODINGS` arrays are removed: indexes only
+mean something within the current discovered list, so a saved label is matched
+against what is on disk now and falls back to `Default` when it is gone.
+`AvroConfig::ansi_mapping_document()` returns the matching file's JSON, or
+`None` for `Default`/no match; `AvroConfig::ansi_encoding_definition()` returns
+the parsed definition or `fallback_encoding()`. The hook and TSF sessions
+already treat `None` as the built-in table, and the Top Bar and Settings dialog
+list the discovered labels through `ansi_mapping_labels`.
+
+**Why.** The mapping tables are proprietary and must not be published in a
+public repository, nor hardcoded in the executable where no user could supply
+their own. Discovery keeps the picker honest: it shows what is actually
+installed instead of a fixed V1–V7 list whose files might not exist, and the
+compiled `Default` table guarantees ANSI output still works on an empty
+machine.
+
+**What it binds.** README, `docs/PARITY.md` and `plan.md` no longer say the
+definitions are bundled or tracked; `.gitignore` ignores
+`assets/ansi_mappings/` and any `V1` … `V7` file; the per-version captures stay
+private as before (R-D21). Tests use explicit temporary mapping folders or
+stand down when no local V1–V7 files are present, so `cargo test --workspace`
+passes on a clean clone with the `Default` fallback alone.
+
+**Evidence.** `crates/avro-config/src/ansi_mappings.rs` tests cover an empty
+folder (single `Default` row, compiled V2 fallback converts `আ` → `Av`,
+`ম্ন` → `¤œ` and `চিরদিন` → `` wPiw`b ``), a folder with files (only those file stems appear, no
+`Default`), discovery order/deduplication, import/export/delete, and the
+reserved `Default` name. `crates/avro-ansi/tests/encoding.rs` covers
+`load_ansi_encoding_from_path`, a missing/malformed file, and the compiled
+fallback; the optional V1/V2/V6 load tests read local files when present.
+`avro-ui` `shell_options`/`settings_file` tests drive the dynamic menu labels;
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
+warnings` and `cargo test --workspace` are the gate.
+
+**What would change it.** If the proprietary definitions were formally licensed
+for redistribution, bundling them again would be a separate decision reversing
+R-D63; if users needed a per-file picker across dozens of tables, a submenu
+with search would replace the flat discovered list.

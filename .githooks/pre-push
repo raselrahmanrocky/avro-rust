@@ -1,7 +1,7 @@
 #!/bin/sh
-# Refuse to publish private ANSI mapping captures or stray mapping files.
-# The seven shipped definitions under assets/ansi_mappings are bundled app
-# data (R-D61); captures derived from them and other copies stay private.
+# Refuse to publish private ANSI mapping definitions or any capture derived
+# from them (R-D21, R-D63). The definitions are external local assets and must
+# never be tracked.
 #
 # `.gitignore` keeps them out of a commit, and the tests catch a file that is
 # already staged; this is the last line, for a `git add -f` or a commit made
@@ -34,13 +34,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		range="$remote_sha..$local_sha"
 	fi
 
-	leaks=$(git rev-list --objects "$range" | cut -d' ' -f2- | grep -E "$blocked" \
-		| grep -Ev '^assets/ansi_mappings/V[1-7][^/]*\.json$' || true)
+	leaks=$(git rev-list --objects "$range" | cut -d' ' -f2- | grep -E "$blocked" || true)
 	if [ -n "$leaks" ]; then
 		echo "pre-push: refusing to push $local_ref -> $remote_ref" >&2
-		echo "pre-push: these are private with the ANSI mapping captures:" >&2
+		echo "pre-push: these are private ANSI mapping files or captures:" >&2
 		echo "$leaks" | sed 's/^/    /' >&2
-		echo "pre-push: see docs/DECISIONS.md (R-D21, R-D61); rewrite the commit first." >&2
+		echo "pre-push: see docs/DECISIONS.md (R-D21, R-D63); rewrite the commit first." >&2
 		status=1
 	fi
 done

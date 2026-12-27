@@ -54,18 +54,21 @@ release, no DLL and no installable IME yet.**
    Never present a green corpus as evidence that an unported or half-ported
    behaviour works. New behaviour needs `"source":"delphi"` cases before it can
    be called done.
-4. **The ANSI definitions are bundled; their captures are private** (`R-D21`,
-   `R-D61`). The seven `Ansi V1` … `Ansi V7` definitions are tracked JSON
-   documents under `assets/ansi_mappings/` — a shipped keyboard must offer the
-   picker with no app checkout beside it. Everything derived from them stays
-   local: `oracle/capture/converted.15.v*.tsv`,
-   `oracle/capture/edits.*.versions.v*.tsv` and `tests/corpus-versions/`, plus
-   any stray copy of a definition outside the bundled folder. `.gitignore`,
-   `tests/mapping_files.rs`, `.githooks/pre-push` and
-   `.github/workflows/private-mapping.yml` enforce the private half — do not
-   weaken them, do not add a capture to a commit with `git add -f`, and make
-   sure every test you add stands down when those captures are absent (a fresh
-   clone must pass).
+4. **The ANSI definitions are external and untracked; their captures are
+   private too** (`R-D21`, `R-D63`). The `Ansi V1` … `Ansi V7` definitions are
+   proprietary local `.json` files discovered at runtime from
+   `%APPDATA%\Avro\assets\ansi_mappings`, the executable's mapping folders and
+   the legacy folders; they are never tracked and never compiled in as menu
+   entries (only the V2 values behind the `Default` fallback live in the
+   binary). When no file is found the menu shows a single `Default` row backed
+   by that compiled ANSI V2 (Bijoy Modern) table. Everything derived from them also stays local:
+   `oracle/capture/converted.15.v*.tsv`,
+   `oracle/capture/edits.*.versions.v*.tsv` and `tests/corpus-versions/`.
+   `.gitignore`, `tests/mapping_files.rs`, `.githooks/pre-push` and
+   `.github/workflows/private-mapping.yml` enforce it — do not weaken them, do
+   not add a mapping or capture to a commit with `git add -f`, and make sure
+   every test you add stands down when those files are absent (a fresh clone
+   must pass using the compiled `Default` fallback).
 5. **Commits**: Conventional Commits (`feat(ansi): …`, `fix(core): …`), one
    logical change per commit, no AI attribution, no `Co-Authored-By`, no
    "Generated with". Explain *why* in the body when the diff does not.
@@ -108,7 +111,7 @@ RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu cargo test --workspace
 | Path | State |
 | --- | --- |
 | `crates/avro-core` | Real `ModernEngine` + `OldEngine`, `KeyEvent`/`Edit` boundary, `TypingSettings`, `AnsiMapping`, `dispatch::route`. **No phonetic engine yet.** |
-| `crates/avro-ansi` | Delphi `UnicodeToBijoy2000` port + `Mapping` loader (built-in table and the bundled V1–V7 definitions under `assets/ansi_mappings/`), rule stages, and `encoding` (`R-D61`). 239/239 × 7 versions; the per-version captures stay owner-machine only. |
+| `crates/avro-ansi` | Delphi `UnicodeToBijoy2000` port + `Mapping` loader (built-in table and external runtime-loaded V1–V7 definitions), rule stages, `encoding` with `load_ansi_encoding_from_path` and the compiled `fallback_encoding()` (`R-D61`, `R-D63`). 239/239 × 7 versions; the definitions and per-version captures stay owner-machine only. |
 | `crates/avro-layout` | JSON layout reader (`serde_json`), key-name resolution, `Layout`, `LayoutId`, `TypingStyle`. The legacy XML reader is gone. |
 | `crates/avro-phonetic` | Wrapper over `rupantor::avro::AvroPhonetic`: `translate(&str) -> String`. Non-ASCII passes through (rupantor 0.3 panics on multi-byte input). |
 | `crates/avro-dict` | `suggest`, `stem`, `to_phonetic` over `upodesh`/`mul`/`dhoni`. No user dictionary, no autocorrect, no ranking. |
@@ -338,8 +341,9 @@ Steps
    one-click open of Settings; the widget only reads state from the engine
    facade and sends commands back.
 2. Tauri v2 Settings: layout picker, the five `TypingSettings`, ANSI encoding
-   picker (`V1`…`V7`, which are bundled — `R-D61` — plus any mapping the user
-   imported, selected through `avro_config::output.ansi_encoding`), and a
+   picker (dynamically discovered `.json` mapping files from the local mapping
+   folders, or a single `Default` row for the compiled fallback — `R-D63` —
+   selected through `avro_config::output.ansi_encoding`), and a
    font/encoding preview.
 3. Converter window: `AnsiMapping::convert` on a text box, with a warning that
    the result needs a legacy font.

@@ -190,7 +190,8 @@ impl Default for AvroSettingsState {
     }
 }
 
-/// The ANSI encoding selected on a fresh profile: V2, Bijoy Modern.
+/// The ANSI encoding selected on a fresh profile: the compiled `Default`
+/// fallback (no mapping file is assumed to exist).
 fn default_ansi_encoding() -> String {
     avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING.to_owned()
 }
@@ -318,23 +319,30 @@ pub fn load_ansi_encoding_label(path: &Path) -> String {
     {
         return avro_config::ansi_mappings::canonical_ansi_encoding(label);
     }
-    if let Some(index) = root.get(ANSI_ENCODING_KEY).and_then(Value::as_u64)
-        && let Ok(index) = usize::try_from(index)
+    // A numeric value came from the old static list, which no longer exists:
+    // the compiled Default table is the safe selection.
+    if root
+        .get(ANSI_ENCODING_KEY)
+        .and_then(Value::as_u64)
+        .is_some()
     {
-        return avro_config::ansi_mappings::builtin_ansi_encoding_label(index).to_owned();
+        return avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING.to_owned();
     }
     // A profile that only carried the typed configuration.
     let config = AvroConfig::from_settings_value(&Value::Object(root.clone())).unwrap_or_default();
     avro_config::ansi_mappings::canonical_ansi_encoding(&config.output.ansi_encoding)
 }
 
-/// Reads the selected ANSI encoding from the tools menu as a row index into
-/// the shipped encodings. The default is the first encoding, and an unknown
-/// value falls back to it.
+/// Reads the selected ANSI encoding from the tools menu as an index into the
+/// currently discovered menu rows. An unknown or no-longer-present label falls
+/// back to row 0 (the first discovered file, or `Default` when none exist).
 #[must_use]
 pub fn load_ansi_encoding(path: &Path) -> usize {
-    avro_config::ansi_mappings::builtin_ansi_encoding_index(&load_ansi_encoding_label(path))
-        .unwrap_or(avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX)
+    let label = load_ansi_encoding_label(path);
+    ansi_encoding_menu_labels()
+        .iter()
+        .position(|entry| entry.eq_ignore_ascii_case(&label))
+        .unwrap_or(0)
 }
 
 /// Stores the selected ANSI encoding label: the top-level key the Tools menu
@@ -351,33 +359,36 @@ pub fn save_ansi_encoding_label(path: &Path, label: &str) -> io::Result<()> {
     let mut root = read_root(path);
     let label = avro_config::ansi_mappings::canonical_ansi_encoding(label);
     root.insert(String::from(ANSI_ENCODING_KEY), json!(label));
+    // The Tools menu changes the same recorded option the dialog shows.
+    if let Some(dialog) = root.get_mut(KEY).and_then(Value::as_object_mut) {
+        dialog.insert(String::from(ANSI_ENCODING_KEY), json!(label));
+    }
     let existing = Value::Object(root.clone());
     let mut config = AvroConfig::from_settings_value(&existing).unwrap_or_default();
     config.output.ansi_encoding = label;
-    config.output.sync_ansi_encoding_index();
     write_config(path, &mut root, &mut config)
 }
 
-/// Stores the selected ANSI encoding by its row index into the shipped
-/// encodings, keeping the Tools menu's integer key and the typed label in
-/// sync. See [`save_ansi_encoding_label`].
+/// Stores the selected ANSI encoding by its row index into the currently
+/// discovered menu rows. See [`save_ansi_encoding_label`].
 ///
 /// # Errors
 ///
 /// [`io::Error`] when the folder or the file cannot be written.
 pub fn save_ansi_encoding(path: &Path, index: usize) -> io::Result<()> {
-    let label = avro_config::ansi_mappings::builtin_ansi_encoding_label(index);
-    save_ansi_encoding_label(path, label)
+    let label = ansi_encoding_menu_labels()
+        .get(index)
+        .cloned()
+        .unwrap_or_else(|| avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING.to_owned());
+    save_ansi_encoding_label(path, &label)
 }
 
-/// The Tools menu's encoding rows: the seven shipped encodings followed by
-/// the imported custom mappings in the profile's mappings folder, in menu
-/// order. The bar's `ansi-encoding` index counts into this list.
+/// The Tools menu's encoding rows: the mapping files discovered in the local
+/// mapping folders at runtime, or a single `Default` row when none exist. The
+/// bar's `ansi-encoding` index counts into this list.
 #[must_use]
 pub fn ansi_encoding_menu_labels() -> Vec<String> {
-    avro_config::ansi_mappings::ansi_mapping_labels(
-        avro_config::ansi_mappings::default_ansi_mappings_dir().as_deref(),
-    )
+    avro_config::ansi_mappings::ansi_mapping_labels(None)
 }
 
 /// Whether the bar was visible the last time it was hidden or shown.
@@ -739,10 +750,9 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
 
 /// The ANSI encoding a dialog object names.
 ///
-/// The current format stores the menu label; a profile written before that
-/// key existed stores the row index under `ansi_encoding_index` (or the much
-/// older `ansi_version`), so those are migrated to a shipped label instead of
-/// falling back to the default.
+/// The current format stores the menu label; a numeric value from the old
+/// static list no longer maps to a name and becomes the compiled `Default`
+/// fallback.
 fn ansi_encoding_from_dialog(dialog: &Map<String, Value>) -> String {
     if let Some(label) = dialog
         .get("ansi_encoding")
@@ -751,30 +761,7 @@ fn ansi_encoding_from_dialog(dialog: &Map<String, Value>) -> String {
     {
         return avro_config::ansi_mappings::canonical_ansi_encoding(label);
     }
-    let index = dialog
-        .get("ansi_encoding")
-        .and_then(Value::as_u64)
-        .or_else(|| dialog.get("ansi_encoding_index").and_then(Value::as_u64))
-        .or_else(|| {
-            dialog
-                .get("ansi_version")
-                .and_then(Value::as_str)
-                .and_then(|value| {
-                    value
-                        .trim()
-                        .trim_start_matches(['v', 'V'])
-                        .parse::<u64>()
-                        .ok()
-                })
-                .filter(|version| (1..=7).contains(version))
-                .map(|version| version - 1)
-        });
-    match index.and_then(|index| usize::try_from(index).ok()) {
-        Some(index) if index < avro_config::ansi_mappings::BUILTIN_ANSI_ENCODINGS.len() => {
-            avro_config::ansi_mappings::builtin_ansi_encoding_label(index).to_owned()
-        }
-        _ => avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING.to_owned(),
-    }
+    avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING.to_owned()
 }
 
 /// Reads one hotkey setting field. The current format is a string in canonical
@@ -1352,19 +1339,30 @@ pub(crate) mod tests {
         let dir = folder("ansi-encoding");
         let path = dir.join("settings.json");
         save(&path, &everything_changed()).expect("written");
-        save_ansi_encoding(&path, 2).expect("written");
-        assert_eq!(load_ansi_encoding(&path), 2);
         assert_eq!(load(&path), everything_changed());
 
+        // The menu rows are discovered from the mapping folders; selecting a
+        // row stores that row's label and reads back as the same row.
+        let labels = ansi_encoding_menu_labels();
+        assert!(!labels.is_empty(), "the menu always has at least Default");
+        let chosen = labels.len() - 1;
+        save_ansi_encoding(&path, chosen).expect("written");
+        assert_eq!(load_ansi_encoding(&path), chosen);
+        assert_eq!(load_ansi_encoding_label(&path), labels[chosen]);
+        let mut expected = everything_changed();
+        expected.ansi_encoding = labels[chosen].clone();
+        assert_eq!(load(&path), expected);
+
+        // An old numeric value selects the compiled Default fallback.
         fs::write(&path, r#"{"ansi_encoding": 99}"#).unwrap();
+        assert_eq!(load_ansi_encoding_label(&path), "Default");
+        assert_eq!(load_ansi_encoding(&path), 0);
+        fs::write(&path, r#"{"ansi_encoding": "Default"}"#).unwrap();
+        assert_eq!(load_ansi_encoding(&path), 0);
+        assert_eq!(load_ansi_encoding(&dir.join("missing.json")), 0);
         assert_eq!(
-            load_ansi_encoding(&path),
-            avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX,
-            "out of range falls back to the default (V2)"
-        );
-        assert_eq!(
-            load_ansi_encoding(&dir.join("missing.json")),
-            avro_config::ansi_mappings::DEFAULT_ANSI_ENCODING_INDEX
+            load_ansi_encoding_label(&dir.join("missing.json")),
+            "Default"
         );
         let _ = fs::remove_dir_all(&dir);
     }

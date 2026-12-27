@@ -20,18 +20,6 @@ pub const URL_TELEGRAM: &str = "https://t.me/AvroUsersCommunity";
 /// Avro's Facebook community.
 pub const URL_FACEBOOK: &str = "https://www.facebook.com/AvroCommunity";
 
-/// The ANSI encoding rows of the Tools > Select ANSI Encoding submenu, in the
-/// original's order.
-pub const ANSI_ENCODINGS: [&str; 7] = [
-    "V1 (Avro & Bijoy 2003)",
-    "V2 (Bijoy Modern)",
-    "V3 (STM & Soumili)",
-    "V4 (Perfect Typist)",
-    "V5 (SRV & Samit & TopType)",
-    "V6 (BanglaPedia-Lekhoni)",
-    "V7 (AdarshaLipi-Proshika)",
-];
-
 /// What a Top Bar menu entry asked the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -43,7 +31,7 @@ pub enum Command {
     OpenUrl(&'static str),
     /// Launch a companion tool by its menu name.
     Launch(&'static str),
-    /// Select an ANSI encoding row by its index in [`ANSI_ENCODINGS`].
+    /// Select an ANSI encoding row by its index in the discovered menu rows.
     SetAnsiEncoding(usize),
     /// Show the Information row for an ANSI encoding.
     AnsiInformation(usize),
@@ -185,18 +173,15 @@ pub fn context_command(action: &str, target: &str, kind: &str) -> Command {
     }
 }
 
-/// The index of an encoding row label in [`ANSI_ENCODINGS`].
+/// The index of an encoding row label in the currently discovered menu rows.
 fn ansi_index(label: &str) -> Option<usize> {
-    ANSI_ENCODINGS.iter().position(|entry| *entry == label)
-}
-
-/// The display label of an ANSI encoding index.
-#[cfg(feature = "topbar")]
-fn ansi_label(index: usize) -> &'static str {
-    ANSI_ENCODINGS
-        .get(index)
-        .copied()
-        .unwrap_or("ANSI Encoding")
+    let wanted = label.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    crate::settings_file::ansi_encoding_menu_labels()
+        .iter()
+        .position(|entry| entry.eq_ignore_ascii_case(wanted))
 }
 
 /// Runs the menu commands that do not edit the dialog's options: web links,
@@ -236,14 +221,10 @@ pub fn run_common_command(
         }
         Command::AnsiInformation(index) => {
             let labels = crate::settings_file::ansi_encoding_menu_labels();
-            let label = labels
-                .get(index)
-                .map(String::as_str)
-                .unwrap_or(ansi_label(index));
-            let details = avro_config::ansi_mappings::describe_ansi_mapping(
-                label,
-                avro_config::ansi_mappings::default_ansi_mappings_dir().as_deref(),
-            );
+            let Some(label) = labels.get(index).map(String::as_str) else {
+                return true;
+            };
+            let details = avro_config::ansi_mappings::describe_ansi_mapping(label, None);
             crate::external::notice(
                 "ANSI Encoding",
                 &details.unwrap_or_else(|| label.to_owned()),
@@ -266,7 +247,7 @@ pub fn run_common_command(
             let Some(chosen) = crate::file_dialog::save_ansi_mapping(Some(&dir), &suggested) else {
                 return true;
             };
-            match avro_config::ansi_mappings::export_ansi_mapping(&label, &chosen, Some(&dir)) {
+            match avro_config::ansi_mappings::export_ansi_mapping(&label, &chosen, None) {
                 Ok(()) => crate::external::notice(
                     "Export Mapping",
                     &format!("The {label} mapping was exported to:\n{}", chosen.display()),
@@ -283,11 +264,9 @@ pub fn run_common_command(
             let Some(label) = labels.get(index).cloned() else {
                 return true;
             };
-            let Some(dir) = avro_config::ansi_mappings::default_ansi_mappings_dir() else {
-                return true;
-            };
-            match avro_config::ansi_mappings::remove_ansi_mapping(&label, &dir) {
+            match avro_config::ansi_mappings::remove_discovered_ansi_mapping(&label) {
                 Ok(path) => {
+                    refresh_bar_ansi_labels(bar);
                     crate::external::notice(
                         "Delete Mapping",
                         &format!("{} was deleted.", path.display()),
@@ -304,17 +283,39 @@ pub fn run_common_command(
         // new row and persist it (shell.rs `import_ansi_mapping`).
         Command::AnsiImport => false,
         Command::AnsiLocate => {
-            let folder = avro_config::ansi_mappings::default_ansi_mappings_dir();
-            match folder {
-                Some(folder) if folder.is_dir() && crate::external::open_path(&folder) => {}
-                _ => crate::external::notice(
-                    "Locate Mapping",
-                    "The ANSI mappings folder was not found.",
-                ),
+            if let Some(folder) = avro_config::ansi_mappings::default_ansi_mappings_dir() {
+                let _ = std::fs::create_dir_all(&folder);
+                if folder.is_dir() && crate::external::open_path(&folder) {
+                    return true;
+                }
             }
+            crate::external::notice(
+                "Locate Mapping",
+                "The ANSI mappings folder could not be opened.",
+            );
             true
         }
         _ => false,
+    }
+}
+
+/// Re-reads the discovered ANSI encoding rows into the running bar after a
+/// mapping file was deleted, clamping the selected row to the new list.
+#[cfg(feature = "topbar")]
+fn refresh_bar_ansi_labels(bar: &crate::topbar::AvroTopBarController) {
+    let labels = crate::settings_file::ansi_encoding_menu_labels();
+    let model: Vec<slint::SharedString> = labels
+        .iter()
+        .cloned()
+        .map(slint::SharedString::from)
+        .collect();
+    bar.window()
+        .set_ansi_encodings(slint::ModelRc::new(std::rc::Rc::new(
+            slint::VecModel::from(model),
+        )));
+    let current = bar.window().get_ansi_encoding().max(0) as usize;
+    if current >= labels.len() {
+        bar.window().set_ansi_encoding(0);
     }
 }
 
@@ -552,7 +553,11 @@ mod tests {
     #[test]
     fn ansi_encoding_rows_and_mapping_actions_have_their_own_commands() {
         let mut options = AvroSettingsState::default();
-        for (index, label) in ANSI_ENCODINGS.iter().enumerate() {
+        // The rows are whatever mapping files were discovered locally (or the
+        // single compiled `Default` row on a clean machine).
+        let labels = crate::settings_file::ansi_encoding_menu_labels();
+        assert!(!labels.is_empty());
+        for (index, label) in labels.iter().enumerate() {
             assert_eq!(
                 menu_command(label, &mut options),
                 Command::SetAnsiEncoding(index),
@@ -641,7 +646,8 @@ mod tests {
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), labels.len());
-        for label in labels.into_iter().chain(ANSI_ENCODINGS) {
+        let dynamic = crate::settings_file::ansi_encoding_menu_labels();
+        for label in labels.into_iter().chain(dynamic.iter().map(String::as_str)) {
             let mut options = AvroSettingsState::default();
             assert_ne!(menu_command(label, &mut options), Command::Other, "{label}");
         }

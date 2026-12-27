@@ -219,13 +219,18 @@ capture cannot depend on how the machine was left.
   and the consonant that binds only the last press (`c0068xx`/`c0069xx`) —
   `j,ে,ি,j` is `R‡wR`, which needs `AnsiSplice`'s anchor to keep the frozen
   glyph in the position it was typed at.
-- **The seven ANSI definitions are data-driven, and bundled (block 15, per
-  version; R-D61):** `AvroOracle convert ansi … <mapping.json>` captures what
-  `clsUnicodeToBijoy2000` returns with `Ansi V1` … `Ansi V7` loaded
+- **The ANSI definitions are data-driven external assets (block 15, per
+  version; R-D61, R-D63):** `AvroOracle convert ansi … <mapping.json>` captures
+  what `clsUnicodeToBijoy2000` returns with `Ansi V1` … `Ansi V7` loaded
   (`converted.15.v1.tsv` … `v7`, same 239 strings as the built-in capture).
-  The seven definitions themselves are tracked JSON documents under
-  `assets/ansi_mappings/` and embedded with `include_str!`; a shell install
-  needs nothing from the app checkout to offer the picker.
+  The definitions are proprietary local `.json` files, read at runtime from
+  `%APPDATA%\Avro\assets\ansi_mappings`, `assets\ansi_mappings` / `mappings`
+  beside the executable (or under the working directory in a checkout) and
+  the legacy mapping folders. They are not tracked in git and no longer
+  embedded with `include_str!`. The encoding menu is built from the valid
+  files actually found (their file stems); when none exist it shows a single
+`Default` row that runs the compiled ANSI V2 (Bijoy Modern) fallback table
+  (`fallback_encoding()`), so an empty install still types ANSI.
   `avro-ansi::encoding` parses one into an `AnsiEncodingDefinition`
   (`Metadata`, `Constants`, `PreReplacements`, `FullFormReplacements`,
   `PostReplacements`, `VowelRules`, `ConsonantGroups`, `RaPhalaGroups`,
@@ -238,14 +243,19 @@ capture cannot depend on how the machine was left.
   **239/239 on every one of the seven versions**; `tests/mapping_files.rs`
   holds that against the captures, which are private with the app and stay
   gitignored (R-D21), so the test stands down on a clone without them.
-  `tests/encoding.rs` covers the bundled side instead: all seven parse, and
-  V1/V2/V6 are pinned on `আ`, `হ্ম`, `দ্দ` and `চিরদিন`.
+  `tests/encoding.rs` covers the runtime loader and the compiled fallback;
+  optional tests read local V1/V2/V6 files when they are present and stand
+  down otherwise.
 
   The active encoding is configuration, not a constructor argument:
-  `AvroConfig::output.ansi_encoding` (default `V2 (Bijoy Modern)`) names it,
-  the Tools menu and the Global Output page select it, `Import Mapping…` adds a
+  `AvroConfig::output.ansi_encoding` (default `Default`) names it by the
+  discovered file stem or the compiled fallback, the Tools menu and the Global
+  Output page select it from the discovered rows, `Import Mapping…` adds a
   validated `.json` to `%APPDATA%\Avro\assets\ansi_mappings`, and a change
   bumps `config_version` so the hook and TSF sessions reload the table live.
+  `AvroConfig::ansi_encoding_definition()` loads the discovered file through
+  `load_ansi_encoding_from_path` or returns `fallback_encoding()` when the
+  selection is `Default` / matches no file.
 
   The engines type with the mapping they are given too: `AnsiMapping` (in
   `avro-core`, default = the built-in table) is set through
@@ -254,8 +264,8 @@ capture cannot depend on how the machine was left.
   ladder, and the candidate rows a shell renders through
   `Session::render_output` — goes through `AnsiMapping::convert`.
   `tests/ansi_mapping.rs` types with a file whose ক is `X` and shows the edit
-  follows it; `tests/encoding.rs` shows `to_ansi(…, V1 … V7)` picking each
-  bundled table's own glyph.
+  follows it; `tests/encoding.rs` shows `load_ansi_encoding_from_path` picking
+  a file's own glyph and the compiled `Default` table converting Bijoy Modern.
 
 - **Typing under each version matches the real engine (per version, 44 rows
   each):** the harness's engine mode takes a mapping file as its sixth argument,
