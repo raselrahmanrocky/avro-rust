@@ -32,6 +32,7 @@ pub mod delphi;
 pub mod encoding;
 mod fallback_data;
 pub mod mapping;
+pub mod syllables;
 
 pub use encoding::{
     AnsiEncodingDefinition, AnsiLoadError, Constant, DEFAULT_ENCODING, GroupKarCorrection,

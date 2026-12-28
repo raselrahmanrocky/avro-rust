@@ -259,11 +259,21 @@ impl StudioFixedEngine {
             && text.ends_with(kar)
         {
             let keep = text.len() - kar.len_utf8();
-            return format!(
-                "{}{}",
-                self.mapping.convert(&text[..keep]),
-                self.mapping.convert(&kar.to_string())
-            );
+            let before = &text[..keep];
+            let prefix = self.mapping.convert(before);
+            // The held kar is not converted with the text behind it (that
+            // would pull it back over the previous consonant), but it still
+            // needs the word context before it to choose the initial or
+            // medial glyph.
+            let kar_glyph = match kar {
+                E_KAAR | OI_KAAR => avro_ansi::delphi::convert_pre_base_kar_after(
+                    self.mapping.mapping(),
+                    kar,
+                    before,
+                ),
+                _ => self.mapping.convert(&kar.to_string()),
+            };
+            return format!("{prefix}{kar_glyph}");
         }
         self.render(text)
     }
@@ -857,7 +867,21 @@ impl StudioFixedEngine {
                 if let Some(prev) = self.pending_pre_vowel.take() {
                     self.buffer.push(prev);
                 }
-                self.pending_pre_vowel = Some(ch);
+                // Normal logical-order typing puts the kar after its own
+                // consonant (`ক` then `ি`). Bind it at once, so the next
+                // consonant cannot claim it (`কিন্তু`, not `কন্তিু`). A kar
+                // typed at a word start or after a vowel still waits for the
+                // consonant that follows it.
+                if self
+                    .buffer
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_bengali_consonant)
+                {
+                    self.buffer.push(ch);
+                } else {
+                    self.pending_pre_vowel = Some(ch);
+                }
                 continue;
             }
 
@@ -1481,6 +1505,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn v2_mapping() -> avro_ansi::mapping::Mapping {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/ansi_mappings/V2 (Bijoy Modern).json"
+        );
+        let text = std::fs::read_to_string(path).expect("V2 mapping file is readable");
+        avro_ansi::mapping::Mapping::from_json(&text).expect("V2 mapping parses")
+    }
+
+    #[test]
+    fn old_style_ansi_held_pre_kar_uses_the_medial_variant() {
+        let mut session = styled_session("jatiya", TypingStyle::Old);
+        session.set_mode(OutputMode::Ansi);
+        session.set_ansi_mapping(AnsiMapping::new(v2_mapping()));
+        let mut document = String::new();
+
+        // মেতে: kar then consonant for each syllable (`ে`, `ম`, `ে`, `ত`...).
+        press(&mut session, &mut document, "KeyC");
+        press(&mut session, &mut document, "KeyM");
+        assert_eq!(document, "\u{2020}g", "first e-kar is initial");
+
+        // The second e-kar waits at the caret after `মে`, so it is medial.
+        press(&mut session, &mut document, "KeyC");
+        assert_eq!(document, "\u{2020}g\u{2021}", "held e-kar is medial");
+
+        press(&mut session, &mut document, "KeyK");
+        assert_eq!(
+            document, "\u{2020}g\u{2021}Z",
+            "completed word keeps both forms"
+        );
+
+        // হৈচৈ: a held oi-kar after `হৈ` is medial too.
+        let mut session = styled_session("jatiya", TypingStyle::Old);
+        session.set_mode(OutputMode::Ansi);
+        session.set_ansi_mapping(AnsiMapping::new(v2_mapping()));
+        let mut document = String::new();
+        press(&mut session, &mut document, "Shift+KeyC");
+        press(&mut session, &mut document, "KeyI");
+        assert_eq!(document, "\u{02C6}n", "first oi-kar is initial");
+        press(&mut session, &mut document, "Shift+KeyC");
+        assert_eq!(document, "\u{02C6}n\u{2030}", "held oi-kar is medial");
+        press(&mut session, &mut document, "KeyY");
+        assert_eq!(
+            document, "\u{02C6}n\u{2030}P",
+            "completed word keeps both forms"
+        );
+    }
+
+    #[test]
+    fn modern_style_binds_a_kar_typed_after_its_consonant() {
+        // Normal order: `ক` `ি` `ন` `্` `ত` `ু`. The i-kar belongs to `ক`; the
+        // next consonant and its conjunct must not take it (`কন্তিু`).
+        let mut session = styled_session("bijoy-layout", TypingStyle::Modern);
+        let mut document = String::new();
+        for token in ["KeyJ", "KeyD", "KeyB", "KeyG", "KeyK", "KeyS"] {
+            press(&mut session, &mut document, token);
+        }
+        assert_eq!(document, "\u{0995}\u{09BF}\u{09A8}\u{09CD}\u{09A4}\u{09C1}");
+
+        // `দ` `ে` `খ`: the e-kar stays on `দ`.
+        let mut session = styled_session("bijoy-layout", TypingStyle::Modern);
+        let mut document = String::new();
+        for token in ["KeyL", "KeyC", "Shift+KeyJ"] {
+            press(&mut session, &mut document, token);
+        }
+        assert_eq!(document, "\u{09A6}\u{09C7}\u{0996}");
+
+        // `ক` `ৈ` `ক` `ে`: oi-kar and e-kar stay on the consonant they follow.
+        let mut session = styled_session("bijoy-layout", TypingStyle::Modern);
+        let mut document = String::new();
+        for token in ["KeyJ", "Shift+KeyC", "KeyJ", "KeyC"] {
+            press(&mut session, &mut document, token);
+        }
+        assert_eq!(document, "\u{0995}\u{09C8}\u{0995}\u{09C7}");
     }
 
     #[test]

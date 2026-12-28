@@ -47,14 +47,6 @@ fn glyph<'a>(m: &'a Mapping, name: &str) -> &'a str {
     m.glyph(name)
 }
 
-/// Whether `c` is one of the Bengali consonants the reordering rules single out.
-fn is_pure_consonant(c: char) -> bool {
-    matches!(
-        c,
-        '\u{995}'..='\u{9b9}' | '\u{9ce}' | '\u{9dc}' | '\u{9dd}' | '\u{9df}'
-    )
-}
-
 /// `IsVowel`: the independent vowel letters, not the kars.
 fn is_vowel(c: char) -> bool {
     matches!(
@@ -374,55 +366,10 @@ fn replace_numbers(m: &Mapping, text: &str) -> String {
 }
 
 /// `ReArrangeKars`: split o-kar and ou-kar, then move a pre-base kar in front of
-/// the consonant it belongs to.
+/// the consonant cluster it belongs to. The tokenizer and visual-order rules
+/// live in [`crate::syllables`].
 fn rearrange_kars(text: &str) -> String {
-    let mut out = text.replace('\u{9cb}', "\u{9c7}\u{9be}");
-    out = out.replace('\u{9cc}', "\u{9c7}\u{9d7}");
-    if out.is_empty() {
-        return out;
-    }
-
-    let chars: Vec<char> = out.chars().collect();
-    let mut reversed: Vec<char> = Vec::with_capacity(chars.len() + chars.len() / 4);
-    let mut pending: Option<char> = None;
-
-    for index in (0..chars.len()).rev() {
-        let ch = chars[index];
-        if ch == '\u{9c7}' || ch == '\u{9bf}' || ch == '\u{9c8}' {
-            if let Some(held) = pending {
-                reversed.push(held);
-            }
-            pending = Some(ch);
-            continue;
-        }
-        let Some(held) = pending else {
-            reversed.push(ch);
-            continue;
-        };
-        if !is_pure_consonant(ch) && ch != HASANTA && ch != ZWJ && ch != ZWNJ {
-            reversed.push(held);
-            pending = None;
-            reversed.push(ch);
-        } else if ch == HASANTA || ch == ZWJ || ch == ZWNJ {
-            reversed.push(ch);
-        } else if is_pure_consonant(ch) {
-            let before_is_joiner = index > 0
-                && (chars[index - 1] == HASANTA
-                    || chars[index - 1] == ZWJ
-                    || chars[index - 1] == ZWNJ);
-            if before_is_joiner {
-                reversed.push(ch);
-            } else {
-                reversed.push(ch);
-                reversed.push(held);
-                pending = None;
-            }
-        }
-    }
-    if let Some(held) = pending {
-        reversed.push(held);
-    }
-    reversed.into_iter().rev().collect()
+    crate::syllables::rearrange_kars(text)
 }
 
 /// `ReArrangeReph`: move a reph behind the syllable it belongs to.
@@ -506,6 +453,48 @@ fn engine_conjunct_ligatures(m: &Mapping, text: &str) -> String {
     out
 }
 
+/// The e-kar or oi-kar glyph for `word_start`, falling back to the initial form
+/// when the mapping has no medial glyph.
+fn pre_base_kar_glyph<'a>(
+    m: &'a Mapping,
+    word_start: bool,
+    initial: &str,
+    medial: &str,
+) -> &'a str {
+    if word_start {
+        return glyph(m, initial);
+    }
+    let medial_glyph = glyph(m, medial);
+    if medial_glyph.is_empty() {
+        glyph(m, initial)
+    } else {
+        medial_glyph
+    }
+}
+
+/// Whether a kar placed after `before` starts a word.
+fn word_start_after(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|last| matches!(last, ' ' | '\r' | '\n' | '\t'))
+}
+
+/// The ANSI glyph for a held e-kar (`ে`) or oi-kar (`ৈ`) typed after `before`.
+///
+/// The old-style engine renders a held kar on its own at the caret, but the
+/// choice between the initial and medial form still depends on the word before
+/// it.
+#[must_use]
+pub fn convert_pre_base_kar_after(m: &Mapping, kar: char, before: &str) -> String {
+    let word_start = word_start_after(before);
+    match kar {
+        '\u{9c7}' => pre_base_kar_glyph(m, word_start, "A_EKar1", "A_EKar2").to_owned(),
+        '\u{9c8}' => pre_base_kar_glyph(m, word_start, "A_OIKar1", "A_OIKar2").to_owned(),
+        other => other.to_string(),
+    }
+}
+
 /// `ReplaceKarsVowels`: the two forms of the e-kar and oi-kar depend on what is
 /// in front of them, then the remaining kars and the independent vowels.
 fn replace_kars_vowels(m: &Mapping, text: &str) -> String {
@@ -515,12 +504,12 @@ fn replace_kars_vowels(m: &Mapping, text: &str) -> String {
             '\u{9c7}' => {
                 let word_start = out.is_empty()
                     || matches!(out.chars().next_back(), Some(' ' | '\r' | '\n' | '\t'));
-                out.push_str(glyph(m, if word_start { "A_EKar1" } else { "A_EKar2" }));
+                out.push_str(pre_base_kar_glyph(m, word_start, "A_EKar1", "A_EKar2"));
             }
             '\u{9c8}' => {
                 let word_start = out.is_empty()
                     || matches!(out.chars().next_back(), Some(' ' | '\r' | '\n' | '\t'));
-                out.push_str(glyph(m, if word_start { "A_OIKar1" } else { "A_OIKar2" }));
+                out.push_str(pre_base_kar_glyph(m, word_start, "A_OIKar1", "A_OIKar2"));
             }
             other => out.push(other),
         }

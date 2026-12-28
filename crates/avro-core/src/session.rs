@@ -604,6 +604,8 @@ impl Session {
             let mut engine = ActiveEngine::build(&next);
             engine.configure(&next);
             self.engine = engine;
+        } else {
+            self.engine.configure(&next);
         }
         self.state = next;
         Ok(())

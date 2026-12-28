@@ -299,6 +299,12 @@ fn write_config(
     let next_version = avro_ipc::next_version(avro_ipc::current_version().max(previous_version));
     config.config_version = next_version;
     root.insert(
+        String::from(ANSI_ENCODING_KEY),
+        json!(avro_config::ansi_mappings::canonical_ansi_encoding(
+            &config.output.ansi_encoding
+        )),
+    );
+    root.insert(
         String::from(CONFIG_KEY),
         serde_json::to_value(config).map_err(io::Error::other)?,
     );
@@ -1352,6 +1358,16 @@ pub(crate) mod tests {
         let mut expected = everything_changed();
         expected.ansi_encoding = labels[chosen].clone();
         assert_eq!(load(&path), expected);
+
+        // A selection from either place keeps the Tools menu label, the
+        // dialog record and the typed config on the same encoding.
+        let root: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(root["ansi_encoding"], json!(labels[chosen]));
+        assert_eq!(root["dialog"]["ansi_encoding"], json!(labels[chosen]));
+        assert_eq!(
+            root["config"]["output"]["ansi_encoding"],
+            json!(labels[chosen])
+        );
 
         // An old numeric value selects the compiled Default fallback.
         fs::write(&path, r#"{"ansi_encoding": 99}"#).unwrap();
