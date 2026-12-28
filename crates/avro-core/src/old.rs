@@ -74,6 +74,8 @@ struct Core {
     mode: OutputMode,
     /// The ANSI mapping the session types with (R-D21).
     mapping: AnsiMapping,
+    /// Stateful converter for the live word (toggle state).
+    converter: avro_ansi::delphi::Converter,
     word: Word,
     /// What was on screen before the current keystroke (`PrevBanglaT`).
     previous: String,
@@ -160,6 +162,7 @@ impl Core {
         self.word.reset();
         self.previous.clear();
         self.clear_ink();
+        self.converter.reset();
     }
 
     /// Forgets everything this session typed. Shared by [`Engine::reset`] and
@@ -171,6 +174,7 @@ impl Core {
         self.ansi_mirror.clear();
         self.committed.clear();
         self.pending_host_chars = 0;
+        self.converter.reset();
     }
 
     /// Installs an ANSI mapping (R-D21).
@@ -181,6 +185,7 @@ impl Core {
     /// the screen does not have, and the next diff would then erase nothing
     /// and leave the old version's text behind.
     fn install_mapping(&mut self, mapping: AnsiMapping) {
+        self.converter = avro_ansi::delphi::Converter::new(mapping.mapping().clone());
         self.mapping = mapping;
         self.reset_session();
     }
@@ -355,7 +360,7 @@ impl Core {
     fn finish(&mut self) -> Edit {
         let new = std::mem::take(&mut self.word.shown);
         let edit = if self.mode == OutputMode::Ansi {
-            let after = self.mapping.convert(&new);
+            let after = self.converter.convert(&new);
             let edit = diff(&self.ansi_mirror, &after);
             self.ansi_mirror = after;
             edit
@@ -387,7 +392,8 @@ impl Core {
                         self.press_glyphs.pop();
                     }
                 }
-                let after = self.ansi_splice(&self.mapping.convert(&self.word.shown));
+                let conv = self.converter.convert(&self.word.shown);
+                let after = self.ansi_splice(&conv);
                 let edit = diff(&old_mirror, &after);
                 self.ansi_mirror = after;
                 edit
@@ -441,7 +447,7 @@ impl Core {
                     }
                 }
                 // No ink of our own behind the caret: the buffer decides.
-                let after = self.mapping.convert(&self.word.shown);
+                let after = self.converter.convert(&self.word.shown);
                 let edit = diff(&self.ansi_mirror, &after);
                 self.clear_run();
                 self.ansi_mirror = after;
@@ -526,9 +532,8 @@ impl Core {
             }
 
             let erase: u32 = if self.mode == OutputMode::Ansi {
-                self.ansi_splice(&self.mapping.convert(&self.word.shown))
-                    .encode_utf16()
-                    .count() as u32
+                let conv = self.converter.convert(&self.word.shown);
+                self.ansi_splice(&conv).encode_utf16().count() as u32
             } else {
                 self.word
                     .shown
@@ -565,7 +570,7 @@ impl Core {
                 let erase = self.mapping.convert(&tail).encode_utf16().count() as u32;
                 let insert = self.mapping.convert(&String::from(saved));
                 self.previous = self.word.shown.clone();
-                self.ansi_mirror = self.mapping.convert(&self.word.shown);
+                self.ansi_mirror = self.converter.convert(&self.word.shown);
                 return Edit::replace(erase, insert);
             }
             return self.finish();
@@ -608,6 +613,10 @@ impl Core {
                     self.word.backspace(chars.len() - keep);
                     self.previous = self.word.shown.clone();
                     self.ansi_mirror = ansi;
+                    // Keep the stateful converter in sync with the surviving
+                    // word, so a backspace that removes a toggleable kar flips
+                    // the toggle for an immediate retype (AnsiVisualPop path).
+                    let _ = self.converter.convert(&self.word.shown);
                     if self.presses.is_empty() {
                         self.clear_run();
                     }
@@ -990,7 +999,7 @@ impl Core {
         };
         let had_ink = self.mode == OutputMode::Ansi
             && !run.is_empty()
-            && self.ansi_mirror != self.mapping.convert(&self.word.shown);
+            && self.ansi_mirror != self.converter.convert(&self.word.shown);
         let binds = single_char(key).is_some_and(is_pure_consonant);
 
         let (emit, forget) = self.dispatch(event.vk, key);

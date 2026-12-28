@@ -68,6 +68,8 @@ struct Core {
     mode: OutputMode,
     /// The ANSI mapping the session types with (R-D21).
     mapping: AnsiMapping,
+    /// Stateful converter for the live word (toggle state).
+    converter: avro_ansi::delphi::Converter,
     word: Word,
     /// What was on screen before the current keystroke (`PrevBanglaT`).
     previous: String,
@@ -190,6 +192,7 @@ impl Core {
         self.word.reset();
         self.pending_pre_kar = None;
         self.ansi_screen.clear();
+        self.converter.reset();
     }
 
     /// Forgets everything this session typed; see [`Engine::reset`].
@@ -206,6 +209,7 @@ impl Core {
     /// text on screen, so keeping a word typed under the old table would diff
     /// against glyphs the new one never put there.
     fn install_mapping(&mut self, mapping: AnsiMapping) {
+        self.converter = avro_ansi::delphi::Converter::new(mapping.mapping().clone());
         self.mapping = mapping;
         self.reset_session();
     }
@@ -235,7 +239,7 @@ impl Core {
     /// A held pre-base kar sits at the caret — after the converted text that
     /// precedes it — instead of being reordered backwards over the consonant
     /// typed before it, which is the one ANSI typing exception.
-    fn ansi_render(&self, word: &str) -> String {
+    fn ansi_render(&mut self, word: &str) -> String {
         if let Some(kar) = self.pending_pre_kar
             && word.ends_with(kar)
         {
@@ -246,7 +250,7 @@ impl Core {
                 self.mapping.convert(&kar.to_string())
             )
         } else {
-            self.mapping.convert(word)
+            self.converter.convert(word)
         }
     }
 
@@ -391,7 +395,7 @@ impl Core {
                 self.word.shown.push(saved);
                 self.word.push(&String::from(saved));
                 self.previous = self.word.shown.clone();
-                self.ansi_screen = self.mapping.convert(&self.word.shown);
+                self.ansi_screen = self.converter.convert(&self.word.shown);
                 return Edit::replace(erase, insert);
             }
             self.word.backspace(3);

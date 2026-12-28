@@ -70,7 +70,7 @@ fn local_mapping_dirs() -> Vec<PathBuf> {
         dirs.push(root);
     }
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/ansi_mappings"));
-    dirs.push(PathBuf::from(r"C:\Users\rasel\Desktop\Avro-Dev\assets"));
+    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
     dirs
 }
 

@@ -6,12 +6,15 @@
 //! files live in the app's `assets` folder, and each one holds the registered
 //! glyphs plus the replacement lists the conversion stages apply.
 //!
-//! This module parses the parts of that format the port's stages read today:
-//! `Constants` (every `A_…` name and the ANSI text it stands for) and the three
-//! replacement lists `PreReplacements`, `FullFormReplacements` and
-//! `PostReplacements`. Section values are written in the format's own notation:
-//! `#$09E6` is a code point, `#{A_UKar1}` is another constant, and anything
-//! else stands for itself.
+//! This module parses every section of that format: `Constants` (every `A_…`
+//! name and the ANSI text it stands for), the three replacement lists
+//! `PreReplacements`, `FullFormReplacements` and `PostReplacements`, the vowel,
+//! r-phala and consonant-group rules (`VowelRules`, `RfolaRules`,
+//! `ConsonantGroups`, `RaPhalaGroups`), `KarCorrections` and
+//! `GroupKarCorrections`. `plan.md` maps each one to the stage that runs it.
+//! Section values are written in the format's own notation: `#$09E6` is a code
+//! point, `#{A_UKar1}` is another constant, and anything else stands for
+//! itself.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -84,6 +87,12 @@ pub struct VowelRule {
     pub kar: String,
     /// The form with no matching consonant in front of it.
     pub default: String,
+    /// The rule-level `toggle` value. Only `backspace` enables a backspace
+    /// toggle; a single-shot conversion has no toggle state, so this is kept
+    /// for schema completeness and the mapping's own `toggle` decides.
+    pub toggle: String,
+    /// `true` when `toggle` is `"backspace"`.
+    pub toggle_backspace: bool,
     /// The forms the cluster picks.
     pub mappings: Vec<VowelMapping>,
 }
@@ -104,6 +113,25 @@ pub struct RfolaRule {
     pub context_group: String,
     /// The glyph the context variant picks.
     pub context_value: String,
+    /// The `contextReplaceLen` field. Delphi parses it and never reads it
+    /// (`MatchRfola` takes `0` for the context match), so the port keeps the
+    /// value but behaves the same way.
+    pub context_replace_len: usize,
+}
+
+/// One `GroupKarCorrections` entry: a `RaPhalaGroups` group whose members change
+/// the kar that follows them (or precedes them).
+///
+/// The parser expands every row into the post-replacement list, the way
+/// `LoadAnsiMappingFromJSON` appends to `CustomPostReplacements`.
+#[derive(Debug, Clone, Default)]
+pub struct GroupKarCorrection {
+    /// The `RaPhalaGroups` group whose members are rewritten.
+    pub group: String,
+    /// The kar the member is followed by.
+    pub from: String,
+    /// The kar it becomes.
+    pub to: String,
 }
 
 /// One `KarCorrections` entry: a glyph and the kar after it that it changes.
@@ -136,6 +164,9 @@ pub struct Mapping {
     pub rfola_rules: Vec<RfolaRule>,
     /// `KarCorrections`: the post-pass kar fixes.
     pub kar_corrections: Vec<KarCorrection>,
+    /// `GroupKarCorrections`: the group-wide kar fixes, in file order. Their
+    /// expanded pairs are already part of `post_replacements`.
+    pub group_kar_corrections: Vec<GroupKarCorrection>,
     /// `RaPhalaGroups`: group name → ANSI glyph texts.
     pub ansi_groups: HashMap<String, Vec<String>>,
     /// `ConsonantGroups`: group name → Unicode cluster texts.
@@ -368,7 +399,59 @@ impl Mapping {
         mapping.kar_corrections = kar_corrections(&doc, &mapping);
         mapping.ansi_groups = groups(&doc, "RaPhalaGroups", &mapping);
         mapping.consonant_groups = groups(&doc, "ConsonantGroups", &mapping);
+        // The expansion reads `RaPhalaGroups`, so it runs after the groups are
+        // parsed; Delphi does the same while it walks the document.
+        mapping.expand_group_kar_corrections(&doc);
         Ok(mapping)
+    }
+
+    /// Parses `GroupKarCorrections` and appends its expanded pairs to
+    /// `post_replacements`.
+    ///
+    /// Every `{group, from, to}` row rewrites each member of the
+    /// `RaPhalaGroups` group twice: `member + from → member + to` and
+    /// `from + member → to + member`, because `FinalTouch` swaps the kar and
+    /// the r-phala glyph. Rows naming a group the document does not define add
+    /// nothing to the pipeline (Delphi still records them, and so does this).
+    fn expand_group_kar_corrections(&mut self, doc: &Value) {
+        let Some(rows) = doc.get("GroupKarCorrections").and_then(Value::as_array) else {
+            return;
+        };
+        for row in rows {
+            let text = |field: &str| {
+                row.get(field)
+                    .and_then(Value::as_str)
+                    .map(|raw| decode(raw, &self.constants))
+                    .unwrap_or_default()
+            };
+            let correction = GroupKarCorrection {
+                group: text("group"),
+                from: text("from"),
+                to: text("to"),
+            };
+            let members = self
+                .ansi_groups
+                .get(&correction.group)
+                .cloned()
+                .unwrap_or_default();
+            for member in members {
+                for (key, value) in [
+                    (
+                        format!("{member}{}", correction.from),
+                        format!("{member}{}", correction.to),
+                    ),
+                    (
+                        format!("{}{member}", correction.from),
+                        format!("{}{member}", correction.to),
+                    ),
+                ] {
+                    if !key.is_empty() && key != value {
+                        self.post_replacements.push((key, value));
+                    }
+                }
+            }
+            self.group_kar_corrections.push(correction);
+        }
     }
 }
 
@@ -458,6 +541,8 @@ fn vowel_rules(doc: &Value, mapping: &Mapping) -> Vec<VowelRule> {
         .map(|(kar, rule)| VowelRule {
             kar: decode(kar, &mapping.constants),
             default: text(rule, "default"),
+            toggle: text(rule, "toggle"),
+            toggle_backspace: text(rule, "toggle") == "backspace",
             mappings: rule
                 .get("mappings")
                 .and_then(Value::as_array)
@@ -510,6 +595,10 @@ fn rfola_rules(doc: &Value, mapping: &Mapping) -> Vec<RfolaRule> {
                     .map_or(2, |len| len as usize),
                 context_group: text("contextGroup"),
                 context_value: text("contextValue"),
+                context_replace_len: row
+                    .get("contextReplaceLen")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |len| len as usize),
             }
         })
         .collect()

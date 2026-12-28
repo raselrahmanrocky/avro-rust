@@ -6,15 +6,22 @@
 //! `tests/delphi_converter.rs` holds it to the bytes the real converter returned
 //! for 238 captured strings.
 //!
-//! What is **not** here is what the shipped converter does not do with no
-//! mapping file loaded: `VowelRules` and `RfolaRules` are loaded from a JSON
-//! mapping (`VowelRules := nil` in `ResetAnsiToDefaults`), so the vowel-rule
-//! passes are no-ops and the r-phala falls back to its hard-coded glyph choice.
-//! The [toggle state](https://) that a mapping file turns on is therefore not
-//! ported; the default table is complete.
+//! Every rule section of a mapping file is live here: `VowelRules` (the pre,
+//! main and post kar passes), `ConsonantGroups` and `RaPhalaGroups` (the group
+//! match), `RfolaRules` (the r-phala choice with its half-form and context
+//! variants), the full-form lists, `KarCorrections` and the post replacements
+//! the `GroupKarCorrections` rows expand into. With the built-in table those
+//! sections are empty, so the passes are no-ops and the r-phala falls back to
+//! its hard-coded glyph choice, exactly as the shipped default does.
+//! A backspace toggle needs interactive state; a single-shot conversion has
+//! none, so a toggle mapping resolves to its main `value`.
+//!
+//! `plan.md` maps each section to the stage below.
 //!
 //! Every stage is a pass over the whole string, the way `ReplaceStr` works in
 //! the Pascal: global, left to right, never overlapping.
+
+use std::collections::HashMap;
 
 use crate::mapping::{Mapping, VowelMapping, VowelRule, has_hasanta_before};
 
@@ -102,10 +109,10 @@ fn baseline_right(m: &Mapping, c: char) -> bool {
 
 /// `ApplyVowelKars`: the three post-base kars get their held-names first form
 /// (the vowel rules that would pick another are empty in the default table).
-fn apply_vowel_kars(m: &Mapping, text: &str) -> String {
+fn apply_vowel_kars(m: &Mapping, text: &str, toggles: &HashMap<String, bool>) -> String {
     let mut out = text.to_owned();
     if !m.vowel_rules.is_empty() {
-        out = apply_vowel_pass(m, &out, "");
+        out = apply_vowel_pass(m, &out, "", toggles);
     }
     for (kar, name) in [
         ('\u{9c1}', "A_UKar1"),
@@ -118,29 +125,51 @@ fn apply_vowel_kars(m: &Mapping, text: &str) -> String {
 }
 
 /// `ApplyRuleForKar` over the three post-base kars, for one phase.
-fn apply_vowel_pass(m: &Mapping, text: &str, phase: &str) -> String {
+fn apply_vowel_pass(
+    m: &Mapping,
+    text: &str,
+    phase: &str,
+    toggles: &HashMap<String, bool>,
+) -> String {
     let mut out = text.to_owned();
     for kar in ['\u{9c1}', '\u{9c2}', '\u{9c3}'] {
         let Some(rule) = m.vowel_rule(kar) else {
             continue;
         };
-        out = apply_rule_for_kar(m, &out, rule, phase);
+        out = apply_rule_for_kar(m, &out, rule, phase, toggles);
     }
     out
 }
 
 /// The form one kar takes at `kar_pos`: the mapping the cluster picks, or the
 /// rule's default when nothing matches or the mapping belongs to another phase.
-fn resolve_kar(m: &Mapping, out: &[char], kar_pos: usize, rule: &VowelRule, phase: &str) -> String {
-    let Some((_len, hit)) = find_best_cluster(m, out, kar_pos, rule) else {
+fn resolve_kar(
+    m: &Mapping,
+    out: &[char],
+    kar_pos: usize,
+    rule: &VowelRule,
+    phase: &str,
+    occurrence: usize,
+    toggles: &HashMap<String, bool>,
+) -> String {
+    let Some((len, hit)) = find_best_cluster(m, out, kar_pos, rule) else {
         return rule.default.clone();
     };
     if !phase.is_empty() && !hit.process.is_empty() && hit.process != phase {
         return rule.default.clone();
     }
-    // A backspace toggle needs the interactive toggle state; a single
-    // conversion has none, so the main form is the one selected.
-    hit.value.clone()
+    let use_alt = if hit.toggle_backspace {
+        let cluster: String = out[kar_pos - len..kar_pos].iter().collect();
+        let key = format!("{}|{}|{}", cluster, rule.kar, occurrence);
+        toggles.get(&key).copied().unwrap_or(false)
+    } else {
+        false
+    };
+    if use_alt && !hit.alt.is_empty() {
+        hit.alt.clone()
+    } else {
+        hit.value.clone()
+    }
 }
 
 /// `FindBestClusterMatch`: the longest cluster a rule knows, ending at the kar.
@@ -173,7 +202,7 @@ fn find_best_cluster<'a>(
         let mut len = 0;
         if consonants.len() == 1
             && preceding == consonants[0]
-            && !has_hasanta_before(text, context_end)
+            && !has_hasanta_before(text, kar_pos - 1)
         {
             len = 1;
         } else {
@@ -191,7 +220,13 @@ fn find_best_cluster<'a>(
 
 /// `ApplyRuleForKar`: one kar, left to right, each occurrence resolved against
 /// the text built so far.
-fn apply_rule_for_kar(m: &Mapping, text: &str, rule: &VowelRule, phase: &str) -> String {
+fn apply_rule_for_kar(
+    m: &Mapping,
+    text: &str,
+    rule: &VowelRule,
+    phase: &str,
+    toggles: &HashMap<String, bool>,
+) -> String {
     // The post pass revisits the glyph the main pass emitted, so it searches
     // for the rule's default form instead of the kar itself.
     let search = if phase == "post" {
@@ -205,9 +240,11 @@ fn apply_rule_for_kar(m: &Mapping, text: &str, rule: &VowelRule, phase: &str) ->
 
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<char> = Vec::with_capacity(chars.len() + 8);
+    let mut occurrence = 0usize;
     for ch in chars {
         if ch == search {
-            out.extend(resolve_kar(m, &out, out.len(), rule, phase).chars());
+            occurrence += 1;
+            out.extend(resolve_kar(m, &out, out.len(), rule, phase, occurrence, toggles).chars());
         } else {
             out.push(ch);
         }
@@ -239,7 +276,9 @@ fn replacement_rows(m: &Mapping) -> Vec<(String, String)> {
     rows
 }
 
-/// The same rows whose key ends in a u/u-u/rri kar: applied before the vowels.
+/// `ApplyKarInclusiveFullForms`'s list: the rows whose key ends in a
+/// u/u-u/rri kar, longest key first. They run before the vowel pass and are
+/// **not** part of `ReplaceFullForms`.
 fn kar_rows(rows: &[(String, String)]) -> Vec<(String, String)> {
     let mut kar: Vec<(String, String)> = rows
         .iter()
@@ -252,6 +291,19 @@ fn kar_rows(rows: &[(String, String)]) -> Vec<(String, String)> {
         .collect();
     kar.sort_by_key(|row| std::cmp::Reverse(row.0.chars().count()));
     kar
+}
+
+/// `ActiveReplacements`: every row that is not kar-inclusive. `ReplaceFullForms`
+/// runs this list only; the kar-ending rows belong to the earlier pass.
+fn active_rows(rows: &[(String, String)]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|(bengali, _)| {
+            !(bengali.ends_with('\u{9c1}')
+                || bengali.ends_with('\u{9c2}')
+                || bengali.ends_with('\u{9c3}'))
+        })
+        .cloned()
+        .collect()
 }
 
 fn apply<'a>(text: &str, rows: impl IntoIterator<Item = &'a (String, String)>) -> String {
@@ -427,10 +479,10 @@ fn rearrange_reph(m: &Mapping, text: &str) -> String {
     out
 }
 
-/// `ReplaceFullForms`.
+/// `ReplaceFullForms` over `ActiveReplacements` (the non-kar rows).
 fn replace_full_forms(m: &Mapping, text: &str) -> String {
     let rows = replacement_rows(m);
-    apply(text, &rows)
+    apply(text, &active_rows(&rows))
 }
 
 /// The precomposed conjunct glyphs the engine path always applies.
@@ -554,6 +606,24 @@ fn match_tail_group(m: &Mapping, out: &[char], group: &str) -> usize {
     best
 }
 
+/// `CharInGroup`: whether one glyph is a member of a group, in either map.
+/// The name `default` always matches and the empty name never does, as in
+/// Delphi.
+fn char_in_group(m: &Mapping, ch: char, group: &str) -> bool {
+    if group.is_empty() {
+        return false;
+    }
+    if group == "default" {
+        return true;
+    }
+    let glyph = ch.to_string();
+    let member = |map: &HashMap<String, Vec<String>>| {
+        map.get(group)
+            .is_some_and(|entries| entries.contains(&glyph))
+    };
+    member(&m.ansi_groups) || member(&m.consonant_groups)
+}
+
 /// `MatchRfola` over the file's `RfolaRules`: the first rule whose consonant
 /// group ends the output picks the glyph (and the context group can pick the
 /// variant). `None` leaves the fallback table in charge.
@@ -568,15 +638,12 @@ fn rfola_rule(
         if match_tail_group(m, out, &rule.consonants) == 0 {
             continue;
         }
-        if !rule.context_group.is_empty() && half_form && third != '\0' {
-            let third = third.to_string();
-            let in_group = m
-                .consonant_groups
-                .get(&rule.context_group)
-                .is_some_and(|entries| entries.iter().any(|entry| entry.contains(&third)));
-            if in_group {
-                return Some((rule.context_value.clone(), 0));
-            }
+        if !rule.context_group.is_empty()
+            && half_form
+            && third != '\0'
+            && char_in_group(m, third, &rule.context_group)
+        {
+            return Some((rule.context_value.clone(), 0));
         }
         if rule.replace_len > 2 {
             let value = if half_form && !rule.half_value.is_empty() {
@@ -631,6 +698,18 @@ fn r_fola_glyph(m: &Mapping, prev: char, third: char, half_form: bool) -> (&str,
         (glyph(m, "A_RFola_2"), 0)
     } else {
         (glyph(m, "A_RFola_1"), 0)
+    }
+}
+
+/// Runs `stage` with a trailing hasanta removed, then puts it back.
+fn with_trailing_hasanta_held(text: &str, stage: impl Fn(&str) -> String) -> String {
+    match text.strip_suffix(HASANTA) {
+        Some(head) => {
+            let mut out = stage(head);
+            out.push(HASANTA);
+            out
+        }
+        None => stage(text),
     }
 }
 
@@ -951,7 +1030,7 @@ pub fn convert(text: &str) -> String {
 /// `TUnicodeToBijoy2000.Convert` with a loaded mapping file.
 #[must_use]
 pub fn convert_with(m: &Mapping, text: &str) -> String {
-    convert_stages(m, text, true)
+    convert_stages(m, text, true, &HashMap::new())
 }
 
 /// The conversion the layout engines actually perform, not the converter
@@ -976,12 +1055,17 @@ pub fn convert_engine(text: &str) -> String {
 /// what the built-in captures show (ক্ত is `K—` there and `³` under V1).
 #[must_use]
 pub fn convert_engine_with(m: &Mapping, text: &str) -> String {
-    convert_stages(m, text, m.has_file_tables())
+    convert_stages(m, text, m.has_file_tables(), &HashMap::new())
 }
 
 /// The shared pipeline. prepared selects the two table-driven full-form
 /// stages that only a converter dialog configures.
-fn convert_stages(m: &Mapping, text: &str, prepared: bool) -> String {
+fn convert_stages(
+    m: &Mapping,
+    text: &str,
+    prepared: bool,
+    toggles: &HashMap<String, bool>,
+) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -993,24 +1077,182 @@ fn convert_stages(m: &Mapping, text: &str, prepared: bool) -> String {
         prepared_text
     };
     // Phase A: the `pre` vowel rules run on raw Unicode, before de-normalising.
-    out = apply_vowel_pass(m, &out, "pre");
+    out = apply_vowel_pass(m, &out, "pre", toggles);
     out = de_normalize(&out);
     out = replace_numbers(m, &out);
     out = rearrange_kars(&out);
     out = rearrange_reph(m, &out);
-    out = apply_vowel_kars(m, &out);
+    out = apply_vowel_kars(m, &out, toggles);
     if prepared {
         out = replace_full_forms(m, &out);
     }
     out = replace_kars_vowels(m, &out);
     out = engine_conjunct_ligatures(m, &out);
     out = r_fola_z_fola_hasanta(m, &out);
-    out = first_half_forms(m, &out);
+    // The trailing hasanta is held back while the half forms are chosen, so a
+    // word that ends in `্` keeps its `&` instead of a half form of the letter
+    // before it (`Convert`'s flicker-free protection).
+    out = with_trailing_hasanta_held(&out, |text| first_half_forms(m, text));
     out = second_half_forms(m, &out);
     out = consonants(m, &out);
     // Phase B: the `post` vowel rules revisit the glyphs the main pass emitted.
-    out = apply_vowel_pass(m, &out, "post");
+    out = apply_vowel_pass(m, &out, "post", toggles);
     out = final_touch(m, &out);
     // `CustomPostReplacements`: the mapping's own last pass.
     apply(&out, &m.post_replacements)
+}
+
+/// `FindMappingToggle`: the best mapping for the consonant part, used by the
+/// toggle-state stage. Returns whether that mapping (or the rule) is a
+/// backspace-toggle and the matched cluster.
+fn find_mapping_toggle(m: &Mapping, rule: &VowelRule, consonant_part: &str) -> (bool, String) {
+    let mut map_toggle = rule.toggle_backspace;
+    if consonant_part.is_empty() {
+        return (map_toggle, String::new());
+    }
+    // Strip a trailing z-phala.
+    let chars: Vec<char> = consonant_part.chars().collect();
+    let mut actual = consonant_part.to_string();
+    let mut len = chars.len();
+    if len >= 2 && chars[len - 1] == '\u{9af}' && chars[len - 2] == '\u{9cd}' {
+        actual = chars[..len - 2].iter().collect();
+        len -= 2;
+    }
+    if actual.is_empty() {
+        return (map_toggle, String::new());
+    }
+    let actual_chars: Vec<char> = actual.chars().collect();
+    let last_c = actual_chars[len - 1];
+
+    let mut best_len = 0usize;
+    let mut best_toggle = rule.toggle_backspace;
+    let mut best_cluster = String::new();
+
+    for mapping in &rule.mappings {
+        let consonants: Vec<char> = mapping.consonants.chars().collect();
+        if consonants.is_empty() {
+            continue;
+        }
+        let mut match_len = 0;
+        // Direct match.
+        if consonants.len() == 1
+            && last_c == consonants[0]
+            && !has_hasanta_before(&actual_chars, len)
+        {
+            match_len = if mapping.match_mode == 1 {
+                1
+            } else {
+                consonants.len()
+            };
+        } else {
+            let found = m.group_match_len(&actual_chars, len - 1, &mapping.consonants);
+            if found > 0 {
+                match_len = if mapping.match_mode == 1 { 1 } else { found };
+            }
+        }
+        if match_len > best_len {
+            best_len = match_len;
+            best_toggle = mapping.toggle_backspace;
+            best_cluster = actual_chars[len - match_len..len].iter().collect();
+        }
+    }
+    if best_len > 0 {
+        map_toggle = best_toggle;
+    } else {
+        // no match: keep rule-level toggle but no cluster
+        best_cluster.clear();
+    }
+    (map_toggle, best_cluster)
+}
+
+fn count_occurrences(needle: &str, haystack: &str) -> usize {
+    if needle.is_empty() || haystack.is_empty() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut pos = 0;
+    while let Some(idx) = haystack[pos..].find(needle) {
+        count += 1;
+        pos += idx + needle.len();
+    }
+    count
+}
+
+/// Stateful converter mirroring `TUnicodeToBijoy2000`: keeps `fLastUniText`
+/// and `fToggleStates` across calls so a backspace toggle flips the kar form.
+#[derive(Debug, Clone)]
+pub struct Converter {
+    mapping: Mapping,
+    last_uni_text: String,
+    toggle_states: HashMap<String, bool>,
+}
+
+impl Converter {
+    /// Wraps `m` with empty toggle state.
+    pub fn new(m: Mapping) -> Self {
+        Self {
+            mapping: m,
+            last_uni_text: String::new(),
+            toggle_states: HashMap::new(),
+        }
+    }
+
+    /// The wrapped mapping.
+    pub fn mapping(&self) -> &Mapping {
+        &self.mapping
+    }
+
+    /// Clears the toggle state and the remembered text.
+    pub fn reset(&mut self) {
+        self.last_uni_text.clear();
+        self.toggle_states.clear();
+    }
+
+    /// Converts `text` to ANSI, updating the toggle state.
+    pub fn convert(&mut self, text: &str) -> String {
+        if text.is_empty() {
+            self.toggle_states.clear();
+            self.last_uni_text.clear();
+            return String::new();
+        }
+        if text.contains(' ') {
+            self.toggle_states.clear();
+        }
+        if !self.last_uni_text.is_empty() {
+            for rule in &self.mapping.vowel_rules {
+                if !rule.toggle_backspace && !rule.mappings.iter().any(|m| m.toggle_backspace) {
+                    continue;
+                }
+                let kar_str = rule.kar.clone();
+                let consonant_part = text.to_string();
+                if self.last_uni_text.chars().count()
+                    == text.chars().count() + rule.kar.chars().count()
+                    && self.last_uni_text.starts_with(&consonant_part)
+                    && self.last_uni_text[consonant_part.len()..] == kar_str
+                {
+                    let (map_toggle, matched_cluster) =
+                        find_mapping_toggle(&self.mapping, rule, &consonant_part);
+                    if map_toggle {
+                        let occ = count_occurrences(&rule.kar, &self.last_uni_text);
+                        let key = format!("{}|{}|{}", matched_cluster, rule.kar, occ);
+                        let current = self.toggle_states.get(&key).copied().unwrap_or(false);
+                        self.toggle_states.insert(key, !current);
+                    }
+                }
+            }
+        }
+        self.last_uni_text = text.to_string();
+        convert_stages(
+            &self.mapping,
+            text,
+            self.mapping.has_file_tables(),
+            &self.toggle_states,
+        )
+    }
+}
+
+impl Default for Converter {
+    fn default() -> Self {
+        Self::new(Mapping::builtin().clone())
+    }
 }

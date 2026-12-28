@@ -10,7 +10,8 @@
 //! name, in the file's own `#$XXXX` / `#{A_Name}` notation), the three
 //! replacement lists (`PreReplacements`, `FullFormReplacements`,
 //! `PostReplacements`), `VowelRules`, `ConsonantGroups`, `RaPhalaGroups`,
-//! `RfolaRules`, `GroupKarCorrections` and `KarCorrections`. A document whose
+//! `RfolaRules`, `KarCorrections` and `GroupKarCorrections`. `plan.md` maps each
+//! section to the stage that runs it. A document whose
 //! notation does not resolve — an unknown `#{Macro}` or a malformed `#$XXXX` —
 //! is refused instead of silently producing garbage glyphs.
 //!
@@ -111,6 +112,10 @@ pub struct VowelRuleConfig {
     pub kar: String,
     /// The form with no matching consonant in front of it.
     pub default: String,
+    /// The rule-level `toggle` value.
+    pub toggle: String,
+    /// `true` when `toggle` is `"backspace"`.
+    pub toggle_backspace: bool,
     /// The forms the cluster picks.
     pub mappings: Vec<VowelMappingConfig>,
 }
@@ -151,6 +156,23 @@ pub struct KarCorrection {
     pub to: String,
 }
 
+/// One `GroupKarCorrections` entry: a `RaPhalaGroups` group whose members
+/// change the kar next to them.
+///
+/// The row is applied as post replacements, once per group member and in both
+/// orders (`member + from` and `from + member`), exactly as
+/// `LoadAnsiMappingFromJSON` expands it. The pipeline holds those expansions;
+/// this type is the document's own view of the row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupKarCorrection {
+    /// The `RaPhalaGroups` group that supplies the members.
+    pub group: String,
+    /// The kar the member is followed by.
+    pub from: String,
+    /// The kar it becomes.
+    pub to: String,
+}
+
 /// A parsed ANSI encoding definition.
 ///
 /// The public fields are the typed document the task's schema names; the
@@ -178,6 +200,9 @@ pub struct AnsiEncodingDefinition {
     pub rfola_rules: Vec<RfolaRule>,
     /// `KarCorrections`: the post-pass kar fixes.
     pub kar_corrections: Vec<KarCorrection>,
+    /// `GroupKarCorrections`: the group-wide kar fixes, expanded into the
+    /// post-replacement list the pipeline runs.
+    pub group_kar_corrections: Vec<GroupKarCorrection>,
     /// The converter's tables for this document.
     mapping: Mapping,
 }
@@ -331,6 +356,7 @@ pub fn load_encoding_from_json(json: &str) -> Result<AnsiEncodingDefinition, Ans
         },
         rfola_rules: rfola_rules(&doc, known)?,
         kar_corrections: kar_corrections(&doc, known)?,
+        group_kar_corrections: group_kar_corrections(&doc, known)?,
         mapping,
     })
 }
@@ -484,6 +510,8 @@ fn vowel_rules(
                 VowelRuleConfig {
                     kar,
                     default: text(rule, "default")?,
+                    toggle: text(rule, "toggle")?,
+                    toggle_backspace: text(rule, "toggle")? == "backspace",
                     mappings,
                 },
             ))
@@ -542,6 +570,32 @@ fn kar_corrections(
             };
             Ok(KarCorrection {
                 char_str: text("char")?,
+                from: text("from")?,
+                to: text("to")?,
+            })
+        })
+        .collect()
+}
+
+/// `GroupKarCorrections`: `{ "group": …, "from": …, "to": … }` rows.
+fn group_kar_corrections(
+    doc: &Value,
+    known: &[crate::mapping::Constant],
+) -> Result<Vec<GroupKarCorrection>, AnsiLoadError> {
+    let Some(rows) = doc.get("GroupKarCorrections").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    rows.iter()
+        .map(|row| {
+            let text = |field: &str| -> Result<String, AnsiLoadError> {
+                row.get(field)
+                    .and_then(Value::as_str)
+                    .map(|raw| decode_checked(raw, known))
+                    .transpose()
+                    .map(|decoded| decoded.unwrap_or_default())
+            };
+            Ok(GroupKarCorrection {
+                group: text("group")?,
                 from: text("from")?,
                 to: text("to")?,
             })

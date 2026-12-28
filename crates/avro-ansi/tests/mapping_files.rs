@@ -87,10 +87,14 @@ fn a_mapping_file_that_is_not_one_is_an_error() {
 /// The app's `assets` directory, from `AVRO_ASSETS` (set it to the checkout's
 /// `assets` folder) or the historical default.
 fn assets_directory() -> std::path::PathBuf {
-    std::env::var_os("AVRO_ASSETS").map_or_else(
-        || std::path::PathBuf::from(r"C:\Users\rasel\Desktop\Avro-Dev\assets"),
-        std::path::PathBuf::from,
-    )
+    if let Some(dir) = std::env::var_os("AVRO_ASSETS") {
+        let root = std::path::PathBuf::from(dir);
+        if root.join("ansi_mappings").is_dir() {
+            return root.join("ansi_mappings");
+        }
+        return root;
+    }
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/ansi_mappings")
 }
 
 #[test]

@@ -34,9 +34,10 @@ mod fallback_data;
 pub mod mapping;
 
 pub use encoding::{
-    AnsiEncodingDefinition, AnsiLoadError, Constant, DEFAULT_ENCODING, KarCorrection, Metadata,
-    RaPhalaGroups, ReplacementRule, RfolaRule, VowelMappingConfig, VowelRuleConfig,
-    fallback_encoding, is_default_encoding, load_ansi_encoding_from_path, load_encoding_from_json,
+    AnsiEncodingDefinition, AnsiLoadError, Constant, DEFAULT_ENCODING, GroupKarCorrection,
+    KarCorrection, Metadata, RaPhalaGroups, ReplacementRule, RfolaRule, VowelMappingConfig,
+    VowelRuleConfig, fallback_encoding, is_default_encoding, load_ansi_encoding_from_path,
+    load_encoding_from_json,
 };
 
 /// The compiled ANSI table built into the binary.

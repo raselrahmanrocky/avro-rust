@@ -182,6 +182,28 @@ pub fn ansi_mapping_search_dirs() -> Vec<PathBuf> {
         dirs.push(dir);
     }
     dirs.extend(executable_ansi_mappings_dirs());
+    // A development checkout keeps the proprietary mapping files under the
+    // project's own `assets` folder; pick them up there when they exist so a
+    // local build can resolve a selected version without a manual copy or an
+    // environment variable.
+    let project_assets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("assets");
+    if project_assets.is_dir() {
+        dirs.push(project_assets.join("ansi_mappings"));
+    }
+    // External overrides (the oracle harness and a user-supplied folder) are
+    // still honoured, for folders that may hold the files directly or under an
+    // `ansi_mappings` subfolder.
+    if let Some(dir) = std::env::var_os("AVRO_ASSETS")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+    {
+        dirs.push(dir.join("ansi_mappings"));
+        dirs.push(dir);
+    }
     dirs.extend(legacy_ansi_mappings_dirs());
     let mut seen = BTreeSet::new();
     dirs.retain(|dir| seen.insert(dir.clone()));

@@ -123,6 +123,7 @@ pub struct StudioFixedEngine {
     style: TypingStyle,
     mode: OutputMode,
     mapping: AnsiMapping,
+    converter: avro_ansi::delphi::Converter,
     buffer: String,
     pending_pre_vowel: Option<char>,
     link_armed: bool,
@@ -152,6 +153,9 @@ impl StudioFixedEngine {
             style: TypingStyle::Modern,
             mode: OutputMode::Unicode,
             mapping: AnsiMapping::builtin(),
+            converter: avro_ansi::delphi::Converter::new(
+                avro_ansi::mapping::Mapping::builtin().clone(),
+            ),
             buffer: String::new(),
             pending_pre_vowel: None,
             link_armed: false,
@@ -203,6 +207,7 @@ impl StudioFixedEngine {
 
     /// Installs an ANSI mapping.
     pub fn set_ansi_mapping(&mut self, mapping: AnsiMapping) {
+        self.converter = avro_ansi::delphi::Converter::new(mapping.mapping().clone());
         self.mapping = mapping;
         self.clear_state();
     }
@@ -214,6 +219,7 @@ impl StudioFixedEngine {
     }
 
     fn clear_state(&mut self) {
+        self.converter.reset();
         self.buffer.clear();
         self.pending_pre_vowel = None;
         self.link_armed = false;
@@ -225,10 +231,10 @@ impl StudioFixedEngine {
         self.previous_screen.clear();
     }
 
-    fn render(&self, text: &str) -> String {
+    fn render(&mut self, text: &str) -> String {
         match self.mode {
             OutputMode::Unicode => text.to_owned(),
-            OutputMode::Ansi => self.mapping.convert(text),
+            OutputMode::Ansi => self.converter.convert(text),
         }
     }
 
@@ -246,7 +252,7 @@ impl StudioFixedEngine {
     /// reorder a logical `চিরি` into `wPwi`, putting the kar back over the
     /// `র`. Converting the buffer alone and appending the kar's own glyph keeps
     /// it at the caret (`wPiw`), which is the character the user typed.
-    fn screen_for(&self, text: &str) -> String {
+    fn screen_for(&mut self, text: &str) -> String {
         if self.mode == OutputMode::Ansi
             && self.strict_pre_kar()
             && let Some(kar) = self.pending_pre_vowel
@@ -721,6 +727,7 @@ impl StudioFixedEngine {
             style: self.style,
             mode: self.mode,
             mapping: self.mapping.clone(),
+            converter: self.converter.clone(),
             buffer: assembled,
             pending_pre_vowel: None,
             link_armed: false,
