@@ -153,6 +153,31 @@ pub mod system_settings;
 #[cfg(feature = "topbar")]
 pub mod tray;
 
+/// Menu icons as 32-bit premultiplied-alpha `HBITMAP` values, from SVG, ICO and
+/// PNG sources.
+///
+/// It is behind `native-menu`: a text service must not carry an SVG rasteriser,
+/// and the Slint-drawn menus need no `hbmpItem`.
+#[cfg(all(windows, feature = "native-menu"))]
+pub mod icon_loader;
+
+/// The native Win32 popup menus: the Tools hierarchy, the encoding submenu, and
+/// the right-click context menu that `WM_MENURBUTTONUP` opens with `TPM_RECURSE`.
+#[cfg(all(windows, feature = "native-menu"))]
+pub mod native_menu;
+
+/// The window procedure that owns a native menu, and the demo that shows it.
+#[cfg(all(windows, feature = "native-menu"))]
+pub mod wnd_proc;
+
+/// The Top Bar's gear button menu, shown as a native Win32 popup and reported
+/// through the bar's existing `menu-command` and `context-command` callbacks.
+///
+/// It is behind `native-menu`, which `topbar` enables, so the bar always has it
+/// and a build without the bar carries no menu code.
+#[cfg(all(windows, feature = "native-menu", feature = "topbar"))]
+pub mod tools_menu;
+
 /// Fade-in of a window when it opens. The Settings dialog uses the Top Bar's
 /// 50-alpha / 50 ms step ladder.
 #[cfg(any(feature = "topbar", feature = "settings"))]

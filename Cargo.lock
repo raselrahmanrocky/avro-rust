@@ -502,6 +502,7 @@ dependencies = [
  "cosmic-text",
  "emojicon",
  "fontdb",
+ "resvg",
  "serde",
  "serde_json",
  "slint",

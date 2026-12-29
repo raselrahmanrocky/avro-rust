@@ -163,6 +163,8 @@ pub fn context_command(action: &str, target: &str, kind: &str) -> Command {
                 return Command::Other;
             };
             match action {
+                "Import" => Command::AnsiImport,
+                "Locate" => Command::AnsiLocate,
                 "Read Description" => Command::AnsiInformation(index),
                 "Export" => Command::AnsiExport(index),
                 "Delete" => Command::AnsiDelete(index),

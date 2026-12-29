@@ -202,7 +202,7 @@ impl StudioFixedEngine {
 
     /// Whether this engine runs the strict old-style pre-kar rule.
     fn strict_pre_kar(&self) -> bool {
-        self.style == TypingStyle::Old
+        self.style == TypingStyle::Old || self.mode == OutputMode::Ansi
     }
 
     /// Installs an ANSI mapping.

@@ -349,6 +349,9 @@ impl Shell {
                 let command =
                     shell_options::context_command(action.as_str(), target.as_str(), kind.as_str());
                 match command {
+                    Command::AnsiImport => {
+                        shell.import_ansi_mapping();
+                    }
                     Command::OpensSettings(page) => {
                         if let Err(error) = shell.open_settings(page) {
                             eprintln!("Settings dialog could not open: {error}");

@@ -224,10 +224,8 @@ component MenuPanel inherits Rectangle {
 /// One control of the bar.
 ///
 /// `x/y/width/height` is where the picture is drawn and `hit-*` is where a click
-/// is claimed. They differ for exactly one control — the emblem, whose original
-/// clickable area is the 36 px menu gutter while its artwork is 30 px at x=3.
-/// Keeping both is what lets the hit test stay honest without hard-coding the
-/// exception here.
+/// is claimed. They are the same runtime skin rectangle for every control now;
+/// both exist so the hit test stays explicit data.
 export struct BarControl {
     id: string,
     x: length,
@@ -268,15 +266,23 @@ export component AvroTopBar inherits Window {
     // starting a panel inside the bar and leaving a gap at the window's bottom.
     // `extra-height`/`extra-width` are the panels' own sizes: the window grows
     // by what a menu needs.
-    /// `0` for no menu; `2` main, `3` layout, `4` tools, `5` web, `6` help,
-    /// `7` exit, `8` about and `10` the current layout's description. (`1` is
-    /// left free, it was the old main menu.)
+    /// `0` for no menu; `3` layout, `4` tools, `5` web, `6` help,
+    /// `7` exit, `8` about and `10` the current layout's description. (`2` was
+    /// the old Slint main menu; the main menu is native now.)
     in-out property <int> open-menu: 0;
+    /// The layout menu's left edge inside the window: `35` from the chevron,
+    /// `92` from the layout viewer's right click, matching the original's
+    /// control anchors.
+    in-out property <length> layout-menu-x: 35px;
 
     // An open menu means the user is working with the bar, so it must not fade
     // while one is up (R-D53): the original restores full opacity on focus, and
     // a menu only exists while the bar has it.
     in-out property <bool> context-open: false;
+    /// A Win32 popup owns the pointer right now. The Slint controls cannot see
+    /// the release while the modal menu loop runs, so their plates are hidden
+    /// instead of leaving the clicked button pressed.
+    in-out property <bool> native-menu-open: false;
     in-out property <string> context-target: "";
     in-out property <string> context-kind: "setting";
     in-out property <length> context-x: 0px;
@@ -298,8 +304,7 @@ export component AvroTopBar inherits Window {
     }
 
     out property <length> base-extra-height:
-        root.open-menu == 2 ? 72px
-        : root.open-menu == 3
+        root.open-menu == 3
         ? max(root.layout-menu-height,
             root.submenu == 1 ? 25px + root.submenu-height(1)
             : root.submenu == 2 ? 47px + root.submenu-height(2)
@@ -314,19 +319,21 @@ export component AvroTopBar inherits Window {
 
     out property <length> base-extra-width:
         root.open-menu == 4
-        ? (root.tools-submenu == 1
-        ? (root.ansi-action != 0 ? 527px : 331px)
+                ? (root.tools-submenu == 1
+        ? 331px
         : root.tools-submenu == 2 ? 389px
         : root.tools-submenu == 3 ? 520px
         : 118px)
-        : root.open-menu == 3 && root.submenu != 0 ? 121px
+        : root.open-menu == 3
+                ? max(0px, root.layout-menu-x + 240px - root.bar-width
+                    + (root.submenu != 0 ? 131px : 0px))
         : root.open-menu == 5 ? 109px
         : root.open-menu == 6 ? 104px
         : root.open-menu == 7 ? 117px
         : 0px;
 
-    out property <length> extra-height: root.context-open
-        ? max(root.base-extra-height, max(0px, root.context-y + 138px - root.bar-height))
+        out property <length> extra-height: root.context-open
+        ? max(root.base-extra-height, max(0px, root.context-y + (root.context-kind == "ansi" ? 182px : 138px) - root.bar-height))
         : root.base-extra-height;
 
     out property <length> extra-width: root.context-open
@@ -336,8 +343,9 @@ export component AvroTopBar inherits Window {
     /// The tools window growth, including an open submenu and the nested
     /// mapping action list.
     out property <length> tools-menu-height:
-        root.tools-submenu == 1
-        ? max(373px, 370px + (root.ansi-action - 1) * 22px)
+                root.tools-submenu == 1
+        ? 266px
+
         : root.tools-submenu == 2 ? 429px
         : root.tools-submenu == 3 ? 357px
         : 266px;
@@ -383,9 +391,8 @@ export component AvroTopBar inherits Window {
     /// The bar's controls, in the bar's order.
     ///
     /// The original's nine controls, the original's rectangles, and the
-    /// compiled-in SVG artwork. The emblem's hit rect is `0,0,36,30` against a
-    /// `3,0,30,30` picture: the original's 36 px menu gutter, kept as data so the
-    /// hit test can stay honest.
+    /// compiled-in SVG artwork. The emblem's runtime `TImage` is the full
+    /// `3,0,30,30` rectangle, so its picture and hit area are the same.
     in property <[BarControl]> controls: [
         {
             id: "avro-icon",
@@ -393,9 +400,9 @@ export component AvroTopBar inherits Window {
             y: 0px,
             width: 30px,
             height: 30px,
-            hit-x: 0px,
+            hit-x: 3px,
             hit-y: 0px,
-            hit-width: 36px,
+            hit-width: 30px,
             hit-height: 30px,
             picture: @image-url("images/Default/avro-logo.svg"),
             over-picture: @image-url("images/Default/btn-over.svg"),
@@ -558,8 +565,11 @@ export component AvroTopBar inherits Window {
     callback control-state(string, int);
     /// A control was clicked with the left button, by id.
     callback control-clicked(string);
-    /// A control was clicked with the right button, by id.
+    /// A control was clicked with a non-left button, by id.
     callback control-right-clicked(string);
+    /// A bar-row click while a Slint menu is open: left button, logical x/y,
+    /// and the control that owns the open menu.
+    callback menu-bar-click(bool, length, length, string);
 
     height: root.bar-height + root.extra-height;
     width: root.bar-width + root.extra-width;
@@ -647,12 +657,6 @@ export component AvroTopBar inherits Window {
     /// Whether Caps Lock is ignored while typing Bengali.
     in-out property <bool> ignore-capslock: true;
 
-    /// Whether a drag has brought the bar close enough to the top edge to dock
-    /// there (R-D51). The controller sets it while the pointer moves, so the
-    /// window can show the bar is about to stick and a release can rely on the
-    /// same answer.
-    in-out property <bool> docking: false;
-
     /// Whether the bar fades while it is inactive, and the opacity it fades to
     /// (`docs/DECISIONS.md` R-D53). The level is the dialog's 0–255 alpha byte,
     /// as the original's `TopBarTransparencyLevel` is.
@@ -730,18 +734,6 @@ export component AvroTopBar inherits Window {
         source: root.backdrop;
     }
 
-    // While a drag is within reach of the top edge, a hairline runs along the
-    // bar's top: the bar is telling the user the edge has caught it (R-D51). It
-    // is drawn over the artwork and under the controls, so no button changes
-    // shape as the hint appears.
-    if root.docking: Rectangle {
-        x: 0px;
-        y: 0px;
-        width: root.bar-width;
-        height: 2px;
-        background: #0067c0;
-    }
-
     // A click anywhere outside the open menu closes it.
     Rectangle {
         x: 0px;
@@ -789,9 +781,7 @@ export component AvroTopBar inherits Window {
     // The controls are drawn and touched from the model, one element each: a
     // repeater over `root.controls`, never a hard-coded position. The artwork
     // and the touch area live in the same iteration because the over and down
-    // plate follows that control's own hover and press state. The hit rectangle
-    // is kept separate from the artwork: the emblem claims the original's 36 px
-    // gutter while its picture is 30 px at x=3.
+    // plate follows that control's own hover and press state.
     for control in root.controls: Rectangle {
         x: control.x;
         y: control.y;
@@ -801,13 +791,13 @@ export component AvroTopBar inherits Window {
 
         // The over and down plates sit under the icon while the pointer is over
         // the control or the control is pressed.
-        if control.has-plates && ta.has-hover: Image {
+        if control.has-plates && !root.native-menu-open && ta.has-hover: Image {
             width: 100%;
             height: 100%;
             source: ta.pressed ? control.down-picture : control.over-picture;
         }
 
-        if control.has-picture && (!control.has-plates || !ta.has-hover || control.keeps-picture): Image {
+        if control.has-picture && (!control.has-plates || root.native-menu-open || !ta.has-hover || control.keeps-picture): Image {
             width: 100%;
             height: 100%;
             source: control.picture;
@@ -818,10 +808,6 @@ export component AvroTopBar inherits Window {
             y: control.hit-y - control.y;
             width: control.hit-width;
             height: control.hit-height;
-
-            property <length> down-x;
-            property <length> down-y;
-            property <bool> dragged: false;
 
             // Entering arms the controller's popup hint; leaving cancels it. A
             // press cancels it too, and a release does not re-arm it until the
@@ -835,58 +821,41 @@ export component AvroTopBar inherits Window {
 
             pointer-event(ev) => {
                 if (control.id == "avro-icon") {
-                    // The emblem: drag the bar, and open the main menu on a click
-                    // that did not move. A right click opens it too, matching
-                    // the original's `ImgAppIconMouseUp`.
+                    // The emblem: left presses drag the bar (no distance
+                    // threshold; the controller tracks `FDragMoved` against the
+                    // snapped position). Any non-left release opens the main
+                    // menu at the emblem anchor, matching `ImgAppIconMouseUp`.
                     if (ev.kind == PointerEventKind.move) {
                         if (self.pressed) {
-                            if (abs(self.mouse-x - self.down-x) > 2px
-                                || abs(self.mouse-y - self.down-y) > 2px) {
-                                self.dragged = true;
-                            }
                             root.drag-move(self.mouse-x, self.mouse-y);
                         }
-                    } else if (ev.button == PointerEventButton.left) {
-                        if (ev.kind == PointerEventKind.down) {
-                            self.down-x = self.mouse-x;
-                            self.down-y = self.mouse-y;
-                            self.dragged = false;
-                            root.control-state(control.id, 2);
+                    } else if (ev.kind == PointerEventKind.down) {
+                        root.control-state(control.id, 2);
+                        if (ev.button == PointerEventButton.left) {
+                            root.context-open = false;
                             root.open-menu = 0;
                             root.drag-start(self.mouse-x, self.mouse-y);
-                        } else if (ev.kind == PointerEventKind.up) {
-                            root.drag-end();
-                            root.control-state(control.id, 0);
-                            if (!self.dragged) {
-                                root.open-menu = root.open-menu == 2 ? 0 : 2;
-                            }
                         }
-                    } else if (ev.button == PointerEventButton.right) {
-                        if (ev.kind == PointerEventKind.down) {
-                            root.control-state(control.id, 2);
-                        } else if (ev.kind == PointerEventKind.up) {
-                            root.open-menu = 2;
+                    } else if (ev.kind == PointerEventKind.up) {
+                        root.control-state(control.id, 0);
+                        if (ev.button == PointerEventButton.left) {
+                            root.drag-end();
+                        } else {
+                            root.control-right-clicked(control.id);
                         }
                     }
                     return;
                 }
                 if (ev.kind == PointerEventKind.down) {
-                    if (ev.button != PointerEventButton.middle) {
-                        root.control-state(control.id, 2);
-                    }
-                } else if (ev.button == PointerEventButton.left) {
-                    if (ev.kind == PointerEventKind.up) {
-                        root.control-state(control.id, 0);
-                    }
-                } else if (ev.button == PointerEventButton.right) {
-                    if (ev.kind == PointerEventKind.up) {
+                    root.control-state(control.id, 2);
+                } else if (ev.kind == PointerEventKind.up) {
+                    root.control-state(control.id, 0);
+                    if (ev.button == PointerEventButton.left) {
+                        root.control-clicked(control.id);
+                    } else {
                         root.control-right-clicked(control.id);
                     }
                 }
-            }
-
-            clicked => {
-                root.control-clicked(control.id);
             }
         }
     }
@@ -906,53 +875,42 @@ export component AvroTopBar inherits Window {
         vertical-alignment: center;
     }
 
-    // The emblem's menu, as `Popup_Main` in the original: three commands, in
-    // this order.
-    if root.open-menu == 2: MenuPanel {
+    // A native popup consumes the first click outside it to dismiss itself.
+    // The Slint layout and row-context panels mirror that: while one is open,
+    // a press anywhere on the bar row closes it without reaching the control
+    // underneath.
+    if root.open-menu == 3 || root.context-open: Rectangle {
         x: 0px;
-        y: root.bar-height;
-        panel-width: 167px;
-        // Three rows of 22 px and the panel's 6 px.
-        panel-height: 72px;
+        y: 0px;
+        width: 100%;
+        height: root.bar-height;
+        background: transparent;
 
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
+        TouchArea {
+            property <bool> armed: false;
+            property <bool> armed-left: false;
+            property <length> armed-x: 0px;
+            property <length> armed-y: 0px;
 
-            MenuRow {
-                label: "Toggle keyboard mode";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/toggle-mode.png");
-                shortcut: root.show-hotkeys-on-menu ? root.hotkey-mode-switch : "";
-                clicked => {
-                    root.open-menu = 0;
-                    root.is-bangla = !root.is-bangla;
-                    root.mode-toggled(root.is-bangla);
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    self.armed = true;
+                    self.armed-left = ev.button == PointerEventButton.left;
+                    self.armed-x = self.mouse-x;
+                    self.armed-y = self.mouse-y;
+                    return EventResult.accept;
                 }
-            }
-
-            MenuRow {
-                label: "Jump to top";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/jump-top.png");
-                clicked => {
+                if (ev.kind == PointerEventKind.up && self.armed) {
+                    self.armed = false;
+                    let owner = root.open-menu == 3
+                        ? (root.layout-menu-x <= 35px ? "keyboard-layout" : "layout-viewer")
+                        : "";
+                    root.menu-bar-click(self.armed-left, self.armed-x, self.armed-y, owner);
+                    root.context-open = false;
                     root.open-menu = 0;
-                    root.jump-to-top();
+                    return EventResult.accept;
                 }
-            }
-
-            MenuRow {
-                label: "Jump to system tray";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/jump-tray.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.tray-requested();
-                }
+                return EventResult.reject;
             }
         }
     }
@@ -960,7 +918,7 @@ export component AvroTopBar inherits Window {
     // The layout list. The original fills it from the installed layouts, then
     // adds the three commands under a rule.
     if root.open-menu == 3: MenuPanel {
-        x: 35px;
+        x: root.layout-menu-x;
         y: root.bar-height;
         panel-width: 240px;
         // The built-in mode, the language groups that have anything in them, a
@@ -1094,7 +1052,7 @@ export component AvroTopBar inherits Window {
     // parent panel's right edge. Every entry picks a layout exactly as the flat
     // list used to.
     if root.open-menu == 3 && root.submenu != 0 && root.submenu-height(root.submenu) > 0: MenuPanel {
-        x: 35px + 240px;
+        x: root.layout-menu-x + 240px;
         y: root.bar-height + 3px + (root.submenu == 1 ? 22px : 44px);
         panel-width: 131px;
         panel-height: root.submenu-height(root.submenu);
@@ -1122,813 +1080,6 @@ export component AvroTopBar inherits Window {
 
     // The tools menu, item for item as `Popup_Tools` in the original. It stays
     // visible under the shared right-click context menu.
-    if root.open-menu == 4: MenuPanel {
-        x: 156px;
-        y: root.bar-height;
-        panel-width: 247px;
-        // Eleven rows of 22 px, three rules and the panel's 6 px.
-        panel-height: 266px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            MenuRow {
-                label: "Output as Unicode";
-                has-radio: true;
-                checked: root.output-unicode;
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.output-unicode = true;
-                    root.output-mode-changed(true);
-                }
-            }
-
-            MenuRow {
-                label: "Output as ANSI";
-                has-radio: true;
-                checked: !root.output-unicode;
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.output-unicode = false;
-                    root.output-mode-changed(false);
-                }
-            }
-
-            MenuRow {
-                label: "Select ANSI Encoding";
-                has-icon: true;
-                icon: root.ansi-icons[min(root.ansi-icons.length - 1, max(0, root.ansi-encoding))];
-                has-submenu: true;
-                context-kind: "ansi";
-                context-label: root.ansi-encodings[min(root.ansi-encodings.length - 1, max(0, root.ansi-encoding))];
-                hovered => {
-                    root.pending-tools-submenu = 1;
-                    tools-submenu-delay.running = false;
-                    tools-submenu-delay.running = true;
-                }
-                unhovered => {
-                    if (root.pending-tools-submenu == 1) {
-                        root.pending-tools-submenu = 0;
-                        tools-submenu-delay.running = false;
-                    }
-                }
-                clicked => {
-                    root.pending-tools-submenu = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                    root.tools-submenu = 1;
-                    root.ansi-action = 0;
-                }
-            }
-
-            MenuRow {
-                label: "Ignore Caps Lock for Bangla typing";
-                has-check: true;
-                checked: root.ignore-capslock;
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.ignore-capslock = !root.ignore-capslock;
-                    root.ignore-capslock-changed(root.ignore-capslock);
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Avro Text Converter";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/converter.png");
-                shortcut: root.show-hotkeys-on-menu ? root.hotkey-text-converter : "";
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Avro Text Converter");
-                }
-            }
-
-            MenuRow {
-                label: "Keyboard Layout Editor";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/layout-editor.png");
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Keyboard Layout Editor");
-                }
-            }
-
-            MenuRow {
-                label: "Skin Designer";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/skin-designer.png");
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Skin Designer");
-                }
-            }
-
-            MenuRow {
-                label: "Spell checker...";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/spell-checker.png");
-                shortcut: root.show-hotkeys-on-menu ? root.hotkey-spell-checker : "";
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Spell checker...");
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Avro Phonetic Options";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/phonetic.png");
-                has-submenu: true;
-                hovered => {
-                    root.pending-tools-submenu = 2;
-                    tools-submenu-delay.running = false;
-                    tools-submenu-delay.running = true;
-                }
-                unhovered => {
-                    if (root.pending-tools-submenu == 2) {
-                        root.pending-tools-submenu = 0;
-                        tools-submenu-delay.running = false;
-                    }
-                }
-                clicked => {
-                    root.pending-tools-submenu = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                    root.tools-submenu = 2;
-                    root.ansi-action = 0;
-                }
-            }
-
-            MenuRow {
-                label: "Fixed Keyboard Layout Options";
-                has-submenu: true;
-                hovered => {
-                    root.pending-tools-submenu = 3;
-                    tools-submenu-delay.running = false;
-                    tools-submenu-delay.running = true;
-                }
-                unhovered => {
-                    if (root.pending-tools-submenu == 3) {
-                        root.pending-tools-submenu = 0;
-                        tools-submenu-delay.running = false;
-                    }
-                }
-                clicked => {
-                    root.pending-tools-submenu = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                    root.tools-submenu = 3;
-                    root.ansi-action = 0;
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Options...";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/options.png");
-                hovered => {
-                    root.tools-submenu = 0;
-                    root.pending-tools-submenu = 0;
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    tools-submenu-delay.running = false;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Options...");
-                }
-            }
-        }
-    }
-
-    // Select ANSI Encoding: the version list, then the mapping actions and
-    // commands, as `BuildSingleMenu` builds them in the original.
-    if root.open-menu == 4 && root.tools-submenu == 1: MenuPanel {
-        x: 403px;
-        y: root.bar-height + 47px;
-        panel-width: 213px;
-        // Seven encoding rows, a rule, three mapping actions, a rule and the
-        // two mapping commands: fourteen rows, two rules and the 6 px padding.
-        panel-height: 326px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            for encoding[i] in root.ansi-encodings: MenuRow {
-                label: encoding;
-                has-check: true;
-                checked: root.ansi-encoding == i;
-                context-kind: "ansi";
-                hovered => {
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.ansi-encoding = i;
-                    root.menu-command(encoding);
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Information";
-                has-submenu: true;
-                hovered => {
-                    root.pending-ansi-action = 1;
-                    ansi-action-delay.running = false;
-                    ansi-action-delay.running = true;
-                }
-                unhovered => {
-                    if (root.pending-ansi-action == 1) {
-                        root.pending-ansi-action = 0;
-                        ansi-action-delay.running = false;
-                    }
-                }
-                clicked => {
-                    root.pending-ansi-action = 0;
-                    ansi-action-delay.running = false;
-                    root.ansi-action = 1;
-                }
-            }
-
-            MenuRow {
-                label: "Export Mapping...";
-                has-submenu: true;
-                hovered => {
-                    root.pending-ansi-action = 2;
-                    ansi-action-delay.running = false;
-                    ansi-action-delay.running = true;
-                }
-                unhovered => {
-                    if (root.pending-ansi-action == 2) {
-                        root.pending-ansi-action = 0;
-                        ansi-action-delay.running = false;
-                    }
-                }
-                clicked => {
-                    root.pending-ansi-action = 0;
-                    ansi-action-delay.running = false;
-                    root.ansi-action = 2;
-                }
-            }
-
-            MenuRow {
-                label: "Delete Mapping";
-                has-submenu: true;
-                hovered => {
-                    root.pending-ansi-action = 3;
-                    ansi-action-delay.running = false;
-                    ansi-action-delay.running = true;
-                }
-                unhovered => {
-                    if (root.pending-ansi-action == 3) {
-                        root.pending-ansi-action = 0;
-                        ansi-action-delay.running = false;
-                    }
-                }
-                clicked => {
-                    root.pending-ansi-action = 0;
-                    ansi-action-delay.running = false;
-                    root.ansi-action = 3;
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Import Mapping...";
-                hovered => {
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Import Mapping...");
-                }
-            }
-
-            MenuRow {
-                label: "Locate Mapping...";
-                hovered => {
-                    root.ansi-action = 0;
-                    root.pending-ansi-action = 0;
-                    ansi-action-delay.running = false;
-                }
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Locate Mapping...");
-                }
-            }
-        }
-    }
-
-    // The nested encoding lists of Information, Export Mapping and Delete
-    // Mapping. Each row carries the exact encoding label to the shell.
-    if root.open-menu == 4 && root.tools-submenu == 1 && root.ansi-action != 0: MenuPanel {
-        x: 616px;
-        y: root.bar-height + 210px + (root.ansi-action - 1) * 22px;
-        panel-width: 196px;
-        panel-height: 160px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            for encoding[i] in root.ansi-encodings: MenuRow {
-                label: encoding;
-                context-kind: "ansi";
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command(
-                        root.ansi-action == 1 ? "Information: " + encoding
-                        : root.ansi-action == 2 ? "Export Mapping: " + encoding
-                        : "Delete Mapping: " + encoding);
-                }
-            }
-        }
-    }
-
-    // Avro Phonetic Options: a submenu of its own, as in the original.
-    if root.open-menu == 4 && root.tools-submenu == 2: MenuPanel {
-        x: 403px;
-        y: root.bar-height + 191px;
-        panel-width: 271px;
-        // Ten rows of 22 px, two rules and the panel's 6 px.
-        panel-height: 238px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            MenuRow {
-                label: "Show Preview Window";
-                has-check: true;
-                checked: root.show-preview-window;
-                clicked => {
-                    root.open-menu = 0;
-                    root.show-preview-window = !root.show-preview-window;
-                    root.menu-command("Show Preview Window");
-                }
-            }
-
-            MenuRow {
-                label: "Dictionary mode is default in suggestion";
-                has-radio: true;
-                checked: root.suggestion-dictionary;
-                clicked => {
-                    root.open-menu = 0;
-                    root.suggestion-dictionary = true;
-                    root.suggestion-character = false;
-                    root.suggestion-classic = false;
-                    root.menu-command("Dictionary mode");
-                }
-            }
-
-            MenuRow {
-                label: "Character mode is default in suggestion";
-                has-radio: true;
-                checked: root.suggestion-character;
-                clicked => {
-                    root.open-menu = 0;
-                    root.suggestion-dictionary = false;
-                    root.suggestion-character = true;
-                    root.suggestion-classic = false;
-                    root.menu-command("Character mode");
-                }
-            }
-
-            MenuRow {
-                label: "Classic phonetic (no suggestion)";
-                has-radio: true;
-                checked: root.suggestion-classic;
-                clicked => {
-                    root.open-menu = 0;
-                    root.suggestion-dictionary = false;
-                    root.suggestion-character = false;
-                    root.suggestion-classic = true;
-                    root.menu-command("Classic phonetic");
-                }
-            }
-
-            MenuRow {
-                label: "Use Tab for browsing suggestions";
-                has-check: true;
-                checked: root.tab-browses;
-                clicked => {
-                    root.open-menu = 0;
-                    root.tab-browses = !root.tab-browses;
-                    root.menu-command("Use Tab for suggestions");
-                }
-            }
-
-            MenuRow {
-                label: "Remember my choice among suggestions";
-                has-check: true;
-                checked: root.remember-hint;
-                clicked => {
-                    root.open-menu = 0;
-                    root.remember-hint = !root.remember-hint;
-                    root.menu-command("Remember my choice");
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Use Vertical Line/Pipe key (|) to type Dot (.)";
-                has-check: true;
-                checked: root.pipe-key-dot;
-                clicked => {
-                    root.open-menu = 0;
-                    root.pipe-key-dot = !root.pipe-key-dot;
-                    root.menu-command("Pipe key types Dot");
-                }
-            }
-
-            MenuRow {
-                label: "Type Jo+Nukta with Shift+J";
-                has-check: true;
-                checked: root.jo-nukta;
-                clicked => {
-                    root.open-menu = 0;
-                    root.jo-nukta = !root.jo-nukta;
-                    root.menu-command("Jo+Nukta with Shift+J");
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Enable Auto Correct";
-                has-check: true;
-                checked: root.auto-correct;
-                clicked => {
-                    root.open-menu = 0;
-                    root.auto-correct = !root.auto-correct;
-                    root.menu-command("Enable Auto Correct");
-                }
-            }
-
-            MenuRow {
-                label: "Edit/Import Auto Correct entries...";
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Edit/Import Auto Correct entries...");
-                }
-            }
-
-        }
-    }
-
-    // Fixed Keyboard Layout Options: its own submenu, as in the original.
-    if root.open-menu == 4 && root.tools-submenu == 3: MenuPanel {
-        x: 403px;
-        y: root.bar-height + 213px;
-        panel-width: 402px;
-        // Six rows of 22 px, one rule and the panel's 6 px.
-        panel-height: 144px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            MenuRow {
-                label: "Use \"Modern Style Typing\" in fixed keyboard layouts";
-                has-radio: true;
-                checked: root.fixed-modern;
-                clicked => {
-                    root.open-menu = 0;
-                    root.fixed-modern = true;
-                    root.fixed-old = false;
-                    root.menu-command("Modern Style Typing");
-                }
-            }
-
-            MenuRow {
-                label: "Use \"Old Style Typing\" in fixed keyboard layouts";
-                has-radio: true;
-                checked: root.fixed-old;
-                clicked => {
-                    root.open-menu = 0;
-                    root.fixed-modern = false;
-                    root.fixed-old = true;
-                    root.menu-command("Old Style Typing");
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Enable \"Old Style Reph\" (In Modern Typing Style)";
-                has-check: true;
-                checked: root.old-style-reph;
-                clicked => {
-                    root.open-menu = 0;
-                    root.old-style-reph = !root.old-style-reph;
-                    root.menu-command("Old Style Reph");
-                }
-            }
-
-            MenuRow {
-                label: "Enable \"Automatic Vowel Forming\" (In Modern Typing Style)";
-                has-check: true;
-                checked: root.auto-vowel;
-                clicked => {
-                    root.open-menu = 0;
-                    root.auto-vowel = !root.auto-vowel;
-                    root.menu-command("Automatic Vowel Forming");
-                }
-            }
-
-            MenuRow {
-                label: "Automatically fix \"Chandrabindu\" position (In Modern Typing Style)";
-                has-check: true;
-                checked: root.auto-fix-chandra;
-                clicked => {
-                    root.open-menu = 0;
-                    root.auto-fix-chandra = !root.auto-fix-chandra;
-                    root.menu-command("Automatically fix Chandrabindu position");
-                }
-            }
-
-            MenuRow {
-                label: "Enable Bangla in NumberPad (In Fixed keyboard Layouts)";
-                has-check: true;
-                checked: root.bangla-number-pad;
-                clicked => {
-                    root.open-menu = 0;
-                    root.bangla-number-pad = !root.bangla-number-pad;
-                    root.menu-command("Bangla in NumberPad");
-                }
-            }
-
-        }
-    }
-
-    // The delayed hover for the Tools submenus. The layout menu's own delay is
-    // above; these two stay inside Tools so `submenu` keeps its layout meaning.
-    tools-submenu-delay := Timer {
-        interval: 200ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            if (root.open-menu == 4 && root.pending-tools-submenu != 0) {
-                root.tools-submenu = root.pending-tools-submenu;
-                root.ansi-action = 0;
-                root.pending-ansi-action = 0;
-            }
-        }
-    }
-
-    ansi-action-delay := Timer {
-        interval: 200ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            if (root.open-menu == 4 && root.tools-submenu == 1
-                && root.pending-ansi-action != 0) {
-                root.ansi-action = root.pending-ansi-action;
-            }
-        }
-    }
-
-    // The web menu, as `Popup_Web` in the original.
-    if root.open-menu == 5: MenuPanel {
-        x: 188px;
-        y: root.bar-height;
-        panel-width: 206px;
-        // Six rows of 22 px, two rules and the panel's 6 px.
-        panel-height: 150px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            MenuRow {
-                label: "Check for Update";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/resources.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Check for Update");
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Resources Management";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/resources.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Resources Management");
-                }
-            }
-
-            MenuRow {
-                label: "Free Bangla Fonts...";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/free-fonts.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Free Bangla Fonts...");
-                }
-            }
-
-            MenuRow {
-                label: "www.OmicronLab.com";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/omicronlab.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("www.OmicronLab.com");
-                }
-            }
-
-            MenuRule { }
-
-            MenuRow {
-                label: "Avro Community on Telegram";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/telegram.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Avro Community on Telegram");
-                }
-            }
-
-            MenuRow {
-                label: "Avro Community on Facebook";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/facebook.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.menu-command("Avro Community on Facebook");
-                }
-            }
-        }
-    }
-
-    // The help menu, as `Popup_Help` in the original: a rule, then About.
-    if root.open-menu == 6: MenuPanel {
-        x: 220px;
-        y: root.bar-height;
-        panel-width: 169px;
-        panel-height: 34px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            MenuRule { }
-
-            MenuRow {
-                label: "About Avro Keyboard...";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/about.png");
-                clicked => { root.open-menu = 8; }
-            }
-        }
-    }
-
-    // The last icon's menu, as `Popup_Exit` in the original.
-    if root.open-menu == 7: MenuPanel {
-        x: 252px;
-        y: root.bar-height;
-        panel-width: 150px;
-        panel-height: 50px;
-
-        VerticalLayout {
-            x: 0px;
-            y: 3px;
-            width: parent.width;
-            height: parent.height - 6px;
-            padding: 0px;
-            spacing: 0px;
-
-            MenuRow {
-                label: "Jump to system tray";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/jump-tray.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.tray-requested();
-                }
-            }
-
-            MenuRow {
-                label: "Exit";
-                has-icon: true;
-                icon: @image-url("images/Default/menu/exit.png");
-                clicked => {
-                    root.open-menu = 0;
-                    root.exit-requested();
-                }
-            }
-        }
-    }
-
     // The description of the active layout, opened by "About current keyboard
     // layout..." in the layout menu.
     if root.open-menu == 10: MenuPanel {
@@ -2007,7 +1158,7 @@ export component AvroTopBar inherits Window {
         x: root.context-x;
         y: root.context-y;
         panel-width: 144px;
-        panel-height: 138px;
+        panel-height: root.context-kind == "ansi" ? 182px : 138px;
 
         VerticalLayout {
             x: 0px;
@@ -2032,6 +1183,18 @@ export component AvroTopBar inherits Window {
                 }
             }
 
+            if root.context-kind == "ansi": MenuRow {
+                label: "Import";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/context-import.svg");
+                context-enabled: false;
+                clicked => {
+                    root.context-open = false;
+                    root.context-command("Import", root.context-target, root.context-kind);
+                    root.open-menu = 0;
+                }
+            }
+
             MenuRow {
                 label: "Export";
                 has-icon: true;
@@ -2043,6 +1206,18 @@ export component AvroTopBar inherits Window {
                         root.layout-context-command("Export", root.context-target);
                     }
                     root.context-command("Export", root.context-target, root.context-kind);
+                    root.open-menu = 0;
+                }
+            }
+
+            if root.context-kind == "ansi": MenuRow {
+                label: "Locate";
+                has-icon: true;
+                icon: @image-url("images/Default/menu/context-locate.svg");
+                context-enabled: false;
+                clicked => {
+                    root.context-open = false;
+                    root.context-command("Locate", root.context-target, root.context-kind);
                     root.open-menu = 0;
                 }
             }

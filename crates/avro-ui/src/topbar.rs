@@ -61,6 +61,9 @@ const BAR_SIZE: (u32, u32) = (285, 30);
 /// field type.
 type LayoutCommands = RefCell<Option<Box<dyn Fn(&str, &str)>>>;
 
+/// The shared mouse-button dispatcher for the nine bar controls.
+type ControlDispatch = Rc<dyn Fn(&str, bool)>;
+
 /// Fade state from `uTopBar.TransparencyTimerTimer` (`docs/DECISIONS.md` R-D53).
 ///
 /// The original polls every 10 ms. This implementation keeps the same five
@@ -638,14 +641,382 @@ impl PositionStore {
     }
 }
 
-/// One drag in progress: where the pointer grabbed the bar, in physical pixels,
-/// and where the window was at that moment.
+/// One drag in progress: where the pointer grabbed the emblem, in physical
+/// pixels relative to the window, and whether it has moved like VCL's
+/// `FDragMoved`.
 #[derive(Clone, Copy)]
 struct Drag {
     grab_x: f32,
     grab_y: f32,
-    left: f32,
-    top: f32,
+    moved: bool,
+}
+
+/// The original's popup anchor for a control in the bar's top row:
+/// `(Left + control.Left, Top + control.Top + control.Height)`, which is the
+/// bar's bottom edge at the control's left edge for every runtime skin button.
+fn control_anchor(ui: &AvroTopBar, control_x: f32) -> (i32, i32) {
+    let window = ui.window();
+    let scale = window.scale_factor();
+    let position = window.position();
+    let x = (control_x * scale).round() as i32;
+    let y = (BAR_SIZE.1 as f32 * scale).round() as i32;
+    (position.x + x, position.y + y)
+}
+
+/// Hides the bar's hover/press plates, lets Slint paint that clean state, then
+/// runs a blocking native menu.
+///
+/// `TrackPopupMenuEx` runs a nested message loop. Starting it from inside a
+/// pointer callback leaves Slint's touch capture and drag state live while the
+/// menu pumps messages, so a click on the bar's next control gets treated as a
+/// drag of the previous one. Deferring the menu to the next event-loop turn
+/// lets Slint finish the pointer event first.
+fn defer_native_menu(ui: &AvroTopBar, work: impl FnOnce(&AvroTopBar) + 'static) {
+    ui.set_native_menu_open(true);
+    ui.window().request_redraw();
+    let weak = ui.as_weak();
+    // One frame is enough for the released control to repaint before
+    // `TrackPopupMenuEx` blocks Slint's event loop.
+    slint::Timer::single_shot(Duration::from_millis(16), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        work(&ui);
+    });
+}
+
+/// Restores the bar's normal control rendering after a native menu closes.
+fn finish_native_menu(ui: &AvroTopBar) {
+    ui.set_native_menu_open(false);
+    ui.window().request_redraw();
+    crate::topbar_transparency::raise_bar();
+    // Other topmost windows can reassert themselves shortly after a
+    // foreground handoff, so re-check the bar after that reaction settles.
+    slint::Timer::single_shot(Duration::from_millis(160), || {
+        crate::topbar_transparency::raise_bar();
+    });
+}
+
+/// The bar control under a point in the bar's logical coordinates.
+fn control_id_at_logical(x: f32, y: f32) -> Option<&'static str> {
+    if !(0.0..BAR_SIZE.1 as f32).contains(&y) {
+        return None;
+    }
+    if (3.0..33.0).contains(&x) {
+        return Some("avro-icon");
+    }
+    if (35.0..90.0).contains(&x) {
+        return Some(if y < 22.0 {
+            "keyboard-mode"
+        } else {
+            "keyboard-layout"
+        });
+    }
+    if (92.0..122.0).contains(&x) {
+        return Some("layout-viewer");
+    }
+    if (124.0..154.0).contains(&x) {
+        return Some("avro-mouse");
+    }
+    if (156.0..186.0).contains(&x) {
+        return Some("tools");
+    }
+    if (188.0..218.0).contains(&x) {
+        return Some("web");
+    }
+    if (220.0..250.0).contains(&x) {
+        return Some("help");
+    }
+    if (252.0..282.0).contains(&x) {
+        return Some("exit");
+    }
+    None
+}
+
+/// Runs the normal control action for `id` through the generated callbacks.
+fn invoke_control_action(ui: &AvroTopBar, id: &str, left: bool) {
+    if id == "avro-icon" || !left {
+        ui.invoke_control_right_clicked(SharedString::from(id));
+    } else {
+        ui.invoke_control_clicked(SharedString::from(id));
+    }
+}
+
+/// Arms the mouse hook and discards the click that opened a native popup.
+fn begin_native_menu() {
+    let _ = crate::topbar_transparency::mouse_buttons();
+    let _ = crate::topbar_transparency::take_click_info();
+}
+
+/// Turns the outside click that dismissed a native popup into the next bar
+/// control's action, unless it landed on the control that opened the popup.
+fn pending_click_followup(ui: &AvroTopBar, owner: &'static str) -> Option<Box<dyn FnOnce()>> {
+    let click = crate::topbar_transparency::take_click_info()?;
+    let window = ui.window();
+    let position = window.position();
+    let scale = window.scale_factor();
+    let x = (click.x - position.x) as f32 / scale;
+    let y = (click.y - position.y) as f32 / scale;
+    let id = control_id_at_logical(x, y)?;
+    if id == owner {
+        return None;
+    }
+    let weak = ui.as_weak();
+    let left = click.left;
+    Some(Box::new(move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        invoke_control_action(&ui, id, left);
+    }))
+}
+
+/// Clears the mouse-hook drag handoff after a native popup was dismissed to
+/// start a native bar drag. The hook already re-enabled the bar.
+fn take_native_drag_handoff() -> bool {
+    if !crate::topbar_transparency::take_drag_handoff() {
+        return false;
+    }
+    let _ = crate::topbar_transparency::take_click_info();
+    crate::topbar_transparency::set_bar_enabled(true);
+    crate::topbar_transparency::refresh_pointer();
+    true
+}
+
+/// Re-enables the bar after the dismissing click is released, then runs the
+/// forwarded control action.
+///
+/// Windows dismisses a popup on the mouse-down; re-enabling the bar before the
+/// matching mouse-up lets Slint process that click too, replaying it into stale
+/// pointer coordinates. Keeping the window disabled over the whole click keeps
+/// Slint clean and lets one click switch menus.
+fn release_bar_and(followup: Option<Box<dyn FnOnce()>>) {
+    fn poll(followup: Option<Box<dyn FnOnce()>>) {
+        let down = crate::topbar_transparency::mouse_buttons()
+            .is_some_and(|buttons| buttons.iter().any(|pressed| *pressed));
+        if down {
+            slint::Timer::single_shot(Duration::from_millis(5), move || poll(followup));
+        } else {
+            crate::topbar_transparency::set_bar_enabled(true);
+            crate::topbar_transparency::refresh_pointer();
+            if let Some(work) = followup {
+                work();
+            }
+        }
+    }
+    poll(followup);
+}
+
+/// Runs work once the mouse button that triggered it has been released.
+fn after_buttons_released(work: impl FnOnce() + 'static) {
+    fn poll(work: Option<Box<dyn FnOnce()>>) {
+        let down = crate::topbar_transparency::mouse_buttons()
+            .is_some_and(|buttons| buttons.iter().any(|pressed| *pressed));
+        if down {
+            slint::Timer::single_shot(Duration::from_millis(5), move || poll(work));
+        } else if let Some(work) = work {
+            work();
+        }
+    }
+    poll(Some(Box::new(work)));
+}
+
+/// Opens the emblem's main menu at its original anchor.
+fn show_main_menu(ui: &AvroTopBar, tools_menu: Option<&Rc<crate::tools_menu::ToolsMenuHost>>) {
+    let host = tools_menu.cloned();
+    defer_native_menu(ui, move |ui| {
+        ui.set_context_open(false);
+        ui.set_open_menu(0);
+        let Some(host) = host else {
+            finish_native_menu(ui);
+            return;
+        };
+        let labels = [
+            ("Toggle keyboard mode", Some("toggle-mode.ico")),
+            ("Jump to top", Some("jump-top.ico")),
+            ("Jump to system tray", Some("jump-tray.ico")),
+        ];
+        let (x, y) = control_anchor(ui, 3.0);
+        begin_native_menu();
+        crate::topbar_transparency::set_bar_enabled(false);
+        let choice = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
+        let drag_handoff = take_native_drag_handoff();
+        finish_native_menu(ui);
+        if drag_handoff {
+            return;
+        }
+        let followup = if choice.is_none() {
+            pending_click_followup(ui, "avro-icon")
+        } else {
+            let _ = crate::topbar_transparency::take_click_info();
+            None
+        };
+        release_bar_and(followup);
+        if let Some(index) = choice {
+            match index {
+                0 => {
+                    let now = !ui.get_is_bangla();
+                    ui.set_is_bangla(now);
+                    ui.invoke_mode_toggled(now);
+                }
+                1 => ui.invoke_jump_to_top(),
+                2 => ui.invoke_tray_requested(),
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Toggles the Slint layout menu at the anchor of the control that opened it.
+/// `x` is the control's runtime left edge: 35 for the chevron, 92 for the
+/// layout viewer's non-left click.
+fn toggle_layout_menu(ui: &AvroTopBar, x: f32) {
+    let same = ui.get_open_menu() == 3 && (ui.get_layout_menu_x() - x).abs() < 0.5;
+    ui.set_context_open(false);
+    if same {
+        ui.set_open_menu(0);
+    } else {
+        ui.set_layout_menu_x(x);
+        ui.set_open_menu(3);
+    }
+}
+
+fn show_tools_menu(
+    ui: &AvroTopBar,
+    host: &Rc<crate::tools_menu::ToolsMenuHost>,
+    options: &Rc<RefCell<crate::settings_file::AvroSettingsState>>,
+) {
+    let host = Rc::clone(host);
+    let options = Rc::clone(options);
+    defer_native_menu(ui, move |ui| {
+        let position = ui.window().position();
+        let (x, y) =
+            crate::tools_menu::menu_anchor((position.x, position.y), ui.window().scale_factor());
+        let opts = options.borrow().clone();
+        begin_native_menu();
+        crate::topbar_transparency::set_bar_enabled(false);
+        let choice = host.show(x, y, &opts);
+        let drag_handoff = take_native_drag_handoff();
+        finish_native_menu(ui);
+        if drag_handoff {
+            return;
+        }
+        let followup = if choice.is_none() {
+            pending_click_followup(ui, "tools")
+        } else {
+            let _ = crate::topbar_transparency::take_click_info();
+            None
+        };
+        release_bar_and(followup);
+        if let Some(choice) = choice {
+            if let Some(cmd) = crate::tools_menu::ToolsMenuHost::commands_for(&choice) {
+                match cmd {
+                    crate::tools_menu::ToolsCommand::Menu(label) => {
+                        ui.invoke_menu_command(label.into());
+                    }
+                    crate::tools_menu::ToolsCommand::Context {
+                        action,
+                        target,
+                        kind,
+                    } => {
+                        ui.invoke_context_command(action.into(), target.into(), kind.into());
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn show_web_menu(ui: &AvroTopBar, host: &Rc<crate::tools_menu::ToolsMenuHost>) {
+    let host = Rc::clone(host);
+    defer_native_menu(ui, move |ui| {
+        let labels = [
+            ("Check for Update", Some("context-update.svg")),
+            ("Resources Management", Some("resources.ico")),
+            ("Free Bangla Fonts...", Some("free-fonts.svg")),
+            ("www.OmicronLab.com", Some("omicronlab.png")),
+            ("Avro Community on Telegram", Some("telegram.png")),
+            ("Avro Community on Facebook", Some("facebook.png")),
+        ];
+        let (x, y) = control_anchor(ui, 188.0);
+        begin_native_menu();
+        crate::topbar_transparency::set_bar_enabled(false);
+        let choice = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
+        let drag_handoff = take_native_drag_handoff();
+        finish_native_menu(ui);
+        if drag_handoff {
+            return;
+        }
+        let followup = if choice.is_none() {
+            pending_click_followup(ui, "web")
+        } else {
+            let _ = crate::topbar_transparency::take_click_info();
+            None
+        };
+        release_bar_and(followup);
+        if let Some(index) = choice {
+            ui.invoke_menu_command(labels[index].0.into());
+        }
+    });
+}
+
+fn show_help_menu(ui: &AvroTopBar, host: &Rc<crate::tools_menu::ToolsMenuHost>) {
+    let host = Rc::clone(host);
+    defer_native_menu(ui, move |ui| {
+        let labels = [("About Avro Keyboard...", Some("about.png"))];
+        let (x, y) = control_anchor(ui, 220.0);
+        begin_native_menu();
+        crate::topbar_transparency::set_bar_enabled(false);
+        let chosen = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
+        let drag_handoff = take_native_drag_handoff();
+        finish_native_menu(ui);
+        if drag_handoff {
+            return;
+        }
+        let followup = if chosen.is_none() {
+            pending_click_followup(ui, "help")
+        } else {
+            let _ = crate::topbar_transparency::take_click_info();
+            None
+        };
+        release_bar_and(followup);
+        if chosen.is_some() {
+            ui.set_open_menu(8);
+        }
+    });
+}
+
+fn show_exit_menu(ui: &AvroTopBar, host: &Rc<crate::tools_menu::ToolsMenuHost>) {
+    let host = Rc::clone(host);
+    defer_native_menu(ui, move |ui| {
+        let labels = [
+            ("Jump to system tray", Some("jump-tray.ico")),
+            ("Exit", Some("exit.svg")),
+        ];
+        let (x, y) = control_anchor(ui, 252.0);
+        begin_native_menu();
+        crate::topbar_transparency::set_bar_enabled(false);
+        let choice = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
+        let drag_handoff = take_native_drag_handoff();
+        finish_native_menu(ui);
+        if drag_handoff {
+            return;
+        }
+        let followup = if choice.is_none() {
+            pending_click_followup(ui, "exit")
+        } else {
+            let _ = crate::topbar_transparency::take_click_info();
+            None
+        };
+        release_bar_and(followup);
+        if let Some(index) = choice {
+            if index == 0 {
+                ui.invoke_tray_requested();
+            } else {
+                ui.invoke_exit_requested();
+            }
+        }
+    });
 }
 
 /// The bar's window and the state it shows.
@@ -680,6 +1051,15 @@ pub struct AvroTopBarController {
     /// Repeated timer that keeps the idle working set flat after a typing
     /// session, even when the bar is hidden in the tray.
     idle_trimmer: slint::Timer,
+    /// The hidden window that owns the native Tools menu.
+    ///
+    /// Win32 delivers `WM_MENURBUTTONUP` to the menu's owner window, and the
+    /// bar's own window belongs to Slint's procedure, so the menu is tracked
+    /// against this one instead (see `crate::tools_menu`).
+    tools_menu: Option<std::rc::Rc<crate::tools_menu::ToolsMenuHost>>,
+    /// The last options pushed into the bar, kept so the native Tools menu can
+    /// be built from the same record the Slint menu used.
+    options: std::rc::Rc<std::cell::RefCell<crate::settings_file::AvroSettingsState>>,
 }
 
 impl AvroTopBarController {
@@ -709,9 +1089,16 @@ impl AvroTopBarController {
         let state = Rc::new(RefCell::new(TopBarState::new()));
         let positions = Rc::new(PositionStore::new());
         let settings = positions.settings();
-        if let Some(position) = settings.position {
-            ui.window()
-                .set_position(PhysicalPosition::new(position.x, position.y.max(0)));
+        {
+            let scale = ui.window().scale_factor();
+            let bar_width = (BAR_SIZE.0 as f32 * scale).round() as i32;
+            let screen_width = topbar_position::primary_screen_width();
+            let x = topbar_position::startup_x(
+                settings.position.map(|position| position.x),
+                bar_width,
+                screen_width,
+            );
+            ui.window().set_position(PhysicalPosition::new(x, 0));
         }
 
         // The mode label is live text in the built-in bar, in the mode button's
@@ -745,6 +1132,10 @@ impl AvroTopBarController {
             locale_follow: Rc::new(Cell::new(false)),
             ipc: Rc::new(IpcBridge::default()),
             idle_trimmer: slint::Timer::default(),
+            tools_menu: crate::tools_menu::ToolsMenuHost::create().map(std::rc::Rc::new),
+            options: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::settings_file::AvroSettingsState::default(),
+            )),
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
@@ -1009,7 +1400,7 @@ impl AvroTopBarController {
         BAR_SIZE
     }
 
-    /// Wires the drag handle, the menus and the exit button.
+    /// Wires the emblem drag, the menus and the exit button.
     fn wire_drag(&self, positions: &Rc<PositionStore>) {
         let drag: Rc<Cell<Option<Drag>>> = Rc::new(Cell::new(None));
         let weak = self.ui.as_weak();
@@ -1018,73 +1409,105 @@ impl AvroTopBarController {
             let Some(win) = weak.upgrade() else {
                 return;
             };
-            let window = win.window();
-            let scale = window.scale_factor();
-            let position = window.position();
+            let scale = win.window().scale_factor();
             start_drag.set(Some(Drag {
                 grab_x: x * scale,
                 grab_y: y * scale,
-                left: position.x as f32,
-                top: position.y as f32,
+                moved: false,
             }));
         });
         let weak = self.ui.as_weak();
         let move_drag = Rc::clone(&drag);
         self.ui.on_drag_move(move |x, y| {
-            let (Some(drag), Some(win)) = (move_drag.get(), weak.upgrade()) else {
+            let (Some(mut drag), Some(win)) = (move_drag.get(), weak.upgrade()) else {
                 return;
             };
             let window = win.window();
             let scale = window.scale_factor();
-            let cursor_x = drag.left + x * scale;
-            let cursor_y = drag.top + y * scale;
-            let new_left = (cursor_x - drag.grab_x).round();
-            // The magnet works while the pointer moves, not only on release: the
-            // bar pulls itself to the top edge as it comes within reach, which is
-            // what makes the edge feel like it holds the window (R-D51).
+            let position = window.position();
+            let cursor_x = position.x as f32 + x * scale;
+            let cursor_y = position.y as f32 + y * scale;
+            let new_left = (cursor_x - drag.grab_x).round() as i32;
+            // `FormMouseMove`'s XP snap workaround: a drag cannot go above 0.
+            let new_top = ((cursor_y - drag.grab_y).round() as i32).max(0);
             let wanted = BarPosition {
-                x: new_left as i32,
-                y: (cursor_y - drag.grab_y).round() as i32,
+                x: new_left,
+                y: new_top,
             };
-            let docking = topbar_position::is_docking(wanted);
-            let snapped = topbar_position::snap(wanted);
-            let new_top = snapped.y as f32;
-            if win.get_docking() != docking {
-                win.set_docking(docking);
+            let size = (
+                (BAR_SIZE.0 as f32 * scale).round() as i32,
+                (BAR_SIZE.1 as f32 * scale).round() as i32,
+            );
+            let area = topbar_position::work_area_for(wanted, size);
+            let snapped = topbar_position::snap(wanted, size, area);
+            // VCL compares the raw (top-clamped) target with the window's
+            // current, possibly snapped, position; even a one-pixel move while
+            // stuck to an edge marks the drag as moved.
+            if wanted.x != position.x || wanted.y != position.y {
+                drag.moved = true;
             }
-            window.set_position(PhysicalPosition::new(new_left as i32, new_top as i32));
-            move_drag.set(Some(Drag {
-                left: new_left,
-                top: new_top,
-                ..drag
-            }));
+            if snapped.x != position.x || snapped.y != position.y {
+                window.set_position(PhysicalPosition::new(snapped.x, snapped.y));
+            }
+            move_drag.set(Some(drag));
         });
         let end_drag = Rc::clone(&drag);
         let store = Rc::clone(positions);
         let weak = self.ui.as_weak();
+        let tools_menu = self.tools_menu.clone();
         self.ui.on_drag_end(move || {
-            end_drag.set(None);
+            let Some(drag) = end_drag.take() else {
+                return;
+            };
             let Some(win) = weak.upgrade() else {
                 return;
             };
-            if win.get_docking() {
-                win.set_docking(false);
-            }
             let position = win.window().position();
-            // A release near the edge leaves the bar where the magnet put it, so
-            // the stored position and the drawn one are the same number.
-            let snapped = topbar_position::snap(BarPosition {
+            store.save_position(BarPosition {
                 x: position.x,
                 y: position.y,
             });
-            if snapped.y != position.y {
-                win.window()
-                    .set_position(PhysicalPosition::new(snapped.x, snapped.y));
+            // `FormMouseUp`: a left release that did not move opens the main
+            // menu; a drag that moved leaves it closed.
+            if !drag.moved {
+                show_main_menu(&win, tools_menu.as_ref());
             }
-            store.save_position(BarPosition {
-                x: snapped.x,
-                y: snapped.y,
-            });
+        });
+        let store = Rc::clone(positions);
+        let weak = self.ui.as_weak();
+        let tools_menu = self.tools_menu.clone();
+        let hint = Rc::clone(&self.hint);
+        topbar_cursor::set_handler(move |event| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            match event {
+                topbar_cursor::NativeDragEvent::Press { .. } => {
+                    hint.cancel();
+                    win.set_context_open(false);
+                    win.set_open_menu(0);
+                }
+                topbar_cursor::NativeDragEvent::End {
+                    moved,
+                    emblem,
+                    x,
+                    y,
+                } => {
+                    store.save_position(BarPosition { x, y });
+                    if !moved && emblem {
+                        show_main_menu(&win, tools_menu.as_ref());
+                    }
+                }
+                topbar_cursor::NativeDragEvent::RightClick { emblem } => {
+                    if emblem {
+                        show_main_menu(&win, tools_menu.as_ref());
+                    } else {
+                        hint.cancel();
+                        win.set_context_open(false);
+                        win.set_open_menu(0);
+                    }
+                }
+            }
         });
         let store = Rc::clone(positions);
         let weak = self.ui.as_weak();
@@ -1123,89 +1546,176 @@ impl AvroTopBarController {
                 hint.cancel();
             }
         });
-        // A left click does what the icon names.
+        // One dispatcher serves every mouse button: Delphi's image handlers
+        // act on MouseUp regardless of button, except the emblem (left drags)
+        // and the layout viewer (left opens the viewer, other buttons open the
+        // layout menu).
         let weak = self.ui.as_weak();
         let state = Rc::clone(&self.state);
         let close_button_mode = Rc::clone(&self.close_button_mode);
-        self.ui.on_control_clicked(move |id| {
+        let tools_menu = self.tools_menu.clone();
+        let options = Rc::clone(&self.options);
+        let dispatch: ControlDispatch = Rc::new(move |id, left_button| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            match id.as_str() {
-                "avro-icon" => {}
+            let close_panels = || {
+                ui.set_context_open(false);
+                ui.set_open_menu(0);
+            };
+            match id {
+                "avro-icon" => {
+                    if !left_button {
+                        show_main_menu(&ui, tools_menu.as_ref());
+                    }
+                }
                 "keyboard-mode" => {
+                    close_panels();
                     let now = !ui.get_is_bangla();
                     ui.set_is_bangla(now);
                     state.borrow_mut().is_bangla = now;
                     ui.invoke_mode_toggled(now);
                 }
-                "keyboard-layout" => {
-                    let open = ui.get_open_menu() == 3;
-                    ui.set_open_menu(if open { 0 } else { 3 });
-                }
+                "keyboard-layout" => toggle_layout_menu(&ui, 35.0),
                 "layout-viewer" => {
-                    ui.set_open_menu(0);
-                    ui.invoke_open_layout_viewer();
+                    if left_button {
+                        close_panels();
+                        ui.invoke_open_layout_viewer();
+                    } else {
+                        toggle_layout_menu(&ui, 92.0);
+                    }
                 }
                 "avro-mouse" => {
-                    ui.set_open_menu(0);
+                    close_panels();
                     ui.invoke_open_avro_mouse();
                 }
                 "tools" => {
-                    let open = ui.get_open_menu() == 4;
-                    ui.set_open_menu(if open { 0 } else { 4 });
+                    if let Some(host) = tools_menu.as_ref() {
+                        close_panels();
+                        show_tools_menu(&ui, host, &options);
+                    } else {
+                        let open = ui.get_open_menu() == 4;
+                        ui.set_context_open(false);
+                        ui.set_open_menu(if open { 0 } else { 4 });
+                    }
                 }
                 "web" => {
-                    let open = ui.get_open_menu() == 5;
-                    ui.set_open_menu(if open { 0 } else { 5 });
+                    if let Some(host) = tools_menu.as_ref() {
+                        close_panels();
+                        show_web_menu(&ui, host);
+                    } else {
+                        let open = ui.get_open_menu() == 5;
+                        ui.set_context_open(false);
+                        ui.set_open_menu(if open { 0 } else { 5 });
+                    }
                 }
                 "help" => {
-                    let open = ui.get_open_menu() == 6;
-                    ui.set_open_menu(if open { 0 } else { 6 });
+                    if let Some(host) = tools_menu.as_ref() {
+                        close_panels();
+                        show_help_menu(&ui, host);
+                    } else {
+                        ui.set_context_open(false);
+                        ui.set_open_menu(if ui.get_open_menu() == 8 { 0 } else { 8 });
+                    }
                 }
                 "exit" => match close_button_mode.get() {
                     1 => {
-                        ui.set_open_menu(0);
+                        close_panels();
                         ui.invoke_exit_requested();
                     }
                     0 => {
-                        ui.set_open_menu(0);
+                        close_panels();
                         ui.invoke_tray_requested();
                     }
                     _ => {
-                        let open = ui.get_open_menu() == 7;
-                        ui.set_open_menu(if open { 0 } else { 7 });
+                        if let Some(host) = tools_menu.as_ref() {
+                            close_panels();
+                            show_exit_menu(&ui, host);
+                        } else {
+                            let open = ui.get_open_menu() == 7;
+                            ui.set_context_open(false);
+                            ui.set_open_menu(if open { 0 } else { 7 });
+                        }
                     }
                 },
                 _ => {}
             }
         });
-        // A right click opens the menu that belongs to the icon.
+        let dispatch_left = Rc::clone(&dispatch);
+        self.ui
+            .on_control_clicked(move |id| dispatch_left(id.as_str(), true));
+        let dispatch_right = Rc::clone(&dispatch);
+        self.ui
+            .on_control_right_clicked(move |id| dispatch_right(id.as_str(), false));
+        // A click on another bar control while the Slint layout menu is open
+        // closes that menu and performs the clicked control's action, so
+        // switching menus takes one click. Clicking the owning control only
+        // closes.
         let weak = self.ui.as_weak();
-        self.ui.on_control_right_clicked(move |id| {
-            let Some(ui) = weak.upgrade() else {
+        self.ui.on_menu_bar_click(move |left, x, y, owner| {
+            let Some(id) = control_id_at_logical(x, y) else {
                 return;
             };
-            let menu = match id.as_str() {
-                "layout-viewer" | "keyboard-layout" => 3,
-                "avro-mouse" | "tools" => 4,
-                "web" => 5,
-                "help" => 6,
-                "exit" => 7,
-                _ => 0,
-            };
-            if menu != 0 {
-                ui.set_open_menu(menu);
+            if id == owner.as_str() {
+                return;
             }
+            let weak = weak.clone();
+            after_buttons_released(move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let weak = ui.as_weak();
+                // Let Slint apply the closed layout (and shrink the window)
+                // before a forwarded native menu opens its modal loop.
+                slint::Timer::single_shot(Duration::from_millis(30), move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    invoke_control_action(&ui, id, left);
+                });
+            });
         });
         // A layout row's right click opens the five actions beside it.
         let weak = self.ui.as_weak();
+        let tools_menu = self.tools_menu.clone();
+        let commands = Rc::clone(&self.layout_commands);
         self.ui.on_layout_context_requested(move |layout| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            ui.set_context_layout(layout);
-            ui.set_open_menu(9);
+            if let Some(host) = tools_menu.as_ref() {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let host = Rc::clone(host);
+                let commands = Rc::clone(&commands);
+                defer_native_menu(&ui, move |ui| {
+                    let labels = [
+                        ("Edit", Some("context-edit.svg")),
+                        ("Export", Some("context-export.svg")),
+                        ("Check For Update", Some("context-update.svg")),
+                        ("Read Description", Some("context-description.svg")),
+                        ("Set Direct Shortcut", Some("context-shortcut.svg")),
+                        ("Delete", Some("context-delete.svg")),
+                    ];
+                    let (x, y) = crate::native_menu::cursor_position();
+                    begin_native_menu();
+                    crate::topbar_transparency::set_bar_enabled(false);
+                    let chosen = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
+                    let drag_handoff = take_native_drag_handoff();
+                    finish_native_menu(ui);
+                    if drag_handoff {
+                        let _ = crate::topbar_transparency::take_click_info();
+                        return;
+                    }
+                    release_bar_and(None);
+                    if let Some(idx) = chosen {
+                        if let Some(f) = commands.borrow().as_ref() {
+                            f(labels[idx].0, &layout);
+                        }
+                    }
+                });
+            } else if let Some(ui) = weak.upgrade() {
+                ui.set_context_layout(layout);
+                ui.set_open_menu(9);
+            }
         });
         // The five actions are the shell's: the bar reports which one was
         // chosen for which layout and leaves the work to `bind_layout_commands`.
@@ -1286,6 +1796,7 @@ impl AvroTopBarController {
             state.output_unicode = !options.output_as_ansi;
             state.ignore_capslock = options.ignore_caps_lock;
         }
+        *self.options.borrow_mut() = options.clone();
         crate::shell_options::apply_to_bar(options, self);
         self.broadcast_engine_state();
     }

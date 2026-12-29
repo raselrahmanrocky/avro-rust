@@ -108,6 +108,17 @@ pub fn mouse_buttons() -> Option<[bool; 3]> {
     imp::mouse_buttons()
 }
 
+/// The last mouse button-down recorded by the global mouse hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickInfo {
+    /// Screen X of the press.
+    pub x: i32,
+    /// Screen Y of the press.
+    pub y: i32,
+    /// Whether the press was the left mouse button.
+    pub left: bool,
+}
+
 /// Takes the last outside button-down recorded by the mouse hook, in screen
 /// coordinates. `None` when no button went down since the previous call.
 #[must_use]
@@ -115,11 +126,54 @@ pub fn take_click() -> Option<(i32, i32)> {
     imp::take_click()
 }
 
+/// Takes the last button-down with its button, in screen coordinates.
+#[must_use]
+pub fn take_click_info() -> Option<ClickInfo> {
+    imp::take_click_info()
+}
+
+/// Enables or disables the Top Bar window while a native popup is active.
+///
+/// A disabled bar still lets Windows dismiss the popup on an outside click, but
+/// does not queue that click into Slint's pointer state; the menu layer then
+/// forwards a click that landed on a control after the popup closes.
+pub fn set_bar_enabled(enabled: bool) {
+    imp::set_bar_enabled(WINDOW_TITLE, enabled);
+}
+
+/// Keeps the Top Bar in the topmost band after a native popup closes.
+pub fn raise_bar() {
+    imp::raise_bar(WINDOW_TITLE);
+}
+
+/// Invalidates the Top Bar so Slint repaints it after a native menu closes.
+pub fn invalidate_bar() {
+    imp::invalidate_bar(WINDOW_TITLE);
+}
+
+/// Posts a mouse-move at the real cursor after re-enabling the bar, making
+/// Slint recompute which control is highlighted.
+pub fn refresh_pointer() {
+    imp::refresh_pointer(WINDOW_TITLE);
+}
+
 /// Whether a screen point is inside the bar window, or `None` when the window
 /// does not exist yet or the platform has no such probe.
 #[must_use]
 pub fn window_contains(x: i32, y: i32) -> Option<bool> {
     imp::window_contains(WINDOW_TITLE, x, y)
+}
+
+/// Marks whether a native popup menu is currently tracked on this thread.
+pub fn set_native_menu_active(active: bool) {
+    imp::set_native_menu_active(active);
+}
+
+/// Takes whether the mouse hook already dismissed a native menu to start a
+/// native bar drag from the same press.
+#[must_use]
+pub fn take_drag_handoff() -> bool {
+    imp::take_drag_handoff()
 }
 
 /// Whether any button went from up to down between two polls.
@@ -180,6 +234,9 @@ mod imp {
     static CLICK_PENDING: AtomicBool = AtomicBool::new(false);
     static CLICK_X: AtomicI32 = AtomicI32::new(0);
     static CLICK_Y: AtomicI32 = AtomicI32::new(0);
+    static CLICK_LEFT: AtomicBool = AtomicBool::new(false);
+    static NATIVE_MENU_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static DRAG_HANDOFF: AtomicBool = AtomicBool::new(false);
 
     /// A Win32 screen rectangle, used by `GetWindowRect`.
     #[repr(C)]
@@ -204,12 +261,16 @@ mod imp {
         fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
         fn IsWindow(window: isize) -> i32;
         fn IsWindowVisible(window: isize) -> i32;
+        fn EnableWindow(window: isize, enable: i32) -> i32;
         fn GetWindowTextW(window: isize, buffer: *mut u16, length: i32) -> i32;
         fn GetWindowLongW(window: isize, index: i32) -> i32;
         fn SetWindowLongW(window: isize, index: i32, value: i32) -> i32;
         fn SetLayeredWindowAttributes(window: isize, key: u32, alpha: u8, flags: u32) -> i32;
         fn GetCursorPos(point: *mut Point) -> i32;
         fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
+        fn InvalidateRect(window: isize, rect: *const Rect, erase: i32) -> i32;
+        fn ScreenToClient(window: isize, point: *mut Point) -> i32;
+        fn PostMessageW(window: isize, message: u32, wparam: usize, lparam: isize) -> i32;
         fn GetForegroundWindow() -> isize;
         fn SetForegroundWindow(window: isize) -> i32;
         fn GetAsyncKeyState(key: i32) -> i16;
@@ -220,6 +281,7 @@ mod imp {
             thread: u32,
         ) -> isize;
         fn CallNextHookEx(hook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
+        fn EndMenu() -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -240,9 +302,29 @@ mod imp {
             if down {
                 // SAFETY: `lparam` is a live `MSLLHOOKSTRUCT` for this hook.
                 let info = unsafe { &*(lparam as *const MsllHookStruct) };
+                let left = matches!(wparam as u32, 0x0201 | 0x00A1);
                 CLICK_X.store(info.pt.x, Ordering::Release);
                 CLICK_Y.store(info.pt.y, Ordering::Release);
+                CLICK_LEFT.store(left, Ordering::Release);
                 CLICK_PENDING.store(true, Ordering::Release);
+                if left
+                    && NATIVE_MENU_ACTIVE.load(Ordering::Acquire)
+                    && let Some(window) = bar_window(super::WINDOW_TITLE)
+                    && crate::topbar_cursor::is_draggable_screen_point(window, info.pt.x, info.pt.y)
+                {
+                    DRAG_HANDOFF.store(true, Ordering::Release);
+                    // End the nested context popup and its parent popup, then
+                    // enable the bar so this same press reaches the caption.
+                    // SAFETY: `EndMenu` only ends a menu active on this thread.
+                    unsafe {
+                        let _ = EndMenu();
+                        let _ = EndMenu();
+                    }
+                    // SAFETY: `window` is this process's live bar window.
+                    unsafe {
+                        EnableWindow(window, 1);
+                    }
+                }
             }
         }
         // SAFETY: forwarding to the next hook has no other preconditions.
@@ -414,14 +496,84 @@ mod imp {
 
     /// See [`super::take_click`].
     pub(super) fn take_click() -> Option<(i32, i32)> {
+        super::take_click_info().map(|click| (click.x, click.y))
+    }
+
+    /// See [`super::take_click_info`].
+    pub(super) fn take_click_info() -> Option<super::ClickInfo> {
         ensure_hook();
         if CLICK_PENDING.swap(false, Ordering::AcqRel) {
-            Some((
-                CLICK_X.load(Ordering::Acquire),
-                CLICK_Y.load(Ordering::Acquire),
-            ))
+            Some(super::ClickInfo {
+                x: CLICK_X.load(Ordering::Acquire),
+                y: CLICK_Y.load(Ordering::Acquire),
+                left: CLICK_LEFT.load(Ordering::Acquire),
+            })
         } else {
             None
+        }
+    }
+
+    /// See [`super::set_native_menu_active`].
+    pub(super) fn set_native_menu_active(active: bool) {
+        NATIVE_MENU_ACTIVE.store(active, Ordering::Release);
+    }
+
+    /// See [`super::take_drag_handoff`].
+    pub(super) fn take_drag_handoff() -> bool {
+        DRAG_HANDOFF.swap(false, Ordering::AcqRel)
+    }
+
+    /// See [`super::set_bar_enabled`].
+    pub(super) fn set_bar_enabled(title: &str, enabled: bool) {
+        let Some(window) = bar_window(title) else {
+            return;
+        };
+        // SAFETY: `window` is this process's live Top Bar window.
+        unsafe {
+            EnableWindow(window, i32::from(enabled));
+        }
+    }
+
+    /// See [`super::raise_bar`].
+    pub(super) fn raise_bar(title: &str) {
+        let Some(window) = bar_window(title) else {
+            return;
+        };
+        // A native popup can hand the topmost slot to another window; restore
+        // the bar's non-activating topmost contract without stealing focus.
+        crate::window_style::apply_floating_window_styles_raw(window);
+    }
+
+    /// See [`super::invalidate_bar`].
+    pub(super) fn invalidate_bar(title: &str) {
+        let Some(window) = bar_window(title) else {
+            return;
+        };
+        // SAFETY: `window` is this process's live Top Bar window and a null
+        // rectangle invalidates its whole client area.
+        unsafe {
+            let _ = InvalidateRect(window, std::ptr::null(), 0);
+        }
+    }
+
+    /// See [`super::refresh_pointer`].
+    pub(super) fn refresh_pointer(title: &str) {
+        let Some(window) = bar_window(title) else {
+            return;
+        };
+        let mut point = Point { x: 0, y: 0 };
+        // SAFETY: `point` is a live out-structure.
+        if unsafe { GetCursorPos(&raw mut point) } == 0 {
+            return;
+        }
+        // SAFETY: `window` is live and `point` is a live in-out structure.
+        if unsafe { ScreenToClient(window, &raw mut point) } == 0 {
+            return;
+        }
+        let lparam = (((point.y as u32) << 16) | ((point.x as u32) & 0xffff)) as isize;
+        // SAFETY: `window` is live; the mouse-move is only a pointer refresh.
+        unsafe {
+            let _ = PostMessageW(window, 0x0200, 0, lparam);
         }
     }
 
@@ -467,9 +619,34 @@ mod imp {
         None
     }
 
+    /// Off Windows there is no mouse hook.
+    pub(super) fn take_click_info() -> Option<super::ClickInfo> {
+        None
+    }
+
+    /// Off Windows there is no bar window to disable.
+    pub(super) fn set_bar_enabled(_title: &str, _enabled: bool) {}
+
+    /// Off Windows there is no bar window to raise.
+    pub(super) fn raise_bar(_title: &str) {}
+
+    /// Off Windows there is no bar window to invalidate.
+    pub(super) fn invalidate_bar(_title: &str) {}
+
+    /// Off Windows there is no pointer to refresh.
+    pub(super) fn refresh_pointer(_title: &str) {}
+
     /// Off Windows there is no bar-window probe.
     pub(super) fn window_contains(_title: &str, _x: i32, _y: i32) -> Option<bool> {
         None
+    }
+
+    /// Off Windows there is no native popup menu.
+    pub(super) fn set_native_menu_active(_active: bool) {}
+
+    /// Off Windows there is no drag handoff.
+    pub(super) fn take_drag_handoff() -> bool {
+        false
     }
 }
 

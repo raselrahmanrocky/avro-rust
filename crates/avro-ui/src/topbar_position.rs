@@ -33,43 +33,181 @@ pub struct BarPosition {
     pub y: i32,
 }
 
-/// How close the bar has to come to the top edge before it docks there.
-///
-/// The original has no such number: it stores only `TopBarPosX` and its window
-/// measured `y = 0`, so its vertical axis is a lock rather than a magnet
-/// (`docs/REVERSE_ENGINEERING.md` §2). A free-floating bar is this project's
-/// addition, and 20 px is the distance a user reads as "it wants to dock".
-pub const SNAP_DISTANCE: i32 = 20;
+/// VCL's `ScreenSnap` buffer from `uTopBar.dfm`: a dragged edge snaps when it is
+/// strictly closer than 32 pixels to a screen work-area edge.
+pub const SNAP_BUFFER: i32 = 32;
+
+/// A monitor's work area, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkArea {
+    /// Left edge.
+    pub left: i32,
+    /// Top edge.
+    pub top: i32,
+    /// Right edge (exclusive).
+    pub right: i32,
+    /// Bottom edge (exclusive).
+    pub bottom: i32,
+}
 
 /// Where the bar lands when it is dragged to `wanted`.
 ///
-/// Two rules, both from the original's behaviour rather than invented:
+/// Matches VCL's `ScreenSnap` with `SnapBuffer = 32` for a bar of `size` on
+/// `area`:
 ///
-/// * **The top edge is magnetic.** A position at the edge, or within
-///   [`SNAP_DISTANCE`] below it, docks at `y = 0`. That is the whole of the
-///   original's vertical freedom, so a user who drags towards the top expects
-///   the bar to end up flush.
-/// * **The top edge is a floor.** A drag cannot put the bar above the screen,
-///   which is why everything above the edge docks rather than staying there.
-///   One rule covers both: anything at or above the edge is at `y = 0`.
+/// * each bar edge strictly closer than 32 px to the matching work-area edge
+///   snaps flush to that edge;
+/// * the top edge is also a floor, so a drag above `0` clamps to `y = 0` even
+///   when it is beyond the snap buffer (`FormMouseMove`'s XP snap workaround).
 ///
-/// Horizontal position is left alone: the original's bar can sit anywhere along
-/// the top edge, and this function has no way to learn the screen's width.
+/// The comparison is strict: a 32 px gap stays put, matching Delphi's
+/// `Abs(...) < SnapBuffer`.
 #[must_use]
-pub fn snap(wanted: BarPosition) -> BarPosition {
-    let y = if is_docking(wanted) { 0 } else { wanted.y };
-    BarPosition { x: wanted.x, y }
+pub fn snap(wanted: BarPosition, size: (i32, i32), area: WorkArea) -> BarPosition {
+    let (width, height) = size;
+    let mut x = wanted.x;
+    let mut y = if wanted.y < 0 { 0 } else { wanted.y };
+
+    if (x - area.left).abs() < SNAP_BUFFER {
+        x = area.left;
+    } else if (x + width - area.right).abs() < SNAP_BUFFER {
+        x = area.right - width;
+    }
+
+    if (y - area.top).abs() < SNAP_BUFFER {
+        y = area.top;
+    } else if (y + height - area.bottom).abs() < SNAP_BUFFER {
+        y = area.bottom - height;
+    }
+
+    BarPosition { x, y }
 }
 
-/// Whether `wanted` is close enough to the top edge to dock there.
-///
-/// The bar draws its own "docking" hint from this, so the answer the window
-/// shows and the position a released drag takes cannot disagree.
+/// The work area of the monitor nearest `wanted`.
 #[must_use]
-pub fn is_docking(wanted: BarPosition) -> bool {
-    // At or above the edge counts, because the floor puts the bar there
-    // anyway; below it only the reach counts.
-    wanted.y <= SNAP_DISTANCE
+pub fn work_area_for(wanted: BarPosition, size: (i32, i32)) -> WorkArea {
+    imp::work_area(wanted, size)
+}
+
+/// The primary screen width in physical pixels (`Screen.Width`).
+#[must_use]
+pub fn primary_screen_width() -> i32 {
+    imp::primary_screen_width()
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{BarPosition, WorkArea};
+
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        monitor: Rect,
+        work: Rect,
+        flags: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MonitorFromRect(rect: *const Rect, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    pub(super) fn work_area(wanted: BarPosition, size: (i32, i32)) -> WorkArea {
+        let rect = Rect {
+            left: wanted.x,
+            top: wanted.y,
+            right: wanted.x + size.0,
+            bottom: wanted.y + size.1,
+        };
+        // SAFETY: `rect` is a live RECT for this call.
+        let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONEAREST) };
+        if monitor != 0 {
+            let mut info = MonitorInfo {
+                cb_size: u32::try_from(std::mem::size_of::<MonitorInfo>()).unwrap_or(40),
+                monitor: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                work: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                flags: 0,
+            };
+            // SAFETY: `info` is a live MONITORINFO with cbSize set.
+            if unsafe { GetMonitorInfoW(monitor, &raw mut info) } != 0 {
+                return WorkArea {
+                    left: info.work.left,
+                    top: info.work.top,
+                    right: info.work.right,
+                    bottom: info.work.bottom,
+                };
+            }
+        }
+        // SAFETY: plain system-metric queries.
+        let (width, height) =
+            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        WorkArea {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        }
+    }
+
+    pub(super) fn primary_screen_width() -> i32 {
+        // SAFETY: plain system-metric query.
+        unsafe { GetSystemMetrics(SM_CXSCREEN) }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::{BarPosition, WorkArea};
+
+    pub(super) fn work_area(_wanted: BarPosition, _size: (i32, i32)) -> WorkArea {
+        WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        }
+    }
+
+    pub(super) fn primary_screen_width() -> i32 {
+        1920
+    }
+}
+
+/// The screen-space X the bar takes at startup.
+///
+/// `FormCreate` starts at the saved `TopBarPosX` and `FormShow` repairs it when
+/// it would put the bar off the left or right edge of the primary screen:
+/// `Left := Screen.Width - Width - 250`. The sentinel `1000000` (and a fresh
+/// profile with no saved X) therefore lands at the right side of the screen,
+/// exactly as the original does.
+#[must_use]
+pub fn startup_x(saved_x: Option<i32>, bar_width: i32, screen_width: i32) -> i32 {
+    let valid = saved_x.filter(|x| *x >= 0 && *x + bar_width <= screen_width);
+    valid.unwrap_or(screen_width - bar_width - 250)
 }
 
 /// Everything the bar remembers between runs.
@@ -203,49 +341,88 @@ mod tests {
         TopBarSettings { position }
     }
 
-    #[test]
-    fn a_drag_near_the_top_edge_docks_flush() {
-        // The magnet: every position at the edge or within the reach below it
-        // becomes y = 0, and one pixel beyond the reach stays where it was.
-        for y in [-400, -20, -7, -1, 0, 1, 7, 20] {
-            let snapped = snap(BarPosition { x: 300, y });
-            assert_eq!(snapped.y, 0, "y = {y} should dock");
-            assert_eq!(snapped.x, 300, "docking must not move the bar sideways");
-        }
-        for y in [21, 100] {
-            let snapped = snap(BarPosition { x: 300, y });
-            assert_eq!(snapped.y, y, "y = {y} is out of reach");
+    fn screen() -> WorkArea {
+        WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
         }
     }
 
     #[test]
-    fn the_top_edge_is_a_floor_even_far_away() {
-        // The bar never leaves the screen: the original cannot render a bar
-        // above the top edge, so anything above it lands on it.
-        assert_eq!(snap(BarPosition { x: 5, y: -400 }).y, 0);
-        // Below the edge it keeps its own height.
-        assert_eq!(snap(BarPosition { x: 5, y: 400 }).y, 400);
+    fn the_top_edge_snaps_with_strict_32_pixels() {
+        for y in [-400, -20, -1, 0, 1, 31] {
+            let snapped = snap(BarPosition { x: 300, y }, (285, 30), screen());
+            assert_eq!(snapped.y, 0, "y = {y} should snap");
+            assert_eq!(snapped.x, 300);
+        }
+        for y in [32, 100] {
+            let snapped = snap(BarPosition { x: 300, y }, (285, 30), screen());
+            assert_eq!(snapped.y, y, "y = {y} is outside the strict buffer");
+        }
     }
 
     #[test]
-    fn the_docking_hint_and_the_drop_agree() {
-        // The window draws its hint from `is_docking` and a release takes
-        // `snap`, so the two must answer the same question the same way.
-        for y in -30..30 {
-            let wanted = BarPosition { x: 12, y };
-            let docks = is_docking(wanted);
-            assert_eq!(docks, snap(wanted).y == 0, "y = {y}");
+    fn the_left_edge_snaps_with_strict_32_pixels() {
+        for x in [0, 1, 31] {
+            assert_eq!(snap(BarPosition { x, y: 300 }, (285, 30), screen()).x, 0);
+        }
+        for x in [32, 100] {
+            assert_eq!(snap(BarPosition { x, y: 300 }, (285, 30), screen()).x, x);
+        }
+    }
+
+    #[test]
+    fn the_right_and_bottom_edges_snap_flush() {
+        // Right edge: target x is measured from the bar's right side.
+        assert_eq!(
+            snap(BarPosition { x: 1612, y: 300 }, (285, 30), screen()).x,
+            1635
+        );
+        assert_eq!(
+            snap(BarPosition { x: 1604, y: 300 }, (285, 30), screen()).x,
+            1635
+        );
+        assert_eq!(
+            snap(BarPosition { x: 1603, y: 300 }, (285, 30), screen()).x,
+            1603
+        );
+        // Bottom edge: work area bottom is 1040, bar height 30 -> top 1010.
+        for y in [979, 1010, 1018, 1019, 1030, 1041] {
+            assert_eq!(
+                snap(BarPosition { x: 300, y }, (285, 30), screen()).y,
+                1010,
+                "y = {y} should snap to the bottom"
+            );
+        }
+        for y in [978, 1042] {
+            assert_eq!(
+                snap(BarPosition { x: 300, y }, (285, 30), screen()).y,
+                y,
+                "y = {y} is 32 px away and must stay"
+            );
         }
     }
 
     #[test]
     fn a_snapped_position_is_already_snapped() {
-        // Applying the magnet twice must not move the bar: a saved position is
-        // re-snapped on restore, and a second pass cannot drift it.
-        for y in -400..400 {
-            let once = snap(BarPosition { x: 7, y });
-            assert_eq!(snap(once), once, "y = {y}");
+        for y in -400..1100 {
+            for x in [-50, 0, 7, 32, 1603, 1604, 1900, 2600] {
+                let once = snap(BarPosition { x, y }, (285, 30), screen());
+                assert_eq!(snap(once, (285, 30), screen()), once, "x = {x}, y = {y}");
+            }
         }
+    }
+
+    #[test]
+    fn startup_x_repairs_out_of_range_positions_like_form_show() {
+        assert_eq!(startup_x(None, 285, 1920), 1385);
+        assert_eq!(startup_x(Some(1_000_000), 285, 1920), 1385);
+        assert_eq!(startup_x(Some(-1), 285, 1920), 1385);
+        assert_eq!(startup_x(Some(0), 285, 1920), 0);
+        assert_eq!(startup_x(Some(1635), 285, 1920), 1635);
+        assert_eq!(startup_x(Some(1636), 285, 1920), 1385);
     }
 
     #[test]

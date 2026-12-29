@@ -17,6 +17,15 @@ avro-ipc = { workspace = true, optional = true }
 cosmic-text = "0.17"
 emojicon.workspace = true
 tiny-skia = "0.12"
+# Rasterises the menu icon SVGs (`src/icon_loader.rs`). It is optional and
+# feature-gated because the text service links this crate and must not carry
+# an SVG rasteriser: only a shell that shows native menus needs it.
+#
+# 0.47 is the version the Slint build dependency already resolves, so the lock
+# file gains no second copy. Default features are off: menu icons are plain
+# paths and shapes, so text layout, system fonts, memory-mapped fonts and
+# raster-image decoding would all be dead weight.
+resvg = { version = "0.47", optional = true, default-features = false }
 # The floating Top Bar (`docs/DECISIONS.md` R-D46) is an **optional** target.
 # `avro-tsf` links this crate into a text-service DLL, and a text service must
 # not carry a windowing toolkit, so Slint is off unless the `topbar` feature
@@ -82,7 +91,25 @@ tiny-skia = { version = "0.12", features = ["png-format"] }
 [features]
 default = []
 # Builds the Top Bar window and the unified `Avro Keyboard.exe` binary.
-topbar = ["settings-file", "dep:slint", "dep:serde_json", "dep:avro-hook"]
+#
+# It pulls in `native-menu`: the bar's Tools menu is a real Win32 popup menu, so
+# a build that shows the bar always carries that implementation. `native-menu`
+# stays its own feature so the menus can be built and tested without Slint.
+topbar = [
+    "settings-file",
+    "native-menu",
+    "dep:slint",
+    "dep:serde_json",
+    "dep:avro-hook",
+]
+# Builds the native Win32 popup menus (`src/native_menu.rs`), their icon
+# pipeline (`src/icon_loader.rs`) and the window procedure that answers
+# `WM_MENURBUTTONUP` (`src/wnd_proc.rs`), plus the demo that shows them.
+#
+# It is deliberately separate from `topbar`: the menus compile and their tests
+# run without Slint, so a menu change can be checked before it is wired into the
+# bar's window.
+native-menu = ["dep:windows", "dep:resvg"]
 # The dialog's options as data: reads and writes the `dialog` key of the shell's
 # settings file (`src/settings_file.rs`). It links no toolkit, so a headless
 # tool can read the options the dialog saved.
@@ -111,6 +138,15 @@ required-features = ["settings-shot"]
 name = "settings_live"
 path = "examples/settings_live.rs"
 required-features = ["settings"]
+
+# Runs the native Tools menu and its right-click encoding context menu in a real
+# window, with the menu's own icon bitmaps blended over a checkerboard.
+#
+#   cargo run -p avro-ui --features native-menu --example native_menu_demo
+[[example]]
+name = "native_menu_demo"
+path = "examples/native_menu_demo.rs"
+required-features = ["native-menu"]
 
 [[example]]
 name = "tsf_state"
