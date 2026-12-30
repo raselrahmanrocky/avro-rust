@@ -29,6 +29,17 @@
 /// The title this crate gives its bar window, which is how [`apply`] finds it.
 pub const WINDOW_TITLE: &str = crate::window_presentation::TOP_BAR_TITLE;
 
+/// The live Top Bar window handle, for native popup menu ownership.
+///
+/// Popup menus must be owned by the visible bar window itself: an unowned or
+/// hidden owner makes Windows play its error beep when the bar is clicked while
+/// a menu is up. Returns `None` until the backend has mapped the window (or off
+/// Windows).
+#[must_use]
+pub fn top_bar_hwnd() -> Option<isize> {
+    imp::top_bar_hwnd(WINDOW_TITLE)
+}
+
 /// The alpha change of one fade step, as the original's `+50` / `-50` loop.
 pub const FADE_STEP: u8 = 50;
 
@@ -95,13 +106,6 @@ pub fn presence() -> Option<Presence> {
     imp::presence(WINDOW_TITLE)
 }
 
-/// Returns focus to the last application window when the bar window itself
-/// became foreground, which is what showing the bar can do before its
-/// no-activate style is applied.
-pub fn release_foreground_to_app() {
-    imp::release_foreground_to_app(WINDOW_TITLE);
-}
-
 /// The left, right and middle mouse buttons, down or up, or `None` off Windows.
 #[must_use]
 pub fn mouse_buttons() -> Option<[bool; 3]> {
@@ -132,11 +136,10 @@ pub fn take_click_info() -> Option<ClickInfo> {
     imp::take_click_info()
 }
 
-/// Enables or disables the Top Bar window while a native popup is active.
+/// Enables or disables the Top Bar window.
 ///
-/// A disabled bar still lets Windows dismiss the popup on an outside click, but
-/// does not queue that click into Slint's pointer state; the menu layer then
-/// forwards a click that landed on a control after the popup closes.
+/// Native popups keep the bar enabled: a disabled owner makes Windows play its
+/// error beep when clicked while the menu is up.
 pub fn set_bar_enabled(enabled: bool) {
     imp::set_bar_enabled(WINDOW_TITLE, enabled);
 }
@@ -167,6 +170,12 @@ pub fn window_contains(x: i32, y: i32) -> Option<bool> {
 /// Marks whether a native popup menu is currently tracked on this thread.
 pub fn set_native_menu_active(active: bool) {
     imp::set_native_menu_active(active);
+}
+
+/// Whether a native popup menu is currently being tracked.
+#[must_use]
+pub fn native_menu_active() -> bool {
+    imp::native_menu_active()
 }
 
 /// Takes whether the mouse hook already dismissed a native menu to start a
@@ -270,9 +279,8 @@ mod imp {
         fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
         fn InvalidateRect(window: isize, rect: *const Rect, erase: i32) -> i32;
         fn ScreenToClient(window: isize, point: *mut Point) -> i32;
-        fn PostMessageW(window: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+        fn SendMessageW(window: isize, message: u32, wparam: usize, lparam: isize) -> isize;
         fn GetForegroundWindow() -> isize;
-        fn SetForegroundWindow(window: isize) -> i32;
         fn GetAsyncKeyState(key: i32) -> i16;
         fn SetWindowsHookExW(
             kind: i32,
@@ -410,6 +418,11 @@ mod imp {
         Some(window)
     }
 
+    /// See [`super::top_bar_hwnd`].
+    pub(super) fn top_bar_hwnd(title: &str) -> Option<isize> {
+        bar_window(title)
+    }
+
     /// See [`super::apply`].
     pub(super) fn apply(title: &str, alpha: u8) -> bool {
         let Some(window) = bar_window(title) else {
@@ -435,25 +448,6 @@ mod imp {
         // SAFETY: `window` came from `EnumWindows`, and the three other values
         // are plain integers.
         unsafe { SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA) != 0 }
-    }
-
-    /// See [`super::release_foreground_to_app`].
-    pub(super) fn release_foreground_to_app(title: &str) {
-        let Some(window) = bar_window(title) else {
-            return;
-        };
-        // SAFETY: `GetForegroundWindow` takes no arguments.
-        if unsafe { GetForegroundWindow() } != window {
-            return;
-        }
-        let app = crate::window_mode::last_app_window();
-        if app == 0 || app == window {
-            return;
-        }
-        // SAFETY: `app` is a live window handle verified by `last_app_window`,
-        // and this process owns the foreground window so Windows honours the
-        // request.
-        unsafe { SetForegroundWindow(app) };
     }
 
     /// See [`super::presence`].
@@ -518,6 +512,10 @@ mod imp {
         NATIVE_MENU_ACTIVE.store(active, Ordering::Release);
     }
 
+    pub(super) fn native_menu_active() -> bool {
+        NATIVE_MENU_ACTIVE.load(Ordering::Acquire)
+    }
+
     /// See [`super::take_drag_handoff`].
     pub(super) fn take_drag_handoff() -> bool {
         DRAG_HANDOFF.swap(false, Ordering::AcqRel)
@@ -572,8 +570,10 @@ mod imp {
         }
         let lparam = (((point.y as u32) << 16) | ((point.x as u32) & 0xffff)) as isize;
         // SAFETY: `window` is live; the mouse-move is only a pointer refresh.
+        // Sending synchronously updates Slint's cached pointer before any
+        // queued button messages from the menu dismissal are dispatched.
         unsafe {
-            let _ = PostMessageW(window, 0x0200, 0, lparam);
+            let _ = SendMessageW(window, 0x0200, 0, lparam);
         }
     }
 
@@ -596,6 +596,11 @@ mod imp {
 mod imp {
     //! Every other platform: no fade, and no claim of one.
 
+    /// Off Windows there is no bar window to own a native menu.
+    pub(super) fn top_bar_hwnd(_title: &str) -> Option<isize> {
+        None
+    }
+
     /// See [`super::apply`]; false means "this platform does not fade the bar".
     pub(super) fn apply(_title: &str, _alpha: u8) -> bool {
         false
@@ -605,9 +610,6 @@ mod imp {
     pub(super) fn presence(_title: &str) -> Option<super::Presence> {
         None
     }
-
-    /// Off Windows there is no bar window to steal focus.
-    pub(super) fn release_foreground_to_app(_title: &str) {}
 
     /// Off Windows there is no global mouse-button poll.
     pub(super) fn mouse_buttons() -> Option<[bool; 3]> {
@@ -643,6 +645,10 @@ mod imp {
 
     /// Off Windows there is no native popup menu.
     pub(super) fn set_native_menu_active(_active: bool) {}
+
+    pub(super) fn native_menu_active() -> bool {
+        false
+    }
 
     /// Off Windows there is no drag handoff.
     pub(super) fn take_drag_handoff() -> bool {

@@ -289,34 +289,18 @@ pub(crate) fn apply_capture_commit<F>(
 /// title, message, buttons and default button (Cancel), returning Yes only.
 #[cfg(windows)]
 fn ask_conflict(new_hotkey: &str, feature_name: &str) -> bool {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MessageBoxW(window: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
-        fn GetActiveWindow() -> isize;
-    }
+    use crate::dialog_utils::{self, IDYES, MB_DEFBUTTON3, MB_ICONWARNING, MB_YESNOCANCEL};
 
     let message = format!(
         "The hotkey \"{new_hotkey}\" conflicts with the hotkey selected for \"{feature_name}\". If you continue, the hotkey for \"{feature_name}\" will be cleared. Continue?"
     );
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
-    let text = wide(&message);
-    let caption = wide("Hotkey Conflict");
-    const MB_YESNOCANCEL: u32 = 0x0000_0003;
-    const MB_ICONWARNING: u32 = 0x0000_0030;
-    const MB_DEFBUTTON3: u32 = 0x0000_0200;
-    const MB_SETFOREGROUND: u32 = 0x0001_0000;
-    const MB_TOPMOST: u32 = 0x0004_0000;
-    const IDYES: i32 = 6;
     crate::topbar_hotkeys::set_capture_paused(true);
-    // SAFETY: both strings are NUL-terminated and live for the whole call.
-    let result = unsafe {
-        MessageBoxW(
-            GetActiveWindow(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3 | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
+    let result = dialog_utils::show_topmost_message_box(
+        dialog_utils::dialog_owner(),
+        "Hotkey Conflict",
+        &message,
+        MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
+    );
     crate::topbar_hotkeys::set_capture_paused(false);
     result == IDYES
 }

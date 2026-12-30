@@ -96,6 +96,19 @@ mod imp {
     const WM_NCRBUTTONDOWN: u32 = 0x00A4;
     const WM_NCRBUTTONUP: u32 = 0x00A5;
     const WM_NCRBUTTONDBLCLK: u32 = 0x00A6;
+    /// `WM_DRAWITEM` / `WM_MEASUREITEM`: sent to the menu's owner window.
+    const WM_DRAWITEM: u32 = 0x002B;
+    const WM_MEASUREITEM: u32 = 0x002C;
+    const WM_MENUCOMMAND: u32 = 0x0126;
+    /// `WM_MENURBUTTONUP`: right click on a tracked menu row.
+    const WM_MENURBUTTONUP: u32 = 0x0122;
+    /// `WM_RBUTTONDOWN` / `WM_RBUTTONUP` / `WM_RBUTTONDBLCLK`.
+    const WM_RBUTTONDOWN: u32 = 0x0204;
+    const WM_RBUTTONUP: u32 = 0x0205;
+    const WM_RBUTTONDBLCLK: u32 = 0x0206;
+    /// `WM_ENTERMENULOOP` / `WM_EXITMENULOOP`.
+    const WM_ENTERMENULOOP: u32 = 0x0211;
+    const WM_EXITMENULOOP: u32 = 0x0212;
     /// `WM_MOVING` / `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`.
     const WM_MOVING: u32 = 0x0216;
     const WM_ENTERSIZEMOVE: u32 = 0x0231;
@@ -181,8 +194,10 @@ mod imp {
         fn SetCursor(cursor: isize) -> isize;
         fn GetCursorPos(point: *mut Point) -> i32;
         fn ScreenToClient(window: isize, point: *mut Point) -> i32;
+        fn ReleaseCapture() -> i32;
         fn GetDpiForWindow(window: isize) -> u32;
         fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
+        fn GetClientRect(window: isize, rect: *mut Rect) -> i32;
         fn CreateIconFromResourceEx(
             data: *const u8,
             size: u32,
@@ -349,6 +364,23 @@ mod imp {
         (unsafe { GetWindowRect(window, &raw mut rect) } != 0).then_some(rect)
     }
 
+    /// Whether a `WM_RBUTTON*` message's client point is inside the bar.
+    fn client_contains(window: isize, lparam: isize) -> bool {
+        let (x, y) = screen_point_from_lparam(lparam);
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: `rect` is a live out-pointer and `window` is live.
+        (unsafe { GetClientRect(window, &raw mut rect) }) != 0
+            && x >= rect.left
+            && x < rect.right
+            && y >= rect.top
+            && y < rect.bottom
+    }
+
     fn start_gesture(window: isize, emblem: bool, screen_x: i32, screen_y: i32) {
         if let Some(rect) = window_rect(window) {
             GESTURE.with(|slot| {
@@ -406,6 +438,48 @@ mod imp {
         lparam: isize,
     ) -> isize {
         match message {
+            // Native popups are owned by the bar window itself, so Win32 sends
+            // their notifications here before Slint's procedure sees them.
+            WM_ENTERMENULOOP => {
+                // SAFETY: releasing capture has no precondition; a held capture
+                // would leave the clicked bar button highlighted during the menu.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            WM_EXITMENULOOP => {
+                // SAFETY: releasing capture has no precondition.
+                let _ = unsafe { ReleaseCapture() };
+                crate::topbar_transparency::invalidate_bar();
+            }
+            WM_MENURBUTTONUP => {
+                if crate::native_menu::on_menu_right_button(window, lparam, wparam) {
+                    return 0;
+                }
+            }
+            WM_MENUCOMMAND => {
+                if crate::native_menu::on_menu_command(lparam, wparam) {
+                    return 0;
+                }
+            }
+            // A right click on a native menu row reaches the owner after the
+            // menu closes; forwarding that stale message to Slint would replay
+            // the click on the last hovered bar control and reopen the menu.
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK => {
+                if crate::topbar_transparency::native_menu_active()
+                    || !client_contains(window, lparam)
+                {
+                    return 0;
+                }
+            }
+            WM_MEASUREITEM => {
+                if crate::native_menu::on_measure_item(lparam) {
+                    return 1;
+                }
+            }
+            WM_DRAWITEM => {
+                if crate::native_menu::on_draw_item(lparam) {
+                    return 1;
+                }
+            }
             WM_NCHITTEST => {
                 let (x, y) = screen_point_from_lparam(lparam);
                 if draggable_zone_at_screen(window, x, y).is_some() {
@@ -544,10 +618,10 @@ mod imp {
     }
 
     /// See [`super::install`].
+    ///
+    /// The subclass is installed even if the cursor resource cannot be created:
+    /// the procedure also forwards native menu notifications for the bar window.
     pub(super) fn install() -> bool {
-        if cursor() == 0 {
-            return false;
-        }
         let Some(window) = find(WINDOW_TITLE) else {
             return false;
         };

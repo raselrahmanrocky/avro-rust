@@ -320,10 +320,7 @@ pub fn discover_ansi_mappings(dirs: &[PathBuf]) -> Vec<AnsiMappingRecord> {
             if avro_core::ansi::is_default_encoding(&label) {
                 continue;
             }
-            let Ok(document) = fs::read_to_string(&path) else {
-                continue;
-            };
-            if validate_document(&document, &path.display().to_string()).is_err() {
+            if !document_valid(&path) {
                 continue;
             }
             if !seen.insert(label.to_ascii_lowercase()) {
@@ -342,6 +339,40 @@ pub fn discover_ansi_mappings(dirs: &[PathBuf]) -> Vec<AnsiMappingRecord> {
             .cmp(&right.label.to_ascii_lowercase())
     });
     records
+}
+
+/// Whether the mapping file at `path` parses and validates.
+///
+/// The menu asks for the discovered rows on every open, and each file is tens
+/// of kilobytes of JSON. Validating one is cached against its modification
+/// time and length, so repeated menu opens only stat the files and an edited
+/// or replaced file is parsed again.
+fn document_valid(path: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    type Validated = (Option<std::time::SystemTime>, u64, bool);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Validated>>> = OnceLock::new();
+
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let modified = metadata.modified().ok();
+    let length = metadata.len();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some((stamp, len, valid)) = map.get(path)
+        && *stamp == modified
+        && *len == length
+    {
+        return *valid;
+    }
+    let valid = fs::read_to_string(path)
+        .is_ok_and(|document| validate_document(&document, &path.display().to_string()).is_ok());
+    if let Ok(mut map) = cache.lock() {
+        map.insert(path.to_path_buf(), (modified, length, valid));
+    }
+    valid
 }
 
 /// The menu rows: every discovered mapping file, or a single compiled

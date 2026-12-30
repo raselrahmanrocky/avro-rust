@@ -43,9 +43,14 @@ mod imp {
     const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const OFN_HIDEREADONLY: u32 = 0x0000_0004;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    /// `OFN_ENABLEHOOK`: lets the hook pin the common dialog topmost.
+    const OFN_ENABLEHOOK: u32 = 0x0000_0100;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
     const OFN_EXPLORER: u32 = 0x0008_0000;
+    /// `WM_INITDIALOG` / `WM_SHOWWINDOW`.
+    const WM_INITDIALOG: u32 = 0x0110;
+    const WM_SHOWWINDOW: u32 = 0x0018;
 
     #[repr(C)]
     struct OpenFileNameW {
@@ -86,6 +91,19 @@ mod imp {
 
     fn wide_str(text: &str) -> Vec<u16> {
         wide(OsStr::new(text))
+    }
+
+    /// Pins the common dialog to the topmost band as soon as it is shown.
+    unsafe extern "system" fn dialog_hook(
+        window: isize,
+        message: u32,
+        _wparam: usize,
+        _lparam: isize,
+    ) -> usize {
+        if message == WM_INITDIALOG || message == WM_SHOWWINDOW {
+            crate::dialog_utils::pin_dialog_topmost(window);
+        }
+        0
     }
 
     fn filter_pairs() -> Vec<u16> {
@@ -172,17 +190,19 @@ mod imp {
                 | OFN_PATHMUSTEXIST
                 | OFN_NOCHANGEDIR
                 | OFN_HIDEREADONLY
+                | OFN_ENABLEHOOK
         } else {
             OFN_EXPLORER
                 | OFN_FILEMUSTEXIST
                 | OFN_PATHMUSTEXIST
                 | OFN_NOCHANGEDIR
                 | OFN_HIDEREADONLY
+                | OFN_ENABLEHOOK
         };
 
         let mut dialog = OpenFileNameW {
             l_struct_size: u32::try_from(std::mem::size_of::<OpenFileNameW>()).unwrap_or(0),
-            hwnd_owner: 0,
+            hwnd_owner: crate::dialog_utils::dialog_owner(),
             h_instance: 0,
             lpstr_filter: filter.as_ptr(),
             lpstr_custom_filter: std::ptr::null_mut(),
@@ -201,7 +221,7 @@ mod imp {
             n_file_extension: 0,
             lpstr_def_ext: default_extension.as_ptr(),
             l_cust_data: 0,
-            lpfn_hook: 0,
+            lpfn_hook: dialog_hook as *const () as isize,
             lp_template_name: std::ptr::null(),
             pv_reserved: std::ptr::null_mut(),
             dw_reserved: 0,

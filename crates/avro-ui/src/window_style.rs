@@ -57,10 +57,11 @@ pub fn apply_floating_window_styles(hwnd: HWND) {
     }
 }
 
-/// Applies the taskbar-free style to an interactive dialog or viewer.
+/// Applies the taskbar-free, always-on-top style to an interactive dialog or viewer.
 ///
-/// It adds `WS_EX_TOOLWINDOW` and removes `WS_EX_APPWINDOW`, but leaves
-/// activation and z-order alone so Settings fields can receive the keyboard.
+/// It adds `WS_EX_TOOLWINDOW` and `WS_EX_TOPMOST`, removes `WS_EX_APPWINDOW`,
+/// and moves the window into the topmost band without activating it; the
+/// presentation pipeline activates it afterwards when keyboard focus is wanted.
 /// The window also becomes unowned in the taskbar/Alt+Tab sense: a tool window
 /// with no owner is never listed there.
 pub fn apply_dialog_tool_window_styles(hwnd: HWND) {
@@ -69,14 +70,16 @@ pub fn apply_dialog_tool_window_styles(hwnd: HWND) {
     }
     // SAFETY: `hwnd` is a live top-level window and `GWL_EXSTYLE` is valid.
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-    let new_style = (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+    let new_style = (ex_style | (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize)
+        & !(WS_EX_APPWINDOW.0 as isize);
     // SAFETY: as above.
     unsafe {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
-        // Let the shell re-read the style during the same show cycle.
+        // Let the shell re-read the style and enter the topmost band without
+        // taking focus from the foreground app.
         let _ = SetWindowPos(
             hwnd,
-            None,
+            Some(HWND_TOPMOST),
             0,
             0,
             0,

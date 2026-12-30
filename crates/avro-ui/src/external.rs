@@ -72,12 +72,6 @@ mod imp {
 
     /// `SW_SHOWNORMAL`.
     const SW_SHOWNORMAL: i32 = 1;
-    /// `MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST`.
-    const MB_INFO: u32 = 0x0000_0040 | 0x0001_0000 | 0x0004_0000;
-    /// `MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST`.
-    const MB_ASK: u32 = 0x0000_0004 | 0x0000_0030 | 0x0000_0100 | 0x0001_0000 | 0x0004_0000;
-    /// The `IDYES` message-box result.
-    const IDYES: i32 = 6;
 
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -89,27 +83,6 @@ mod imp {
             directory: *const u16,
             show_command: i32,
         ) -> isize;
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MessageBoxW(window: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
-        fn GetActiveWindow() -> isize;
-        fn GetForegroundWindow() -> isize;
-    }
-
-    /// The window a message box belongs to, so it centers on the app that
-    /// raised it and cannot appear behind another process.
-    fn message_owner() -> isize {
-        // SAFETY: both probes take no arguments and return plain handles.
-        unsafe {
-            let active = GetActiveWindow();
-            if active != 0 {
-                active
-            } else {
-                GetForegroundWindow()
-            }
-        }
     }
 
     fn wide(text: &OsStr) -> Vec<u16> {
@@ -192,20 +165,25 @@ mod imp {
     }
 
     pub(super) fn notice(title: &str, text: &str) {
-        let text = wide(OsStr::new(text));
-        let caption = wide(OsStr::new(title));
-        // SAFETY: both strings are live and NUL-terminated for the call.
-        unsafe {
-            MessageBoxW(message_owner(), text.as_ptr(), caption.as_ptr(), MB_INFO);
-        }
+        use crate::dialog_utils::{self, MB_ICONINFORMATION, MB_OK};
+
+        let _ = dialog_utils::show_topmost_message_box(
+            dialog_utils::dialog_owner(),
+            title,
+            text,
+            MB_OK | MB_ICONINFORMATION,
+        );
     }
 
     pub(super) fn confirm(title: &str, text: &str) -> bool {
-        let text = wide(OsStr::new(text));
-        let caption = wide(OsStr::new(title));
-        // SAFETY: both strings are live and NUL-terminated for the call.
-        let result =
-            unsafe { MessageBoxW(message_owner(), text.as_ptr(), caption.as_ptr(), MB_ASK) };
+        use crate::dialog_utils::{self, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO};
+
+        let result = dialog_utils::show_topmost_message_box(
+            dialog_utils::dialog_owner(),
+            title,
+            text,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        );
         result == IDYES
     }
 }

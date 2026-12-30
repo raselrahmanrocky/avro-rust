@@ -181,9 +181,9 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowRect,
-        GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SetForegroundWindow, SetWindowPos, ShowWindow,
+        GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, SW_SHOWNORMAL, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+        ShowWindow,
     };
     use windows::core::BOOL;
 
@@ -330,7 +330,7 @@ mod imp {
             let _ = BringWindowToTop(hwnd);
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOP),
+                Some(HWND_TOPMOST),
                 0,
                 0,
                 0,
@@ -353,18 +353,11 @@ mod imp {
                 && foreground_thread != current_thread
                 && AttachThreadInput(current_thread, foreground_thread, true).as_bool();
 
+            // Keep the dialog in the topmost band; the old topmost/not-topmost
+            // flash would remove WS_EX_TOPMOST again and let other apps cover it.
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-            );
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_NOTOPMOST),
                 0,
                 0,
                 0,

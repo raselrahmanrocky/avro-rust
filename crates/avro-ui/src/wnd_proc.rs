@@ -6,10 +6,9 @@
 //!
 //! Two windows are provided:
 //!
-//! * [`MenuHost`] is a hidden owner window. The Top Bar creates one when it
-//!   wants native menus without subclassing the Slint window; the menu still
-//!   appears at the screen position it is given, so it hangs under the bar even
-//!   though the owner window is invisible.
+//! * [`MenuHost`] is a hidden owner window kept for demos and headless menu
+//!   checks. The Top Bar does not use it: its popups are owned by the live bar
+//!   window itself, whose subclass forwards the menu notifications.
 //! * [`run_demo`] is a visible window with a clickable panel and an icon strip.
 //!   It installs the same procedure, so the demo exercises exactly the code the
 //!   bar will run.

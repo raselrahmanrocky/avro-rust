@@ -13,6 +13,11 @@
 //! already use. A row therefore behaves identically whichever way it was
 //! clicked, and there is only one place to change when a row's meaning changes.
 //!
+//! The popup is owned by the live Top Bar window, never a hidden host window:
+//! Windows plays its error beep when a click lands on a window that is not the
+//! menu's owner. The bar window's subclass forwards the menu notifications
+//! (`WM_MEASUREITEM`, `WM_DRAWITEM`, `WM_MENURBUTTONUP`) to `native_menu`.
+//!
 //! It is behind `native-menu`, which `topbar` enables.
 
 use std::cell::RefCell;
@@ -117,36 +122,34 @@ pub fn context_arguments(choice: &MenuChoice) -> Option<(String, String, String)
     Some((action.label().to_owned(), target, String::from("ansi")))
 }
 
-/// Owns the bar's hidden menu window and its options.
+/// Owns the bar's native menu options and resolves the Top Bar menu owner.
 ///
-/// Win32 delivers `WM_MENURBUTTONUP` to the window a popup menu is tracked
-/// against, and the bar's own window belongs to Slint's procedure. The menu is
-/// therefore tracked against this module's hidden window, which is what makes the
-/// encoding context menu work without subclassing the bar.
+/// The menu is tracked against the live Top Bar window itself. Windows then
+/// treats clicks on the bar as clicks on the menu's owner (no error beep and the
+/// dismissing click reaches the bar controls), and the bar window's subclass
+/// forwards the menu notifications to `native_menu`.
 pub struct ToolsMenuHost {
-    host: crate::wnd_proc::MenuHost,
     /// The options the last menu was built from, kept so a row that changes them
     /// can be reported with the state it was shown in.
     state: RefCell<MenuState>,
 }
 
 impl ToolsMenuHost {
-    /// Creates the hidden owner window for the bar.
-    ///
-    /// Returns `None` when the window cannot be created, in which case the bar
-    /// keeps using its Slint-drawn menu.
+    /// Creates the menu host for the bar.
     #[must_use]
     pub fn create() -> Option<Self> {
         Some(Self {
-            host: crate::wnd_proc::MenuHost::create()?,
             state: RefCell::new(MenuState::default()),
         })
     }
 
-    /// The owner window's handle, for callers that need it.
+    /// The Top Bar window handle that owns the popup menu.
+    ///
+    /// Returns `0` until the bar window exists; callers treat that as "no
+    /// menu", exactly as `native_menu` does for an invalid handle.
     #[must_use]
     pub fn hwnd(&self) -> isize {
-        self.host.hwnd()
+        crate::topbar_transparency::top_bar_hwnd().unwrap_or(0)
     }
 
     /// Shows the menu at a screen position and returns the chosen row.
@@ -157,7 +160,7 @@ impl ToolsMenuHost {
     pub fn show(&self, x: i32, y: i32, options: &AvroSettingsState) -> Option<MenuChoice> {
         let state = menu_state(options);
         *self.state.borrow_mut() = state.clone();
-        self.host.show_tools_menu(x, y, &state)
+        crate::native_menu::show_tools_menu(self.hwnd(), x, y, &state)
     }
 
     /// The command the shell should run for `choice`, ready for the bar's
@@ -352,5 +355,68 @@ mod tests {
         let choice = choice(Action::SelectEncoding(0), "x", None);
         let command = ToolsMenuHost::commands_for(&choice);
         assert!(matches!(command, Some(ToolsCommand::Menu(_))));
+    }
+
+    #[test]
+    fn test_native_menu_encoding_selection_updates_config() {
+        let labels = settings_file::ansi_encoding_menu_labels();
+        assert!(
+            labels.len() > 3,
+            "the shipped V1..V7 mappings are discovered: {labels:?}"
+        );
+        let target = String::from("V2 (Bijoy Modern)");
+        assert_eq!(labels[1], target);
+        let dir = std::env::temp_dir().join(format!("avro-tools-menu-ansi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut options = AvroSettingsState {
+            ansi_encoding: labels[3].clone(),
+            ..AvroSettingsState::default()
+        };
+        settings_file::save(&path, &options).expect("the initial profile is written");
+
+        // A native Tools menu row resolves to Action::SelectEncoding(1), whose
+        // caption drives the same menu command the shell handles.
+        let selected = choice(Action::SelectEncoding(1), "ignored", None);
+        let Some(ToolsCommand::Menu(label)) = ToolsMenuHost::commands_for(&selected) else {
+            panic!("the encoding row must become a menu command");
+        };
+        assert_eq!(label, target);
+        assert_eq!(
+            crate::shell_options::menu_command(&label, &mut options),
+            crate::shell_options::Command::SetAnsiEncoding(1)
+        );
+        assert_eq!(options.ansi_encoding, target);
+        settings_file::save(&path, &options).expect("the selected encoding is persisted");
+
+        let saved = settings_file::load(&path);
+        assert_eq!(saved.ansi_encoding, target);
+        let root: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("the profile is readable"))
+                .expect("the profile is JSON");
+        assert_eq!(root["ansi_encoding"], serde_json::json!(target));
+        assert_eq!(
+            root["config"]["output"]["ansi_encoding"],
+            serde_json::json!(target)
+        );
+        let next = menu_state(&saved);
+        assert_eq!(next.checked_encoding, 1);
+        assert_eq!(next.checked_label(), Some(target));
+        assert_eq!(
+            crate::native_menu::active_encoding_icon(next.checked_encoding),
+            "ansi-v2.png"
+        );
+        let parent_icon =
+            crate::native_menu::tools_rows(&next)
+                .into_iter()
+                .find_map(|row| match row {
+                    crate::native_menu::Row::Submenu { label, icon, .. }
+                        if label == crate::native_menu::ANSI_SUBMENU_LABEL =>
+                    {
+                        Some(icon)
+                    }
+                    _ => None,
+                });
+        assert_eq!(parent_icon, Some(Some("ansi-v2.png")));
     }
 }

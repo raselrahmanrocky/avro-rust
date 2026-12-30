@@ -72,6 +72,9 @@ pub const FIXED: i32 = 5;
 /// Applies the menu entry `label` to `options`.
 pub fn menu_command(label: &str, options: &mut AvroSettingsState) -> Command {
     if let Some(index) = ansi_index(label) {
+        if let Some(selected) = crate::settings_file::ansi_encoding_menu_labels().get(index) {
+            options.ansi_encoding = selected.clone();
+        }
         return Command::SetAnsiEncoding(index);
     }
     if let Some(rest) = label.strip_prefix("Information: ")
@@ -266,6 +269,12 @@ pub fn run_common_command(
             let Some(label) = labels.get(index).cloned() else {
                 return true;
             };
+            if !crate::external::confirm(
+                "Delete Mapping",
+                &format!("Are you sure you want to delete the mapping \"{label}\"?"),
+            ) {
+                return true;
+            }
             match avro_config::ansi_mappings::remove_discovered_ansi_mapping(&label) {
                 Ok(path) => {
                     refresh_bar_ansi_labels(bar);
@@ -565,6 +574,7 @@ mod tests {
                 Command::SetAnsiEncoding(index),
                 "{label}"
             );
+            assert_eq!(options.ansi_encoding, *label, "{label}");
             assert_eq!(
                 menu_command(&format!("Information: {label}"), &mut options),
                 Command::AnsiInformation(index),
@@ -593,7 +603,7 @@ mod tests {
             menu_command("Import Layout...", &mut options),
             Command::LayoutImport
         );
-        assert_eq!(options, AvroSettingsState::default());
+        assert_eq!(options.ansi_encoding, labels[labels.len() - 1]);
     }
 
     #[test]

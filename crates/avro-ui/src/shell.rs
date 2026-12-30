@@ -308,6 +308,13 @@ impl Shell {
                 }
                 Command::LayoutImport => shell.import_layout(),
                 Command::AnsiImport => shell.import_ansi_mapping(),
+                Command::SetAnsiEncoding(index) => {
+                    let label = settings_file::ansi_encoding_menu_labels()
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(options.ansi_encoding);
+                    shell.select_ansi_encoding(&label);
+                }
                 command => {
                     if !shell_options::run_common_command(command, &bar, path.as_deref()) {
                         trace!("Menu => {label}");
@@ -501,22 +508,33 @@ impl Shell {
         }
     }
 
-    /// Selects an ANSI encoding label: sets the Tools menu row and persists the
-    /// choice so the hook and TSF sessions reload it.
+    /// Selects an ANSI encoding label: updates the shell's options, sets the
+    /// Tools menu row and persists the choice so the hook and TSF sessions
+    /// reload it.
     fn select_ansi_encoding(&self, label: &str) {
         let labels = crate::settings_file::ansi_encoding_menu_labels();
+        let selected = labels
+            .iter()
+            .find(|entry| entry.eq_ignore_ascii_case(label.trim()))
+            .cloned()
+            .unwrap_or_else(|| label.trim().to_owned());
         let index = labels
             .iter()
-            .position(|entry| entry.eq_ignore_ascii_case(label.trim()))
+            .position(|entry| entry.eq_ignore_ascii_case(&selected))
             .unwrap_or(0);
+        let mut options = self.options();
+        options.ansi_encoding = selected;
         self.bar
             .window()
             .set_ansi_encoding(i32::try_from(index).unwrap_or(0));
-        if let Some(path) = &self.path
-            && let Err(error) = crate::settings_file::save_ansi_encoding_label(path, label)
-        {
-            eprintln!("ANSI encoding was not saved to {}: {error}", path.display());
+        if let Some(path) = &self.path {
+            if let Err(error) =
+                crate::settings_file::save_ansi_encoding_label(path, &options.ansi_encoding)
+            {
+                eprintln!("ANSI encoding was not saved to {}: {error}", path.display());
+            }
         }
+        self.apply_options_state(&options);
     }
 
     /// Refreshes the Tools menu's encoding rows with imported custom mappings.
@@ -902,9 +920,15 @@ mod tests {
             .invoke_menu_command(ansi_labels[chosen].clone().into());
         assert_eq!(bar.window().get_ansi_encoding(), chosen as i32);
         assert_eq!(settings_file::load_ansi_encoding(&path), chosen);
+        let chosen_label = ansi_labels[chosen].clone();
+        assert_eq!(settings_file::load_ansi_encoding_label(&path), chosen_label);
+        assert_eq!(shell.options().ansi_encoding, chosen_label);
+        let menu_state = crate::tools_menu::menu_state(&shell.options());
+        assert_eq!(menu_state.checked_encoding, chosen);
+        assert_eq!(menu_state.checked_label(), Some(chosen_label));
         assert_eq!(
-            settings_file::load_ansi_encoding_label(&path),
-            ansi_labels[chosen]
+            crate::native_menu::active_encoding_icon(menu_state.checked_encoding),
+            crate::native_menu::ENCODING_ICONS[chosen]
         );
 
         // Picking a layout in the Top Bar menu updates the bar and persists the

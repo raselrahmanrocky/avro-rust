@@ -366,7 +366,6 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
 
     if state.applied != Some(state.alpha) && crate::topbar_transparency::apply(state.alpha) {
         state.applied = Some(state.alpha);
-        crate::topbar_transparency::release_foreground_to_app();
     }
     // Keep the idle working set bounded even when the pointer happens to rest
     // over the bar (which counts as "interacting" for the fade), and regardless
@@ -689,6 +688,7 @@ fn defer_native_menu(ui: &AvroTopBar, work: impl FnOnce(&AvroTopBar) + 'static) 
 fn finish_native_menu(ui: &AvroTopBar) {
     ui.set_native_menu_open(false);
     ui.window().request_redraw();
+    crate::topbar_transparency::refresh_pointer();
     crate::topbar_transparency::raise_bar();
     // Other topmost windows can reassert themselves shortly after a
     // foreground handoff, so re-check the bar after that reaction settles.
@@ -748,29 +748,6 @@ fn begin_native_menu() {
     let _ = crate::topbar_transparency::take_click_info();
 }
 
-/// Turns the outside click that dismissed a native popup into the next bar
-/// control's action, unless it landed on the control that opened the popup.
-fn pending_click_followup(ui: &AvroTopBar, owner: &'static str) -> Option<Box<dyn FnOnce()>> {
-    let click = crate::topbar_transparency::take_click_info()?;
-    let window = ui.window();
-    let position = window.position();
-    let scale = window.scale_factor();
-    let x = (click.x - position.x) as f32 / scale;
-    let y = (click.y - position.y) as f32 / scale;
-    let id = control_id_at_logical(x, y)?;
-    if id == owner {
-        return None;
-    }
-    let weak = ui.as_weak();
-    let left = click.left;
-    Some(Box::new(move || {
-        let Some(ui) = weak.upgrade() else {
-            return;
-        };
-        invoke_control_action(&ui, id, left);
-    }))
-}
-
 /// Clears the mouse-hook drag handoff after a native popup was dismissed to
 /// start a native bar drag. The hook already re-enabled the bar.
 fn take_native_drag_handoff() -> bool {
@@ -781,30 +758,6 @@ fn take_native_drag_handoff() -> bool {
     crate::topbar_transparency::set_bar_enabled(true);
     crate::topbar_transparency::refresh_pointer();
     true
-}
-
-/// Re-enables the bar after the dismissing click is released, then runs the
-/// forwarded control action.
-///
-/// Windows dismisses a popup on the mouse-down; re-enabling the bar before the
-/// matching mouse-up lets Slint process that click too, replaying it into stale
-/// pointer coordinates. Keeping the window disabled over the whole click keeps
-/// Slint clean and lets one click switch menus.
-fn release_bar_and(followup: Option<Box<dyn FnOnce()>>) {
-    fn poll(followup: Option<Box<dyn FnOnce()>>) {
-        let down = crate::topbar_transparency::mouse_buttons()
-            .is_some_and(|buttons| buttons.iter().any(|pressed| *pressed));
-        if down {
-            slint::Timer::single_shot(Duration::from_millis(5), move || poll(followup));
-        } else {
-            crate::topbar_transparency::set_bar_enabled(true);
-            crate::topbar_transparency::refresh_pointer();
-            if let Some(work) = followup {
-                work();
-            }
-        }
-    }
-    poll(followup);
 }
 
 /// Runs work once the mouse button that triggered it has been released.
@@ -838,20 +791,12 @@ fn show_main_menu(ui: &AvroTopBar, tools_menu: Option<&Rc<crate::tools_menu::Too
         ];
         let (x, y) = control_anchor(ui, 3.0);
         begin_native_menu();
-        crate::topbar_transparency::set_bar_enabled(false);
         let choice = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
         let drag_handoff = take_native_drag_handoff();
         finish_native_menu(ui);
         if drag_handoff {
             return;
         }
-        let followup = if choice.is_none() {
-            pending_click_followup(ui, "avro-icon")
-        } else {
-            let _ = crate::topbar_transparency::take_click_info();
-            None
-        };
-        release_bar_and(followup);
         if let Some(index) = choice {
             match index {
                 0 => {
@@ -894,20 +839,12 @@ fn show_tools_menu(
             crate::tools_menu::menu_anchor((position.x, position.y), ui.window().scale_factor());
         let opts = options.borrow().clone();
         begin_native_menu();
-        crate::topbar_transparency::set_bar_enabled(false);
         let choice = host.show(x, y, &opts);
         let drag_handoff = take_native_drag_handoff();
         finish_native_menu(ui);
         if drag_handoff {
             return;
         }
-        let followup = if choice.is_none() {
-            pending_click_followup(ui, "tools")
-        } else {
-            let _ = crate::topbar_transparency::take_click_info();
-            None
-        };
-        release_bar_and(followup);
         if let Some(choice) = choice {
             if let Some(cmd) = crate::tools_menu::ToolsMenuHost::commands_for(&choice) {
                 match cmd {
@@ -932,30 +869,27 @@ fn show_web_menu(ui: &AvroTopBar, host: &Rc<crate::tools_menu::ToolsMenuHost>) {
     defer_native_menu(ui, move |ui| {
         let labels = [
             ("Check for Update", Some("context-update.svg")),
+            ("-", None),
             ("Resources Management", Some("resources.ico")),
             ("Free Bangla Fonts...", Some("free-fonts.svg")),
             ("www.OmicronLab.com", Some("omicronlab.png")),
+            ("-", None),
             ("Avro Community on Telegram", Some("telegram.png")),
             ("Avro Community on Facebook", Some("facebook.png")),
         ];
         let (x, y) = control_anchor(ui, 188.0);
         begin_native_menu();
-        crate::topbar_transparency::set_bar_enabled(false);
         let choice = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
         let drag_handoff = take_native_drag_handoff();
         finish_native_menu(ui);
         if drag_handoff {
             return;
         }
-        let followup = if choice.is_none() {
-            pending_click_followup(ui, "web")
-        } else {
-            let _ = crate::topbar_transparency::take_click_info();
-            None
-        };
-        release_bar_and(followup);
-        if let Some(index) = choice {
-            ui.invoke_menu_command(labels[index].0.into());
+        if let Some(index) = choice
+            && labels[index].0 != "-"
+        {
+            let label = labels[index].0;
+            ui.invoke_menu_command(label.into());
         }
     });
 }
@@ -966,20 +900,12 @@ fn show_help_menu(ui: &AvroTopBar, host: &Rc<crate::tools_menu::ToolsMenuHost>) 
         let labels = [("About Avro Keyboard...", Some("about.png"))];
         let (x, y) = control_anchor(ui, 220.0);
         begin_native_menu();
-        crate::topbar_transparency::set_bar_enabled(false);
         let chosen = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
         let drag_handoff = take_native_drag_handoff();
         finish_native_menu(ui);
         if drag_handoff {
             return;
         }
-        let followup = if chosen.is_none() {
-            pending_click_followup(ui, "help")
-        } else {
-            let _ = crate::topbar_transparency::take_click_info();
-            None
-        };
-        release_bar_and(followup);
         if chosen.is_some() {
             ui.set_open_menu(8);
         }
@@ -995,20 +921,12 @@ fn show_exit_menu(ui: &AvroTopBar, host: &Rc<crate::tools_menu::ToolsMenuHost>) 
         ];
         let (x, y) = control_anchor(ui, 252.0);
         begin_native_menu();
-        crate::topbar_transparency::set_bar_enabled(false);
         let choice = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
         let drag_handoff = take_native_drag_handoff();
         finish_native_menu(ui);
         if drag_handoff {
             return;
         }
-        let followup = if choice.is_none() {
-            pending_click_followup(ui, "exit")
-        } else {
-            let _ = crate::topbar_transparency::take_click_info();
-            None
-        };
-        release_bar_and(followup);
         if let Some(index) = choice {
             if index == 0 {
                 ui.invoke_tray_requested();
@@ -1051,12 +969,12 @@ pub struct AvroTopBarController {
     /// Repeated timer that keeps the idle working set flat after a typing
     /// session, even when the bar is hidden in the tray.
     idle_trimmer: slint::Timer,
-    /// The hidden window that owns the native Tools menu.
+    /// The owner handle and state for the native Tools menu.
     ///
-    /// Win32 delivers `WM_MENURBUTTONUP` to the menu's owner window, and the
-    /// bar's own window belongs to Slint's procedure, so the menu is tracked
-    /// against this one instead (see `crate::tools_menu`).
+    /// The popup is owned by the live Top Bar window itself; this value only
+    /// remembers the last menu state (see `crate::tools_menu`).
     tools_menu: Option<std::rc::Rc<crate::tools_menu::ToolsMenuHost>>,
+    /// When a native popup last exited, for the close-click debounce.
     /// The last options pushed into the bar, kept so the native Tools menu can
     /// be built from the same record the Slint menu used.
     options: std::rc::Rc<std::cell::RefCell<crate::settings_file::AvroSettingsState>>,
@@ -1139,6 +1057,7 @@ impl AvroTopBarController {
         };
         controller.wire_drag(&positions);
         controller.wire_controls();
+        crate::native_menu::start_asset_preload();
         controller.start_transparency();
         controller.start_idle_trimmer();
         // The emblem's crMultiDrag cursor is installed on the native window
@@ -1697,18 +1616,16 @@ impl AvroTopBarController {
                     ];
                     let (x, y) = crate::native_menu::cursor_position();
                     begin_native_menu();
-                    crate::topbar_transparency::set_bar_enabled(false);
                     let chosen = crate::native_menu::show_simple_menu(host.hwnd(), x, y, &labels);
                     let drag_handoff = take_native_drag_handoff();
                     finish_native_menu(ui);
                     if drag_handoff {
-                        let _ = crate::topbar_transparency::take_click_info();
                         return;
                     }
-                    release_bar_and(None);
                     if let Some(idx) = chosen {
+                        let action = labels[idx].0;
                         if let Some(f) = commands.borrow().as_ref() {
-                            f(labels[idx].0, &layout);
+                            f(action, &layout);
                         }
                     }
                 });

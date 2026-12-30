@@ -39,11 +39,22 @@
 //! handles, so no GDI object outlives the menu that reads it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::icon_loader::{IconSource, MenuBitmaps};
+use crate::icon_loader::{IconPixels, IconSource, MenuBitmaps};
 
 /// The caption of the submenu whose rows answer right clicks.
 pub const ANSI_SUBMENU_LABEL: &str = "Select ANSI Encoding";
+
+/// The command id of the first "Select ANSI Encoding" row.
+///
+/// Encoding rows use `CMD_ENCODING_BASE + index` so their ids stay distinct
+/// from the root menu's sequential ids and from zero (which Win32 treats as no
+/// command).
+pub const CMD_ENCODING_BASE: u32 = 2000;
 
 /// The seven shipped encoding rows, in the original's order.
 pub const SHIPPED_ENCODINGS: [&str; 7] = [
@@ -718,7 +729,7 @@ impl ToolsMenu {
         let root = imp::create_popup()?;
         let ansi = imp::create_popup()?;
 
-        for row in encoding_rows(state) {
+        for (index, row) in encoding_rows(state).into_iter().enumerate() {
             let Row::Item {
                 label,
                 action,
@@ -728,8 +739,7 @@ impl ToolsMenu {
             else {
                 continue;
             };
-            let id = next_id;
-            next_id = next_id.saturating_add(1);
+            let id = CMD_ENCODING_BASE.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
             let bitmap = icon.and_then(|name| bitmaps.load_asset(name, icon_size));
             let data = push_row(
                 &mut drawn_rows,
@@ -973,6 +983,7 @@ impl Drop for ToolsMenu {
 struct SimpleMenuState {
     root: isize,
     count: usize,
+    selectable: Vec<bool>,
 }
 
 /// State of the nested encoding context menu while it is being tracked.
@@ -1020,17 +1031,11 @@ fn track_with_self(menu: &ToolsMenu, hwnd: isize, x: i32, y: i32) -> Option<Menu
     PENDING.with(|slot| *slot.borrow_mut() = None);
     ACTIVE.with(|slot| *slot.borrow_mut() = Some(menu as *const ToolsMenu));
     set_native_menu_active(true);
-    let id = imp::track_menu(hwnd, menu.root(), x, y);
+    imp::track_menu(hwnd, menu.root(), x, y);
+    imp::drain_menu_commands(hwnd);
     set_native_menu_active(false);
     ACTIVE.with(|slot| *slot.borrow_mut() = None);
-    let id = u32::try_from(id).unwrap_or(0);
-    PENDING.with(|slot| slot.borrow_mut().take()).or_else(|| {
-        menu.action_of(id).map(|(action, label)| MenuChoice {
-            action,
-            label,
-            target: None,
-        })
-    })
+    PENDING.with(|slot| slot.borrow_mut().take())
 }
 
 /// Answers `WM_MENURBUTTONUP` from the owner window's procedure.
@@ -1112,7 +1117,8 @@ pub fn on_menu_right_button(hwnd: isize, menu: isize, item: usize) -> bool {
         }
         let id = imp::item_id(menu, item)?;
         let index = (id as usize).checked_sub(1)?;
-        (index < state.count).then_some(index)
+        (index < state.count && state.selectable.get(index).copied().unwrap_or(false))
+            .then_some(index)
     });
     if let Some(index) = simple {
         SIMPLE_PENDING.with(|slot| *slot.borrow_mut() = Some(index));
@@ -1120,6 +1126,74 @@ pub fn on_menu_right_button(hwnd: isize, menu: isize, item: usize) -> bool {
         return true;
     }
     false
+}
+
+/// Answers `WM_MENUCOMMAND` from the owner window's procedure.
+///
+/// With `MNS_NOTIFYBYPOS` the owner receives this message when a command row is
+/// chosen, and `lParam` names the menu the row belongs to while `wParam` is its
+/// zero-based position. That is what disambiguates a root row from a submenu
+/// row; `TPM_RETURNCMD` only reports the position on Windows.
+pub fn on_menu_command(menu: isize, item: usize) -> bool {
+    let context = CONTEXT_ACTIVE.with(|slot| {
+        let state = slot.borrow();
+        let context = state.as_ref()?;
+        if context.root != menu {
+            return None;
+        }
+        let id = imp::item_id(menu, item)?;
+        // SAFETY: the context menu stays alive until its popup loop returns,
+        // and `WM_MENUCOMMAND` is delivered inside that loop.
+        let action = unsafe { &*context.menu }.action_of(id)?;
+        Some(MenuChoice {
+            action: Action::EncodingAction {
+                action,
+                index: context.index,
+            },
+            label: action.label().to_owned(),
+            target: Some(context.target.clone()),
+        })
+    });
+    if let Some(choice) = context {
+        CONTEXT_PENDING.with(|slot| *slot.borrow_mut() = Some(choice));
+        return true;
+    }
+
+    let simple = SIMPLE_ACTIVE.with(|slot| {
+        let state = slot.borrow();
+        let state = state.as_ref()?;
+        if state.root != menu {
+            return None;
+        }
+        (item < state.count && state.selectable.get(item).copied().unwrap_or(false)).then_some(item)
+    });
+    if let Some(index) = simple {
+        SIMPLE_PENDING.with(|slot| *slot.borrow_mut() = Some(index));
+        return true;
+    }
+
+    let active = ACTIVE.with(|slot| *slot.borrow());
+    let Some(tools) = active.filter(|pointer| !pointer.is_null()).map(|pointer| {
+        // SAFETY: the menu is alive for the whole popup loop, and
+        // `WM_MENUCOMMAND` is delivered synchronously inside it.
+        unsafe { &*pointer }
+    }) else {
+        return false;
+    };
+    let Some(id) = imp::item_id(menu, item) else {
+        return false;
+    };
+    let Some((action, label)) = tools.action_of(id) else {
+        return false;
+    };
+    PENDING.with(|slot| {
+        *slot.borrow_mut() = Some(MenuChoice {
+            action,
+            label,
+            target: None,
+        })
+    });
+    true
 }
 
 /// Answers `WM_MEASUREITEM` from the owner window's procedure.
@@ -1167,18 +1241,10 @@ pub fn show_encoding_context_menu(hwnd: isize, menu: isize, item: usize) -> Opti
             target: target.clone(),
         });
     });
-    let id = imp::track_recursive(hwnd, context.root(), x, y);
+    imp::track_recursive(hwnd, context.root(), x, y);
+    imp::drain_menu_commands(hwnd);
     CONTEXT_ACTIVE.with(|slot| *slot.borrow_mut() = None);
-    if let Some(choice) = CONTEXT_PENDING.with(|slot| slot.borrow_mut().take()) {
-        return Some(choice);
-    }
-    let id = u32::try_from(id).ok()?;
-    let action = context.action_of(id)?;
-    Some(MenuChoice {
-        action: Action::EncodingAction { action, index },
-        label: action.label().to_owned(),
-        target: Some(target),
-    })
+    CONTEXT_PENDING.with(|slot| slot.borrow_mut().take())
 }
 
 /// The eight-row encoding context menu.
@@ -1246,15 +1312,73 @@ impl Drop for EncodingContextMenu {
     }
 }
 
+/// The decoded pixels of one icon asset, keyed by asset name and icon size.
+///
+/// Rasterising an SVG with `resvg` takes tens of milliseconds in a debug
+/// build, and every menu open used to redo it for every row. The decoded
+/// pixels never change, so they are cached for the life of the process and
+/// only the small DIB wrapper is created per menu.
+type AssetPixels = HashMap<(String, u32), Option<Arc<IconPixels>>>;
+
+static ASSET_PIXELS: OnceLock<Mutex<AssetPixels>> = OnceLock::new();
+static PRELOAD_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// The rasterised pixels of `name` at `size`, loading them once per process.
+fn cached_asset_pixels(name: &str, size: u32) -> Option<Arc<IconPixels>> {
+    let cache = ASSET_PIXELS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (name.to_owned(), size);
+    if let Ok(map) = cache.lock()
+        && let Some(hit) = map.get(&key)
+    {
+        return hit.clone();
+    }
+    let loaded = asset_path(name)
+        .and_then(|path| IconSource::from_path(path).ok())
+        .and_then(|source| crate::icon_loader::load_icon(&source, size))
+        .filter(IconPixels::has_visible_pixels)
+        .map(Arc::new);
+    if let Ok(mut map) = cache.lock() {
+        if let Some(existing) = map.get(&key) {
+            return existing.clone();
+        }
+        map.insert(key, loaded.clone());
+    }
+    loaded
+}
+
+/// Warms every menu icon at the system small-icon size on a worker thread.
+///
+/// The Delphi build keeps its menu bitmaps ready in memory, so its menus open
+/// in the same turn as the click. Preloading the decoded icons gives the same
+/// first-click latency instead of rasterising SVGs inside the click handler.
+pub fn start_asset_preload() {
+    if PRELOAD_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name(String::from("menu-icons"))
+        .spawn(|| {
+            let size = imp::system_icon_size();
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/images/Default/menu");
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    let _ = cached_asset_pixels(name, size);
+                }
+            }
+        });
+}
+
 impl MenuBitmaps {
     /// Loads `name` from the menu asset folder at `size` pixels.
     ///
     /// A file that cannot be read simply produces no bitmap, so the row keeps the
     /// check column and the menu still opens.
     pub fn load_asset(&mut self, name: &str, size: u32) -> Option<isize> {
-        let path = asset_path(name)?;
-        let source = IconSource::from_path(path).ok()?;
-        self.load(&source, size)
+        let pixels = cached_asset_pixels(name, size)?;
+        self.bitmap_for(&pixels)
     }
 }
 
@@ -1304,13 +1428,14 @@ mod imp {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreatePopupMenu, DestroyMenu, EndMenu, GetCursorPos, GetForegroundWindow, GetMenuItemID,
-        GetSystemMetrics, HMENU, InsertMenuItemW, MENU_ITEM_STATE, MENU_ITEM_TYPE, MENUITEMINFOW,
+        CreatePopupMenu, DestroyMenu, EndMenu, GetCursorPos, GetMenuItemID, GetSystemMetrics,
+        HMENU, InsertMenuItemW, MENU_ITEM_STATE, MENU_ITEM_TYPE, MENUINFO, MENUITEMINFOW,
         MFS_CHECKED, MFS_DISABLED, MFS_UNCHECKED, MFT_OWNERDRAW, MIIM_DATA, MIIM_FTYPE, MIIM_ID,
-        MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, NONCLIENTMETRICSW, PostMessageW, SM_CXSMICON,
-        SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
-        SystemParametersInfoW, TPM_LEFTALIGN, TPM_RECURSE, TPM_RETURNCMD, TPM_TOPALIGN,
-        TrackPopupMenuEx, WM_NULL,
+        MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MIM_STYLE, MNS_NOTIFYBYPOS, MSG, NONCLIENTMETRICSW,
+        PM_REMOVE, PeekMessageW, PostMessageW, SM_CXSMICON, SPI_GETNONCLIENTMETRICS,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetMenuInfo,
+        SystemParametersInfoW, TPM_LEFTALIGN, TPM_RECURSE, TPM_TOPALIGN, TrackPopupMenuEx,
+        WM_MENUCOMMAND, WM_NULL,
     };
     use windows::core::PCWSTR;
 
@@ -1520,10 +1645,23 @@ mod imp {
         })
     }
 
-    /// `CreatePopupMenu`.
+    /// `CreatePopupMenu`, with `MNS_NOTIFYBYPOS` so right clicks reach the
+    /// owner as `WM_MENURBUTTONUP` instead of being handled by the system.
     pub(super) fn create_popup() -> Option<isize> {
         // SAFETY: `CreatePopupMenu` takes no arguments.
         let handle = unsafe { CreatePopupMenu() }.ok()?;
+        let info = MENUINFO {
+            cbSize: u32::try_from(std::mem::size_of::<MENUINFO>()).unwrap_or(0),
+            fMask: MIM_STYLE,
+            dwStyle: MNS_NOTIFYBYPOS,
+            ..Default::default()
+        };
+        // SAFETY: `handle` is live and `info` is complete for this call.
+        if unsafe { SetMenuInfo(handle, &raw const info) }.is_err() {
+            // SAFETY: the handle was created just above and is not used again.
+            let _ = unsafe { DestroyMenu(handle) };
+            return None;
+        }
         Some(handle.0 as isize)
     }
 
@@ -1535,6 +1673,13 @@ mod imp {
                 let _ = DestroyMenu(menu(*handle));
             }
         }
+    }
+
+    /// The system small-icon size, without a window's DPI scaling.
+    pub(super) fn system_icon_size() -> u32 {
+        // SAFETY: `SM_CXSMICON` takes no other arguments.
+        let base = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        u32::try_from(base).unwrap_or(FALLBACK_ICON_SIZE).max(8)
     }
 
     /// The small-icon size for a window's DPI.
@@ -1890,62 +2035,79 @@ mod imp {
     /// depends on. Measured on Windows 10 19045: `TPM_RIGHTBUTTON` produced no
     /// message at all and closed the menu with the row's own id.
     ///
+    /// `TPM_RETURNCMD` is deliberately **absent** as well. Together with
+    /// `MNS_NOTIFYBYPOS` it made `TrackPopupMenuEx` return only the zero-based
+    /// item position (measured on Windows 10 19045) without the `HMENU` that
+    /// says which submenu the row belongs to. `WM_MENUCOMMAND` carries both.
+    ///
     /// `TPM_RECURSE` is harmless here and kept so the root call is the same code
     /// path as the nested one; the probe showed it makes no difference on the
     /// outer call.
-    const ROOT_FLAGS: u32 = TPM_LEFTALIGN.0 | TPM_TOPALIGN.0 | TPM_RECURSE.0 | TPM_RETURNCMD.0;
+    const ROOT_FLAGS: u32 = TPM_LEFTALIGN.0 | TPM_TOPALIGN.0 | TPM_RECURSE.0;
 
     /// The nested context menu's flags.
     ///
     /// `TPM_RECURSE` is **mandatory** here: without it the call fails at once
     /// with `ERROR_POPUP_ALREADY_ACTIVE` (1446) and nothing is displayed, because
     /// the encoding menu is still active.
-    const NESTED_FLAGS: u32 = TPM_LEFTALIGN.0 | TPM_TOPALIGN.0 | TPM_RECURSE.0 | TPM_RETURNCMD.0;
+    const NESTED_FLAGS: u32 = TPM_LEFTALIGN.0 | TPM_TOPALIGN.0 | TPM_RECURSE.0;
 
-    /// Shows a menu with `flags` and returns the chosen command id.
-    fn track(hwnd: isize, handle: &isize, x: i32, y: i32, flags: u32) -> i32 {
+    /// Shows a menu with `flags`; the chosen row arrives as `WM_MENUCOMMAND`.
+    fn track(hwnd: isize, handle: &isize, x: i32, y: i32, flags: u32) {
         // SAFETY: releasing capture has no precondition; a held capture would
         // leave the clicked Top Bar button in its pressed state during the menu.
         let _ = unsafe { ReleaseCapture() };
         // SAFETY: the window and menu handles are live values.
-        let result = unsafe { TrackPopupMenuEx(menu(*handle), flags, x, y, window(hwnd), None) };
+        let _ = unsafe { TrackPopupMenuEx(menu(*handle), flags, x, y, window(hwnd), None) };
         // SAFETY: as above; the popup must not retain the mouse capture after it
         // has closed, even if the menu loop itself left one behind.
         let _ = unsafe { ReleaseCapture() };
-        result.0
     }
 
     /// Shows the root Tools menu.
-    pub(super) fn track_menu(hwnd: isize, handle: isize, x: i32, y: i32) -> i32 {
-        // SAFETY: `GetForegroundWindow` has no preconditions.
-        let previous = unsafe { GetForegroundWindow() };
+    pub(super) fn track_menu(hwnd: isize, handle: isize, x: i32, y: i32) {
         // SAFETY: the window belongs to the caller and is live.
         unsafe {
             let _ = SetForegroundWindow(window(hwnd));
         }
-        let result = track(hwnd, &handle, x, y, ROOT_FLAGS);
+        track(hwnd, &handle, x, y, ROOT_FLAGS);
         // SAFETY: posting a harmless message so the menu loop finishes cleanly.
         unsafe {
             let _ = PostMessageW(Some(window(hwnd)), WM_NULL, WPARAM(0), LPARAM(0));
         }
-        // The hidden popup host must not keep the foreground after the menu
-        // closes; hand focus back to whatever window owned it before the popup.
-        if !previous.0.is_null() && previous != window(hwnd) {
-            // SAFETY: `previous` was the foreground window before this popup,
-            // and this process owned the foreground while the menu was open.
-            unsafe {
-                let _ = SetForegroundWindow(previous);
-            }
-        }
-        result
     }
 
     /// Shows the nested context menu with `TPM_RECURSE`.
     ///
     /// Called from inside the owner's `WM_MENURBUTTONUP` handler, which is the
     /// only place a second `TrackPopupMenuEx` may run while a menu is active.
-    pub(super) fn track_recursive(hwnd: isize, handle: isize, x: i32, y: i32) -> i32 {
-        track(hwnd, &handle, x, y, NESTED_FLAGS)
+    pub(super) fn track_recursive(hwnd: isize, handle: isize, x: i32, y: i32) {
+        track(hwnd, &handle, x, y, NESTED_FLAGS);
+    }
+
+    /// Removes and answers any posted `WM_MENUCOMMAND` for this window.
+    ///
+    /// Windows posts the selected row's `WM_MENUCOMMAND` to the owner instead
+    /// of dispatching it inside `TrackPopupMenuEx`, so without this the menu
+    /// metadata would be gone by the time the event loop delivers it.
+    pub(super) fn drain_menu_commands(hwnd: isize) {
+        let mut message = MSG::default();
+        loop {
+            // SAFETY: `message` is a valid out-pointer and the window is live.
+            let found = unsafe {
+                PeekMessageW(
+                    &mut message,
+                    Some(window(hwnd)),
+                    WM_MENUCOMMAND,
+                    WM_MENUCOMMAND,
+                    PM_REMOVE,
+                )
+            };
+            if !found.as_bool() {
+                break;
+            }
+            let _ = super::on_menu_command(message.lParam.0, message.wParam.0);
+        }
     }
 
     /// Ends the calling thread's active menu, dismissing the parent popup.
@@ -1966,6 +2128,10 @@ mod imp {
     }
 
     pub(super) fn destroy_menu(_handle: &isize) {}
+
+    pub(super) fn system_icon_size() -> u32 {
+        super::FALLBACK_ICON_SIZE
+    }
 
     pub(super) fn icon_size(_hwnd: isize) -> u32 {
         super::FALLBACK_ICON_SIZE
@@ -2010,13 +2176,11 @@ mod imp {
         (0, 0)
     }
 
-    pub(super) fn track_menu(_hwnd: isize, _handle: isize, _x: i32, _y: i32) -> i32 {
-        0
-    }
+    pub(super) fn track_menu(_hwnd: isize, _handle: isize, _x: i32, _y: i32) {}
 
-    pub(super) fn track_recursive(_hwnd: isize, _handle: isize, _x: i32, _y: i32) -> i32 {
-        0
-    }
+    pub(super) fn track_recursive(_hwnd: isize, _handle: isize, _x: i32, _y: i32) {}
+
+    pub(super) fn drain_menu_commands(_hwnd: isize) {}
 
     pub(super) fn end_menu() {}
 }
@@ -2035,6 +2199,9 @@ pub fn cursor_position() -> (i32, i32) {
 }
 
 /// One row of a simple flat native menu: its caption and optional icon asset.
+///
+/// A caption of `"-"` inserts a separator; separator rows keep their index in
+/// the slice but can never be returned as the chosen row.
 pub type SimpleMenuEntry<'a> = (&'a str, Option<&'a str>);
 
 /// Shows a simple flat native menu with the given rows and returns the chosen
@@ -2055,7 +2222,26 @@ pub fn show_simple_menu(
         let size = icon_size(hwnd);
         let mut bitmaps = Bitmaps::new();
         let mut drawn_rows: MenuRows = Vec::new();
+        let mut selectable = Vec::with_capacity(entries.len());
         for (index, (label, icon)) in entries.iter().enumerate() {
+            let id = (index as u32) + 1;
+            if *label == "-" {
+                selectable.push(false);
+                let data = push_row(
+                    &mut drawn_rows,
+                    "",
+                    None,
+                    None,
+                    size,
+                    MenuRowKind::Separator,
+                );
+                if !imp::insert_separator(&menu, id, data) {
+                    imp::destroy_menu(&menu);
+                    return None;
+                }
+                continue;
+            }
+            selectable.push(true);
             let bitmap = icon.and_then(|name| bitmaps.load_asset(name, size));
             let data = push_row(
                 &mut drawn_rows,
@@ -2065,7 +2251,7 @@ pub fn show_simple_menu(
                 size,
                 MenuRowKind::Item,
             );
-            if !imp::insert_item(&menu, (index as u32) + 1, label, None, data) {
+            if !imp::insert_item(&menu, id, label, None, data) {
                 imp::destroy_menu(&menu);
                 return None;
             }
@@ -2075,20 +2261,16 @@ pub fn show_simple_menu(
             *slot.borrow_mut() = Some(SimpleMenuState {
                 root: menu,
                 count: entries.len(),
+                selectable,
             });
         });
         set_native_menu_active(true);
-        let id = imp::track_menu(hwnd, menu, x, y);
+        imp::track_menu(hwnd, menu, x, y);
+        imp::drain_menu_commands(hwnd);
         set_native_menu_active(false);
         SIMPLE_ACTIVE.with(|slot| *slot.borrow_mut() = None);
         imp::destroy_menu(&menu);
-        if let Some(index) = SIMPLE_PENDING.with(|slot| slot.borrow_mut().take()) {
-            Some(index)
-        } else if id <= 0 {
-            None
-        } else {
-            Some((id as usize) - 1)
-        }
+        SIMPLE_PENDING.with(|slot| slot.borrow_mut().take())
     }
     #[cfg(not(windows))]
     {
@@ -2439,6 +2621,32 @@ mod tests {
         }
         assert!(menu.action_of(0).is_none());
         assert!(menu.action_of(9999).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encoding_rows_use_distinct_nonzero_ids_from_the_base() {
+        let state = MenuState::default();
+        let menu = ToolsMenu::build(&state, 16).expect("the menu builds");
+        let labels = state.encoding_labels();
+        for (index, label) in labels.iter().enumerate() {
+            let id = CMD_ENCODING_BASE + u32::try_from(index).expect("row index fits");
+            assert_ne!(id, 0);
+            assert_eq!(
+                menu.action_of(id),
+                Some((Action::SelectEncoding(index), label.clone()))
+            );
+        }
+        let ids = menu.ids();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "command ids must be distinct");
+        assert!(ids.iter().all(|id| *id != 0), "no row may use id zero");
+        assert_eq!(
+            ids.iter().filter(|id| **id >= CMD_ENCODING_BASE).count(),
+            labels.len()
+        );
     }
 
     #[cfg(windows)]

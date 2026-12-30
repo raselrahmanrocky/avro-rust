@@ -25,6 +25,8 @@
 pub const PHASE: u8 = 3;
 
 pub mod candidate_model;
+/// Always-topmost, foreground and modal Win32 message boxes and dialogs.
+pub mod dialog_utils;
 /// Bounded engine-to-UI event bridge for the dedicated keyboard hook thread.
 #[cfg(all(windows, feature = "topbar"))]
 pub mod event_bridge;
