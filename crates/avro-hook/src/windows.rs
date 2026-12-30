@@ -81,10 +81,10 @@ pub struct ScreenRect {
 
 /// The candidate words on one card.
 ///
-/// Six strings live inline in the card, so publishing a snapshot does not
-/// allocate a backing `Vec`. The core enforces the same six-item ceiling;
-/// engines and tests cannot grow the card beyond a single page.
-pub type CandidateItems = SmallVec<[String; MAX_CANDIDATES]>;
+/// A single page lives inline in the card; longer multi-page lists spill to
+/// the heap. The core enforces the [`MAX_CANDIDATES`] ceiling, so engines and
+/// tests cannot grow the card without bound.
+pub type CandidateItems = SmallVec<[String; candidates::PAGE_SIZE]>;
 
 /// One candidate card the hook asks its host to draw.
 #[derive(Debug, Clone)]
@@ -424,6 +424,8 @@ impl Runtime {
         let suggestion = {
             let tables = self.store.tables();
             self.session.suggestion(&SuggestionOptions {
+                // Several pages: the popup shows six rows a page and the
+                // arrow keys scroll, so the list must exceed one page.
                 limit: MAX_CANDIDATES,
                 include_emoji: true,
                 include_english: true,

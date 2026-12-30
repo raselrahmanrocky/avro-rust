@@ -38,11 +38,10 @@ use crate::learned::LearnedWords;
 
 /// The hard ceiling on a candidate list.
 ///
-/// Six matches the card's single page (`DEFAULT_PAGE_SIZE`), so a popup never
-/// needs a second page or a taller software framebuffer. A shell may ask for
-/// fewer, but no caller can ask for more: typing must not let the list (and
-/// therefore the glyph cache and candidate strings) grow with the dictionary.
-pub const MAX_CANDIDATES: usize = 6;
+/// Forty fills several pages of the candidate card (six rows a page), so the
+/// user can page through suggestions without letting the list (and therefore
+/// the candidate strings) grow unboundedly with the dictionary.
+pub const MAX_CANDIDATES: usize = 40;
 
 /// Where a candidate came from. The variants are ordered, and that order is
 /// the order a candidate window shows them in.
@@ -173,7 +172,7 @@ impl Default for SuggestionOptions<'_> {
             include_emoji: true,
             include_dictionary: true,
             phonetic_first: false,
-            limit: MAX_CANDIDATES,
+            limit: 10,
             autocorrect: None,
             picks: None,
             learned: None,
@@ -669,7 +668,6 @@ mod tests {
 
         // Asked for, it is the second row - never last, and never cut by the
         // window: a prefix that spells many dictionary words still shows it.
-        // Any requested limit above the hard ceiling is clamped, not honoured.
         for limit in [3usize, 10, 1_000] {
             let options = SuggestionOptions {
                 include_english: true,
@@ -681,25 +679,26 @@ mod tests {
             let effective = limit.min(MAX_CANDIDATES);
             assert!(list.len() <= effective, "limit {limit}");
             assert!(list.len() > 1, "limit {limit} still offers the pinned rows");
-            assert!(
-                list.len() <= MAX_CANDIDATES,
-                "the hard ceiling is never exceeded (requested {limit})"
+            assert_eq!(
+                list.len(),
+                effective.min(139),
+                "limit {limit} fills its page budget"
             );
         }
     }
 
     #[test]
-    fn a_request_for_forty_candidates_is_hard_capped_at_six() {
+    fn a_request_above_the_ceiling_still_fills_multiple_pages() {
         let list = suggest(
             "bhalo",
             &SuggestionOptions {
                 include_english: true,
-                limit: 40,
+                limit: 1_000,
                 ..SuggestionOptions::default()
             },
         );
         assert_eq!(list.len(), MAX_CANDIDATES);
-        assert!(list.len() <= 6);
+        assert!(list.len() > 6, "more than one popup page is offered");
         assert_eq!(list.candidates()[0].text(), "ভাল");
         assert_eq!(list.candidates()[1].text(), "bhalo");
     }
