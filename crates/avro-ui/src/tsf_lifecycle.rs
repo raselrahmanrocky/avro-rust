@@ -1,25 +1,21 @@
-//! Lifecycle for Avro's three Windows TSF language profiles.
+//! Lifecycle for Avro's single Windows TSF language profile.
 //!
 //! Windows only allows an elevated process to define TSF profiles, so the
-//! installer registers Avro's three profiles disabled:
-//!
-//! * `Avro Keyboard - Phonetic` (`bn-BD`)
-//! * `Avro Keyboard - Fixed` (`bn-BD`)
-//! * `Avro Keyboard - ANSI` (`en-US`)
-//!
-//! While `Avro Keyboard.exe` runs, this module enables only the selected
-//! profiles and pairs `ITfInputProcessorProfiles::EnableLanguageProfile` with
-//! `input.dll!InstallLayoutOrTip` so they appear in the Language Bar and
-//! Win+Space. Disabling reverses both per user, and on exit every managed
-//! profile is switched away from, disabled and removed from the language list
-//! so none is visible while Avro is closed. Missing definitions can still be
-//! created through `ITfInputProcessorProfileMgr::RegisterProfile` when the
-//! process is elevated. The profile is registered disabled and then enabled
-//! per user, because the Keyman layout notes warn that `bEnabledByDefault`
-//! shows a profile in the language switch without installing it in Language
+//! installer registers `Avro Keyboard - Bangla` (`bn-BD`) disabled. While
+//! `Avro Keyboard.exe` runs, this module enables that one profile and pairs
+//! `ITfInputProcessorProfiles::EnableLanguageProfile` with
+//! `input.dll!InstallLayoutOrTip` so it appears in the Language Bar and
+//! Win+Space. Disabling reverses both per user, and on exit the profile is
+//! switched away from, disabled and removed from the language list so it is
+//! hidden while Avro is closed. Missing definitions can still be created
+//! through `ITfInputProcessorProfileMgr::RegisterProfile` when the process is
+//! elevated. The profile is registered disabled and then enabled per user,
+//! because the Keyman layout notes warn that `bEnabledByDefault` shows a
+//! profile in the language switch without installing it in Language
 //! Preferences. Every operation filters by the exact
 //! `(clsid, guidProfile, langid, profile type)` tuple, so third-party profiles
-//! such as BornoTSF, Lipighor and Keyman are never touched.
+//! such as BornoTSF, Lipighor and Keyman are never touched. Obsolete fixed and
+//! ANSI profiles from earlier releases are removed once per process.
 
 use avro_config::EnabledProfilesConfig;
 use avro_ipc::WindowsProfileKind;
@@ -28,15 +24,15 @@ use crate::input_dll;
 
 /// Avro's text-service class id in registry brace form.
 pub const AVRO_CLSID: &str = "{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}";
-/// The phonetic profile GUID in registry brace form.
-pub const GUID_PHONETIC: &str = "{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}";
-/// The fixed-layout profile GUID in registry brace form.
-pub const GUID_FIXED: &str = "{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}";
-/// The ANSI profile GUID in registry brace form.
-pub const GUID_ANSI: &str = "{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}";
-/// Bengali (Bangladesh), the language of phonetic and fixed.
+/// The single Bangla profile GUID in registry brace form.
+pub const GUID_BANGLA: &str = "{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}";
+/// Legacy fixed-layout GUID from earlier releases, kept for cleanup only.
+pub const LEGACY_GUID_FIXED: &str = "{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}";
+/// Legacy ANSI profile GUID from earlier releases, kept for cleanup only.
+pub const LEGACY_GUID_ANSI: &str = "{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}";
+/// Bengali (Bangladesh), the language of the single Bangla profile.
 pub const LANGID_BANGLA: u16 = 0x0845;
-/// English (United States), the language of ANSI and native US.
+/// English (United States), the language of the native US keyboard.
 pub const LANGID_ENGLISH: u16 = 0x0409;
 /// The genuine native US keyboard layout handle (`0x04090409`).
 pub const NATIVE_US_HKL: usize = 0x0409_0409;
@@ -48,28 +44,22 @@ pub const PROFILE_TYPE_INPUT_PROCESSOR: u32 = 1;
 /// The TSF profile type of a keyboard layout.
 pub const PROFILE_TYPE_KEYBOARD_LAYOUT: u32 = 2;
 
-/// One of the three language-bar profiles Avro manages dynamically.
+/// The single language-bar profile Avro manages dynamically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AvroProfile {
-    /// Avro Keyboard - Phonetic under `bn-BD`.
-    Phonetic,
-    /// Avro Keyboard - Fixed under `bn-BD`.
-    Fixed,
-    /// Avro Keyboard - ANSI under `en-US`.
-    Ansi,
+    /// `Avro Keyboard - Bangla` under `bn-BD`.
+    Bangla,
 }
 
 impl AvroProfile {
     /// All managed profiles in their stable UI order.
-    pub const ALL: [Self; 3] = [Self::Phonetic, Self::Fixed, Self::Ansi];
+    pub const ALL: [Self; 1] = [Self::Bangla];
 
     /// The position of this profile in [`AvroProfile::ALL`].
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
-            Self::Phonetic => 0,
-            Self::Fixed => 1,
-            Self::Ansi => 2,
+            Self::Bangla => 0,
         }
     }
 
@@ -77,8 +67,7 @@ impl AvroProfile {
     #[must_use]
     pub const fn langid(self) -> u16 {
         match self {
-            Self::Phonetic | Self::Fixed => LANGID_BANGLA,
-            Self::Ansi => LANGID_ENGLISH,
+            Self::Bangla => LANGID_BANGLA,
         }
     }
 
@@ -86,9 +75,7 @@ impl AvroProfile {
     #[must_use]
     pub const fn guid_string(self) -> &'static str {
         match self {
-            Self::Phonetic => GUID_PHONETIC,
-            Self::Fixed => GUID_FIXED,
-            Self::Ansi => GUID_ANSI,
+            Self::Bangla => GUID_BANGLA,
         }
     }
 
@@ -96,9 +83,7 @@ impl AvroProfile {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Phonetic => "Avro Keyboard - Phonetic",
-            Self::Fixed => "Avro Keyboard - Fixed",
-            Self::Ansi => "Avro Keyboard - ANSI",
+            Self::Bangla => "Avro Keyboard - Bangla",
         }
     }
 
@@ -106,9 +91,7 @@ impl AvroProfile {
     #[must_use]
     pub const fn kind(self) -> WindowsProfileKind {
         match self {
-            Self::Phonetic => WindowsProfileKind::AvroPhonetic,
-            Self::Fixed => WindowsProfileKind::AvroFixed,
-            Self::Ansi => WindowsProfileKind::AvroAnsi,
+            Self::Bangla => WindowsProfileKind::AvroBangla,
         }
     }
 
@@ -116,9 +99,7 @@ impl AvroProfile {
     #[must_use]
     pub const fn from_kind(kind: WindowsProfileKind) -> Option<Self> {
         match kind {
-            WindowsProfileKind::AvroPhonetic => Some(Self::Phonetic),
-            WindowsProfileKind::AvroFixed => Some(Self::Fixed),
-            WindowsProfileKind::AvroAnsi => Some(Self::Ansi),
+            WindowsProfileKind::AvroBangla => Some(Self::Bangla),
             WindowsProfileKind::SystemEnglish => None,
         }
     }
@@ -129,13 +110,15 @@ impl AvroProfile {
         input_dll::format_tip_id(self.langid(), AVRO_CLSID, self.guid_string())
     }
 
-    /// Whether the user's configuration wants this profile enabled.
+    /// Whether the user's configuration wants the Bangla profile enabled.
+    ///
+    /// The legacy `phonetic`, `fixed` and `ansi` fields are retained for
+    /// configuration compatibility. The single Bangla profile is shown when
+    /// any of them was enabled.
     #[must_use]
     pub const fn enabled_in(self, config: &EnabledProfilesConfig) -> bool {
         match self {
-            Self::Phonetic => config.phonetic,
-            Self::Fixed => config.fixed,
-            Self::Ansi => config.ansi,
+            Self::Bangla => config.phonetic || config.fixed || config.ansi,
         }
     }
 }
@@ -152,11 +135,11 @@ pub const fn kind_is_enabled(kind: WindowsProfileKind, config: &EnabledProfilesC
     }
 }
 
-/// Identifies one of Avro's exact profiles by its identity fields.
+/// Identifies the single Avro profile by its exact identity fields.
 ///
 /// Every component must match: the profile type, Avro's class id, the profile
 /// GUID and the language id that GUID was registered under. Other vendors'
-/// profiles under the same languages return `None`.
+/// profiles and legacy fixed/ANSI profiles return `None`.
 #[must_use]
 pub fn identify_avro_profile(
     profile_type: u32,
@@ -174,7 +157,7 @@ pub fn identify_avro_profile(
 
 /// Whether a profile identity is the genuine native US keyboard layout.
 ///
-/// A TIP such as Avro ANSI shares the native US substitute handle, so the
+/// A third-party layout can share the native US substitute handle, so the
 /// profile type, `en-US` language id and zero CLSID/GUID must match as well as
 /// `HKL 0x04090409`.
 #[must_use]
@@ -201,7 +184,7 @@ pub struct ProfileState {
     pub enabled: bool,
 }
 
-/// What reconciliation needs to do for one managed profile.
+/// What reconciliation needs to do for the managed profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileAction {
     /// The profile already matches the configuration.
@@ -228,54 +211,19 @@ pub const fn profile_action(desired: bool, state: ProfileState) -> ProfileAction
     }
 }
 
-/// Plans the action for each managed profile in [`AvroProfile::ALL`] order.
-#[must_use]
-pub fn plan_profiles(
-    config: &EnabledProfilesConfig,
-    states: [ProfileState; 3],
-) -> [ProfileAction; 3] {
-    [
-        profile_action(config.phonetic, states[0]),
-        profile_action(config.fixed, states[1]),
-        profile_action(config.ansi, states[2]),
-    ]
-}
-
 /// Whether the Avro text-service class is registered in either COM hive.
 #[must_use]
 pub fn text_service_installed() -> bool {
     imp::text_service_installed()
 }
 
-/// Registers, enables and language-bar-lists one Avro profile.
-///
-/// The ANSI profile's language-bar tip is managed separately by
-/// [`set_ansi_tip_visible`], so enabling it never adds a second `en-US` entry
-/// while the native US keyboard is selected.
+/// Registers, enables and language-bar-lists the Bangla profile.
 #[must_use]
 pub fn enable_avro_profile(profile: AvroProfile) -> bool {
     imp::enable_avro_profile(profile)
 }
 
-/// Shows or hides the language-list tip for `Avro Keyboard - ANSI`.
-///
-/// The profile definition stays registered, but removing its language-list tip
-/// also clears its TSF enabled flag, so while default English is active neither
-/// the disabled profile nor its tip adds a second `en-US` input method and
-/// Windows shows the single-line `ENG` taskbar indicator instead of stacked
-/// `ENG / US`. Selecting ANSI enables the profile again before activation.
-#[must_use]
-pub fn set_ansi_tip_visible(visible: bool) -> bool {
-    imp::set_ansi_tip_visible(visible)
-}
-
-/// Whether the ANSI language-list tip should be visible for the given state.
-#[must_use]
-pub const fn ansi_tip_visible(config_enabled: bool, active_is_ansi: bool) -> bool {
-    config_enabled && active_is_ansi
-}
-
-/// Switches away if necessary, then disables one profile per user and removes
+/// Switches away if necessary, then disables the profile per user and removes
 /// its language-list tip.
 #[must_use]
 pub fn disable_avro_profile(profile: AvroProfile) -> bool {
@@ -288,8 +236,8 @@ pub fn switch_to_native_us_keyboard() -> bool {
     imp::switch_to_native_us_keyboard()
 }
 
-/// Switches to native US and removes all three Avro profiles from active use
-/// and the language list.
+/// Switches to native US and removes the Avro profile from active use and the
+/// language list, and cleans obsolete fixed/ANSI profiles and tips.
 ///
 /// Installer-provisioned profile definitions remain but are disabled, which is
 /// what keeps a later unprivileged launch able to re-enable them.
@@ -298,11 +246,11 @@ pub fn unregister_all_avro_profiles() -> bool {
     imp::unregister_all_avro_profiles()
 }
 
-/// Reconciles the active language-bar profiles with the user's selection.
+/// Reconciles the active language-bar profile with the user's selection.
 ///
-/// It enables missing selected profiles, disables unselected profiles
-/// (switching away first when the active profile is being disabled) and cleans
-/// leftover language-list tips from an earlier crash. Third-party profiles are
+/// It enables the profile when selected, disables it when unselected
+/// (switching away first when it is active), and cleans leftover
+/// language-list tips and obsolete legacy profiles. Third-party profiles are
 /// ignored.
 #[must_use]
 pub fn reconcile_profiles(config: &EnabledProfilesConfig) -> bool {
@@ -343,18 +291,19 @@ mod imp {
     use windows::core::{GUID, IUnknown, PCWSTR, w};
 
     use super::{
-        AvroProfile, LANGID_BANGLA, LANGID_ENGLISH, NATIVE_US_HKL, ProfileAction, ProfileState,
-        plan_profiles,
+        AVRO_CLSID as AVRO_CLSID_TEXT, AvroProfile, LANGID_BANGLA, LANGID_ENGLISH,
+        LEGACY_GUID_ANSI, LEGACY_GUID_FIXED, NATIVE_US_HKL, ProfileAction, ProfileState,
+        profile_action,
     };
     use crate::input_dll;
 
     const AVRO_CLSID: GUID = GUID::from_u128(0x7c0a_4b9e_2d61_4f8a_9b3e_5a1d_8c7f_2e40);
-    const PHONETIC_GUID: GUID = GUID::from_u128(0xa3e1_d6b2_8c4f_4f0a_b7d2_1e9c_6a5f_3b21);
+    const BANGLA_GUID: GUID = GUID::from_u128(0xa3e1_d6b2_8c4f_4f0a_b7d2_1e9c_6a5f_3b21);
     const FIXED_GUID: GUID = GUID::from_u128(0xb4f2_e7c3_9d50_4a1b_8c6e_2f0d_7b6a_4c32);
     const ANSI_GUID: GUID = GUID::from_u128(0xc5a3_f8d4_ae61_4b2c_9d7f_3a1e_8c7b_5d43);
     const ACTIVATION_FLAGS: u32 = TF_IPPMF_FORPROCESS | TF_IPPMF_FORSESSION;
 
-    /// Last known language-list state of each managed profile's tip:
+    /// Last known language-list state of the Bangla profile's tip:
     /// `-1` unknown, `0` absent, `1` installed.
     ///
     /// `InstallLayoutOrTip` rewrites the whole user language list, so the Top
@@ -362,14 +311,16 @@ mod imp {
     /// while this process already knows the entry is right. A fresh process
     /// starts unknown, so the first reconcile still repairs what a crash left
     /// behind.
-    static TIP_STATE: [AtomicI8; 3] = [const { AtomicI8::new(-1) }; 3];
+    static TIP_STATE: AtomicI8 = AtomicI8::new(-1);
 
-    /// Profiles whose `RegisterProfile` call succeeded in this process.
-    ///
-    /// `RegisterProfile` writes `HKLM` and is idempotent; repeating it on every
-    /// switch only retries an elevated write that an unprivileged process
-    /// cannot make.
-    static PROFILE_REGISTERED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+    /// Whether `RegisterProfile` succeeded in this process. `RegisterProfile`
+    /// writes `HKLM` and is idempotent; repeating it on every switch only
+    /// retries an elevated write that an unprivileged process cannot make.
+    static PROFILE_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+    /// Obsolete profile definitions and language-list tips from earlier
+    /// releases are cleaned once per process.
+    static LEGACY_CLEANED: AtomicBool = AtomicBool::new(false);
 
     const MACHINE_CLASS_KEY: PCWSTR =
         w!("SOFTWARE\\Classes\\CLSID\\{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}\\InprocServer32");
@@ -408,9 +359,7 @@ mod imp {
 
     fn guid_for(profile: AvroProfile) -> GUID {
         match profile {
-            AvroProfile::Phonetic => PHONETIC_GUID,
-            AvroProfile::Fixed => FIXED_GUID,
-            AvroProfile::Ansi => ANSI_GUID,
+            AvroProfile::Bangla => BANGLA_GUID,
         }
     }
 
@@ -510,40 +459,21 @@ mod imp {
             })
     }
 
-    /// Enumerates both Avro languages once and fills all three states.
-    ///
-    /// Repeated `EnumProfiles` calls per profile add up in the startup and
-    /// settings paths; one pass per language is enough.
-    fn profile_states(manager: &ITfInputProcessorProfileMgr) -> [ProfileState; 3] {
-        let mut states = [ProfileState::default(); 3];
-        for langid in [LANGID_BANGLA, LANGID_ENGLISH] {
-            for entry in enumerate_profiles(manager, langid) {
-                if let Some(profile) = identify_tsf_profile(&entry) {
-                    states[profile.index()] = ProfileState {
-                        registered: true,
-                        enabled: entry.dwFlags & TF_IPP_FLAG_ENABLED != 0,
-                    };
-                }
-            }
-        }
-        states
+    fn tip_state() -> i8 {
+        TIP_STATE.load(Ordering::Relaxed)
     }
 
-    fn tip_state(profile: AvroProfile) -> i8 {
-        TIP_STATE[profile.index()].load(Ordering::Relaxed)
+    fn set_tip_state(state: i8) {
+        TIP_STATE.store(state, Ordering::Relaxed);
     }
 
-    fn set_tip_state(profile: AvroProfile, state: i8) {
-        TIP_STATE[profile.index()].store(state, Ordering::Relaxed);
-    }
-
-    /// Installs or removes one profile's language-list tip, skipping the call
+    /// Installs or removes the profile's language-list tip, skipping the call
     /// when this process already knows the entry is in that state.
     ///
     /// Returns `(ok, changed)`. `changed` is true only when an OS call ran.
     fn set_tip(profile: AvroProfile, present: bool) -> (bool, bool) {
         let want = i8::from(present);
-        if tip_state(profile) == want {
+        if tip_state() == want {
             return (true, false);
         }
         let tip = profile.tip_id();
@@ -553,9 +483,39 @@ mod imp {
             input_dll::uninstall_layout_or_tip(&tip)
         };
         if ok {
-            set_tip_state(profile, want);
+            set_tip_state(want);
         }
         (ok, ok)
+    }
+
+    /// Removes obsolete fixed/ANSI profiles and their language-list tips from
+    /// earlier releases. Best effort and run once per process.
+    fn cleanup_legacy_profiles() {
+        if LEGACY_CLEANED.load(Ordering::Relaxed) {
+            return;
+        }
+        LEGACY_CLEANED.store(true, Ordering::Relaxed);
+        let legacy_profiles = [
+            (LANGID_BANGLA, FIXED_GUID, LEGACY_GUID_FIXED),
+            (LANGID_ENGLISH, ANSI_GUID, LEGACY_GUID_ANSI),
+        ];
+        for (langid, guid, guid_string) in legacy_profiles {
+            let tip = input_dll::format_tip_id(langid, AVRO_CLSID_TEXT, guid_string);
+            let _ = input_dll::uninstall_layout_or_tip(&tip);
+            if let Some(api) = profile_api() {
+                // SAFETY: the ids are the legacy fixed/ANSI profile tuples.
+                unsafe {
+                    let _ = api.EnableLanguageProfile(&AVRO_CLSID, langid, &guid, false);
+                    let _ = api.RemoveLanguageProfile(&AVRO_CLSID, langid, &guid);
+                }
+            }
+            if let Some(manager) = profile_manager() {
+                // SAFETY: the ids are the legacy fixed/ANSI profile tuples.
+                unsafe {
+                    let _ = manager.UnregisterProfile(&AVRO_CLSID, langid, &guid, 0);
+                }
+            }
+        }
     }
 
     fn key_exists(root: HKEY, path: PCWSTR) -> bool {
@@ -611,7 +571,7 @@ mod imp {
         // change request where the profile manager cannot reach another
         // process) before applying the session-wide fallback.
         let mut changed =
-            crate::locale_sync::switch_windows_profile(WindowsProfileKind::SystemEnglish, 1);
+            crate::locale_sync::switch_windows_profile(WindowsProfileKind::SystemEnglish);
         let Some(manager) = profile_manager() else {
             broadcast_setting_change();
             return changed;
@@ -673,7 +633,7 @@ mod imp {
         changed
     }
 
-    /// Registers one profile when it is missing, enables it and installs its
+    /// Registers the profile when it is missing, enables it and installs its
     /// language-list tip. Returns `(ok, changed)`; the caller broadcasts once.
     fn enable_profile(
         manager: &ITfInputProcessorProfileMgr,
@@ -682,9 +642,8 @@ mod imp {
         state: ProfileState,
     ) -> (bool, bool) {
         let guid = guid_for(profile);
-        let index = profile.index();
         let mut changed = false;
-        let mut registered = state.registered || PROFILE_REGISTERED[index].load(Ordering::Relaxed);
+        let mut registered = state.registered || PROFILE_REGISTERED.load(Ordering::Relaxed);
         if !registered {
             if let Some(api) = api {
                 // SAFETY: `api` is the live profile manager and the class id
@@ -718,7 +677,7 @@ mod imp {
             .is_ok()
             {
                 registered = true;
-                PROFILE_REGISTERED[index].store(true, Ordering::Relaxed);
+                PROFILE_REGISTERED.store(true, Ordering::Relaxed);
                 changed = true;
             }
         }
@@ -730,14 +689,8 @@ mod imp {
                 unsafe { api.EnableLanguageProfile(&AVRO_CLSID, profile.langid(), &guid, true) };
             changed = true;
         }
-        let tip_installed = if profile == AvroProfile::Ansi {
-            // ANSI's tip follows activation; see `set_ansi_tip_visible`.
-            true
-        } else {
-            let (ok, touched) = set_tip(profile, true);
-            changed |= touched;
-            ok
-        };
+        let (tip_installed, touched) = set_tip(profile, true);
+        changed |= touched;
         let now = profile_state(manager, profile);
         (
             (registered || now.registered) && now.enabled && tip_installed,
@@ -756,11 +709,6 @@ mod imp {
             return false;
         };
         let state = profile_state(&manager, profile);
-        if profile == AvroProfile::Ansi && state.registered && state.enabled {
-            // Already active for this user. The ANSI switch path calls this on
-            // every selection, so no registry write or broadcast is needed.
-            return true;
-        }
         let (ok, changed) = enable_profile(&manager, profile_api().as_ref(), profile, state);
         if changed {
             broadcast_setting_change();
@@ -768,15 +716,7 @@ mod imp {
         ok
     }
 
-    pub(super) fn set_ansi_tip_visible(visible: bool) -> bool {
-        let (ok, changed) = set_tip(AvroProfile::Ansi, visible);
-        if changed {
-            broadcast_setting_change();
-        }
-        ok
-    }
-
-    /// Disables one profile per user and removes its language-list tip.
+    /// Disables the profile per user and removes its language-list tip.
     /// Returns `(ok, changed)`; the caller broadcasts once.
     fn deactivate_profile(
         manager: &ITfInputProcessorProfileMgr,
@@ -827,20 +767,16 @@ mod imp {
             let _ = switch_to_native_us_keyboard();
         }
         let api = profile_api();
-        let states = profile_states(&manager);
+        let profile = AvroProfile::Bangla;
+        let state = profile_state(&manager, profile);
         let mut disabled = true;
         let mut changed = false;
-        for (profile, state) in AvroProfile::ALL.into_iter().zip(states) {
-            // A profile that is already disabled and whose tip this process
-            // knows is absent needs no call. An unknown tip still gets one
-            // removal so leftovers from a crash are cleaned.
-            if !state.enabled && tip_state(profile) == 0 {
-                continue;
-            }
+        if state.enabled || tip_state() != 0 {
             let (ok, touched) = deactivate_profile(&manager, api.as_ref(), profile);
             disabled &= ok;
             changed |= touched;
         }
+        cleanup_legacy_profiles();
         if changed {
             broadcast_setting_change();
         }
@@ -848,6 +784,7 @@ mod imp {
     }
 
     pub(super) fn reconcile_profiles(config: &EnabledProfilesConfig) -> bool {
+        cleanup_legacy_profiles();
         if !text_service_installed() {
             return unregister_all_avro_profiles();
         }
@@ -857,54 +794,46 @@ mod imp {
         let Some(manager) = profile_manager() else {
             return false;
         };
-        if let Some(active) = active_avro_profile(&manager) {
-            if !active.enabled_in(config) {
-                let _ = switch_to_native_us_keyboard();
-            }
+        let profile = AvroProfile::Bangla;
+        let desired = profile.enabled_in(config);
+        if let Some(active) = active_avro_profile(&manager)
+            && !active.enabled_in(config)
+        {
+            let _ = switch_to_native_us_keyboard();
         }
-        let states = profile_states(&manager);
-        let actions = plan_profiles(config, states);
+        let state = profile_state(&manager, profile);
+        let action = profile_action(desired, state);
         let api = profile_api();
         let mut ok = true;
         let mut changed = false;
-        for ((profile, action), state) in AvroProfile::ALL.into_iter().zip(actions).zip(states) {
-            match action {
-                ProfileAction::Enable => {
-                    let (enabled, touched) = enable_profile(&manager, api.as_ref(), profile, state);
-                    ok &= enabled;
+        match action {
+            ProfileAction::Enable => {
+                let (enabled, touched) = enable_profile(&manager, api.as_ref(), profile, state);
+                ok &= enabled;
+                changed |= touched;
+            }
+            ProfileAction::Disable => {
+                let (disabled, touched) = deactivate_profile(&manager, api.as_ref(), profile);
+                ok &= disabled;
+                changed |= touched;
+            }
+            ProfileAction::None => {
+                if desired {
+                    // The registry already matches. The first reconcile of a
+                    // process repairs a crash between RegisterProfile and
+                    // InstallLayoutOrTip; later ones skip the full user
+                    // language-list rewrite.
+                    let (installed, touched) = set_tip(profile, true);
+                    ok &= installed;
                     changed |= touched;
-                }
-                ProfileAction::Disable => {
-                    let (disabled, touched) = deactivate_profile(&manager, api.as_ref(), profile);
-                    ok &= disabled;
+                } else {
+                    // Clean a language-list entry left behind without a
+                    // registered profile.
+                    let (_, touched) = set_tip(profile, false);
                     changed |= touched;
-                }
-                ProfileAction::None => {
-                    if profile.enabled_in(config) {
-                        // The registry already matches. The first reconcile of
-                        // a process repairs a crash between RegisterProfile and
-                        // InstallLayoutOrTip; later ones skip the full user
-                        // language-list rewrite. ANSI's tip follows activation
-                        // and is reconciled below.
-                        if profile != AvroProfile::Ansi {
-                            let (installed, touched) = set_tip(profile, true);
-                            ok &= installed;
-                            changed |= touched;
-                        }
-                    } else {
-                        // Clean a language-list entry left behind without a
-                        // registered profile.
-                        let (_, touched) = set_tip(profile, false);
-                        changed |= touched;
-                    }
                 }
             }
         }
-        let active_is_ansi = active_avro_profile(&manager) == Some(AvroProfile::Ansi);
-        let want_ansi_tip = super::ansi_tip_visible(config.ansi, active_is_ansi);
-        let (installed, touched) = set_tip(AvroProfile::Ansi, want_ansi_tip);
-        ok &= installed;
-        changed |= touched;
         if changed {
             broadcast_setting_change();
         }
@@ -924,10 +853,6 @@ mod imp {
 
     pub(super) fn enable_avro_profile(_profile: AvroProfile) -> bool {
         false
-    }
-
-    pub(super) fn set_ansi_tip_visible(_visible: bool) -> bool {
-        true
     }
 
     pub(super) fn disable_avro_profile(_profile: AvroProfile) -> bool {
@@ -952,26 +877,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_table_matches_the_windows_contract() {
-        assert_eq!(AvroProfile::ALL.len(), 3);
-        assert_eq!(AvroProfile::Phonetic.langid(), 0x0845);
-        assert_eq!(AvroProfile::Fixed.langid(), 0x0845);
-        assert_eq!(AvroProfile::Ansi.langid(), 0x0409);
+    fn profile_table_has_only_the_single_bangla_profile() {
+        assert_eq!(AvroProfile::ALL.len(), 1);
+        let profile = AvroProfile::Bangla;
+        assert_eq!(profile.langid(), 0x0845);
+        assert_eq!(profile.description(), "Avro Keyboard - Bangla");
         assert_eq!(
-            AvroProfile::Phonetic.tip_id(),
+            profile.tip_id(),
             "0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}"
         );
+        assert_eq!(profile.kind(), WindowsProfileKind::AvroBangla);
         assert_eq!(
-            AvroProfile::Fixed.tip_id(),
-            "0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}"
-        );
-        assert_eq!(
-            AvroProfile::Ansi.tip_id(),
-            "0409:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}"
-        );
-        assert_eq!(
-            AvroProfile::from_kind(WindowsProfileKind::AvroFixed),
-            Some(AvroProfile::Fixed)
+            AvroProfile::from_kind(WindowsProfileKind::AvroBangla),
+            Some(AvroProfile::Bangla)
         );
         assert_eq!(
             AvroProfile::from_kind(WindowsProfileKind::SystemEnglish),
@@ -980,23 +898,34 @@ mod tests {
     }
 
     #[test]
-    fn identity_filtering_matches_only_exact_avro_tuples() {
+    fn identity_filtering_matches_only_the_exact_bangla_tuple() {
         assert_eq!(
             identify_avro_profile(
                 PROFILE_TYPE_INPUT_PROCESSOR,
                 0x0845,
                 AVRO_CLSID,
-                GUID_PHONETIC
+                GUID_BANGLA
             ),
-            Some(AvroProfile::Phonetic)
+            Some(AvroProfile::Bangla)
+        );
+        // Legacy fixed and ANSI profiles are not the active profile.
+        assert_eq!(
+            identify_avro_profile(
+                PROFILE_TYPE_INPUT_PROCESSOR,
+                0x0845,
+                AVRO_CLSID,
+                LEGACY_GUID_FIXED
+            ),
+            None
         );
         assert_eq!(
-            identify_avro_profile(PROFILE_TYPE_INPUT_PROCESSOR, 0x0845, AVRO_CLSID, GUID_FIXED),
-            Some(AvroProfile::Fixed)
-        );
-        assert_eq!(
-            identify_avro_profile(PROFILE_TYPE_INPUT_PROCESSOR, 0x0409, AVRO_CLSID, GUID_ANSI),
-            Some(AvroProfile::Ansi)
+            identify_avro_profile(
+                PROFILE_TYPE_INPUT_PROCESSOR,
+                0x0409,
+                AVRO_CLSID,
+                LEGACY_GUID_ANSI
+            ),
+            None
         );
         // Another vendor's class under the same language is not ours.
         assert_eq!(
@@ -1004,11 +933,11 @@ mod tests {
                 PROFILE_TYPE_INPUT_PROCESSOR,
                 0x0845,
                 "{11111111-2222-3333-4444-555555555555}",
-                GUID_PHONETIC
+                GUID_BANGLA
             ),
             None
         );
-        // Our class with an unknown profile GUID is not one of the three.
+        // Our class with an unknown profile GUID is not the Bangla profile.
         assert_eq!(
             identify_avro_profile(
                 PROFILE_TYPE_INPUT_PROCESSOR,
@@ -1018,18 +947,23 @@ mod tests {
             ),
             None
         );
-        // Wrong type or wrong language under the same GUIDs is rejected.
+        // Wrong type or wrong language under the same GUID is rejected.
         assert_eq!(
             identify_avro_profile(
                 PROFILE_TYPE_KEYBOARD_LAYOUT,
                 0x0845,
                 AVRO_CLSID,
-                GUID_PHONETIC
+                GUID_BANGLA
             ),
             None
         );
         assert_eq!(
-            identify_avro_profile(PROFILE_TYPE_INPUT_PROCESSOR, 0x0409, AVRO_CLSID, GUID_FIXED),
+            identify_avro_profile(
+                PROFILE_TYPE_INPUT_PROCESSOR,
+                0x0409,
+                AVRO_CLSID,
+                GUID_BANGLA
+            ),
             None
         );
     }
@@ -1074,89 +1008,62 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_plans_diff_enabled_and_disabled_profiles() {
+    fn reconcile_plans_enable_and_disable_for_the_single_profile() {
         let enabled = EnabledProfilesConfig::default();
-        let all_on = [
-            ProfileState {
-                registered: true,
-                enabled: true,
-            },
-            ProfileState {
-                registered: true,
-                enabled: true,
-            },
-            ProfileState {
-                registered: true,
-                enabled: true,
-            },
-        ];
-        assert_eq!(plan_profiles(&enabled, all_on), [ProfileAction::None; 3]);
-
-        let partial = EnabledProfilesConfig {
-            phonetic: true,
-            fixed: true,
-            ansi: false,
+        let on = ProfileState {
+            registered: true,
+            enabled: true,
         };
-        let mixed = [
-            ProfileState::default(),
-            ProfileState {
-                registered: true,
-                enabled: false,
-            },
-            ProfileState {
-                registered: true,
-                enabled: true,
-            },
-        ];
         assert_eq!(
-            plan_profiles(&partial, mixed),
-            [
-                ProfileAction::Enable,
-                ProfileAction::Enable,
-                ProfileAction::Disable
-            ]
-        );
-        // A profile that is neither registered nor enabled already matches
-        // an off configuration; the reconcile pass still cleans its tip.
-        assert_eq!(
-            plan_profiles(
-                &EnabledProfilesConfig {
-                    phonetic: false,
-                    fixed: false,
-                    ansi: false,
-                },
-                mixed
-            ),
-            [
-                ProfileAction::None,
-                ProfileAction::Disable,
-                ProfileAction::Disable
-            ]
-        );
-        assert_eq!(
-            plan_profiles(&partial, [ProfileState::default(); 3])[2],
+            profile_action(AvroProfile::Bangla.enabled_in(&enabled), on),
             ProfileAction::None
         );
-    }
 
-    #[test]
-    fn ansi_tip_is_visible_only_while_ansi_is_selected() {
-        assert!(ansi_tip_visible(true, true));
-        assert!(!ansi_tip_visible(true, false));
-        assert!(!ansi_tip_visible(false, true));
-        assert!(!ansi_tip_visible(false, false));
-    }
-
-    #[test]
-    fn kind_availability_follows_profile_config_with_native_english_always_on() {
-        let config = EnabledProfilesConfig {
-            phonetic: true,
+        let disabled = EnabledProfilesConfig {
+            phonetic: false,
             fixed: false,
             ansi: false,
         };
+        assert!(!AvroProfile::Bangla.enabled_in(&disabled));
+        assert_eq!(
+            profile_action(AvroProfile::Bangla.enabled_in(&disabled), on),
+            ProfileAction::Disable
+        );
+        assert_eq!(
+            profile_action(
+                AvroProfile::Bangla.enabled_in(&disabled),
+                ProfileState::default()
+            ),
+            ProfileAction::None
+        );
+        assert_eq!(
+            profile_action(
+                AvroProfile::Bangla.enabled_in(&enabled),
+                ProfileState {
+                    registered: true,
+                    enabled: false,
+                }
+            ),
+            ProfileAction::Enable
+        );
+    }
+
+    #[test]
+    fn legacy_fields_enable_the_single_profile_when_any_is_on() {
+        let config = EnabledProfilesConfig {
+            phonetic: false,
+            fixed: false,
+            ansi: true,
+        };
+        assert!(AvroProfile::Bangla.enabled_in(&config));
+        assert!(kind_is_enabled(WindowsProfileKind::AvroBangla, &config));
         assert!(kind_is_enabled(WindowsProfileKind::SystemEnglish, &config));
-        assert!(kind_is_enabled(WindowsProfileKind::AvroPhonetic, &config));
-        assert!(!kind_is_enabled(WindowsProfileKind::AvroFixed, &config));
-        assert!(!kind_is_enabled(WindowsProfileKind::AvroAnsi, &config));
+        let off = EnabledProfilesConfig {
+            phonetic: false,
+            fixed: false,
+            ansi: false,
+        };
+        assert!(!kind_is_enabled(WindowsProfileKind::AvroBangla, &off));
+        assert!(kind_is_enabled(WindowsProfileKind::SystemEnglish, &off));
     }
 }

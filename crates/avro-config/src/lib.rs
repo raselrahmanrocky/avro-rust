@@ -219,19 +219,6 @@ impl From<TypingStyle> for FixedTypingStyle {
     }
 }
 
-/// Which Bangla locale the TIP / layout switch targets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum BanglaLocale {
-    /// India (Bengali India).
-    India,
-    /// Bangladesh.
-    #[default]
-    Bangladesh,
-    /// Assam (Assamese).
-    Assamese,
-}
-
 /// Whether keyboard mode is remembered globally or per application window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -391,8 +378,6 @@ impl Default for HotkeyConfig {
 pub struct LocaleConfig {
     /// Follow the active keyboard mode with the Windows input locale.
     pub auto_change_input_locale: bool,
-    /// Which Bangla locale to switch to.
-    pub bangla_locale: BanglaLocale,
     /// Global or per-application keyboard mode memory.
     pub mode_switch_scope: ModeSwitchScope,
     /// Switch mode automatically when focus changes between windows.
@@ -405,7 +390,6 @@ impl Default for LocaleConfig {
     fn default() -> Self {
         Self {
             auto_change_input_locale: false,
-            bangla_locale: BanglaLocale::Bangladesh,
             mode_switch_scope: ModeSwitchScope::Global,
             auto_switch_on_focus: false,
             initial_locale_behavior: InputLocaleBehavior::SysDefault,
@@ -550,9 +534,9 @@ pub struct OutputConfig {
     pub ansi_encoding: String,
     /// Warn before switching to ANSI output.
     pub warn_on_ansi_switch: bool,
-    /// Ctrl+Alt+V converts the selection to Unicode.
+    /// Ctrl+Alt+V toggles Bangla Unicode mode.
     pub ctrl_alt_v_unicode: bool,
-    /// Ctrl+Alt+B converts the selection to ANSI.
+    /// Ctrl+Alt+B toggles Bangla ANSI mode.
     pub ctrl_alt_b_ansi: bool,
 }
 
@@ -564,7 +548,7 @@ impl Default for OutputConfig {
             ansi_encoding: DEFAULT_ANSI_ENCODING.to_owned(),
             warn_on_ansi_switch: false,
             ctrl_alt_v_unicode: true,
-            ctrl_alt_b_ansi: false,
+            ctrl_alt_b_ansi: true,
         }
     }
 }
@@ -1072,7 +1056,6 @@ impl AvroConfig {
         };
         let locale = LocaleConfig {
             auto_change_input_locale: mapped.locale.auto_change_input_locale,
-            bangla_locale: mapped.locale.bangla_locale,
             mode_switch_scope: mapped.locale.mode_switch_scope,
             ..self.locale.clone()
         };
@@ -1244,11 +1227,6 @@ impl AvroConfig {
                     "auto_change_input_locale",
                     defaults.locale.auto_change_input_locale,
                 ),
-                bangla_locale: match index("bangla_locale", 1) {
-                    0 => BanglaLocale::India,
-                    2 => BanglaLocale::Assamese,
-                    _ => BanglaLocale::Bangladesh,
-                },
                 mode_switch_scope: match index("mode_switch_scope_idx", 0) {
                     1 => ModeSwitchScope::PerApplication,
                     _ => ModeSwitchScope::Global,
@@ -1426,14 +1404,6 @@ impl AvroConfig {
         dialog.insert(
             "auto_change_input_locale".into(),
             json!(self.locale.auto_change_input_locale),
-        );
-        dialog.insert(
-            "bangla_locale".into(),
-            json!(match self.locale.bangla_locale {
-                BanglaLocale::India => 0,
-                BanglaLocale::Bangladesh => 1,
-                BanglaLocale::Assamese => 2,
-            }),
         );
         dialog.insert(
             "show_preview_window".into(),
@@ -1693,11 +1663,7 @@ mod tests {
         let config = AvroConfig::default();
         let dialog = config.to_dialog_value();
         let object = dialog.as_object().expect("an object");
-        assert_eq!(
-            object.len(),
-            38,
-            "36 legacy fields plus input_backend_mode, enabled_profiles and ansi_encoding"
-        );
+        assert_eq!(object.len(), 37, "the dialog carries one key per option");
         assert_eq!(
             object["enabled_profiles"],
             json!({"phonetic": true, "fixed": true, "ansi": true})
@@ -1715,7 +1681,6 @@ mod tests {
         changed.interface.theme = InterfaceTheme::Light;
         changed.interface.transparency_level = 55.0;
         changed.hotkeys.toggle_keyboard_mode = "CTRL+SHIFT+B".to_owned();
-        changed.locale.bangla_locale = BanglaLocale::India;
         changed.locale.mode_switch_scope = ModeSwitchScope::PerApplication;
         changed.enabled_profiles.phonetic = false;
         changed.enabled_profiles.ansi = false;

@@ -1,10 +1,10 @@
-//! Strict identity filtering and activation for Avro's Windows input profiles.
+//! Strict identity filtering and activation for Avro's Windows input profile.
 //!
-//! Avro registers three TSF profiles under one class id. Other input methods
-//! and legacy keyboard layouts can also register profiles under `bn-BD` or
+//! Avro registers one TSF profile under one class id. Other input methods and
+//! legacy keyboard layouts can also register profiles under `bn-BD` or
 //! `en-US`, so matching by language alone would mistake them for Avro. The
 //! helpers here recognise only the exact `(clsid, guidProfile, langid, type)`
-//! tuples Avro registers, plus the genuine native US keyboard layout.
+//! tuple Avro registers, plus the genuine native US keyboard layout.
 
 use avro_ipc::WindowsProfileKind;
 use windows::Win32::Foundation::{E_FAIL, LPARAM, WPARAM};
@@ -28,30 +28,22 @@ use crate::windows::profiles;
 
 /// The COM class id Avro's text service registers under.
 pub const AVRO_TEXT_SERVICE_CLSID: GUID = CLSID;
-/// The `bn-BD` phonetic profile GUID.
-pub const GUID_PROFILE_PHONETIC: GUID = profiles::PROFILE_PHONETIC;
-/// The `bn-BD` fixed-layout profile GUID.
-pub const GUID_PROFILE_FIXED: GUID = profiles::PROFILE_FIXED;
-/// The `en-US` ANSI output profile GUID.
-pub const GUID_PROFILE_ANSI: GUID = profiles::PROFILE_ANSI;
-/// Bengali (Bangladesh), the language of the phonetic and fixed profiles.
+/// The single `bn-BD` Bangla profile GUID.
+pub const GUID_PROFILE_BANGLA: GUID = profiles::PROFILE_BANGLA;
+/// Bengali (Bangladesh), the language of the single Avro profile.
 pub const LANGID_BANGLA: u16 = profiles::LANGID_BANGLA;
-/// English (United States), the language of the ANSI profile and native US.
+/// English (United States), the language of the native US keyboard.
 pub const LANGID_ENGLISH: u16 = profiles::LANGID_ENGLISH;
 /// The HKL value of the genuine native US keyboard layout (`0x04090409`).
 pub const NATIVE_US_HKL: usize = 0x0409_0409;
 
 const ACTIVATION_FLAGS: u32 = TF_IPPMF_FORPROCESS | TF_IPPMF_FORSESSION;
 
-/// One of the three TSF profiles registered by Avro.
+/// The single TSF profile registered by Avro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvroProfileId {
-    /// Avro Keyboard - Phonetic under `bn-BD`.
-    Phonetic,
-    /// Avro Keyboard - Fixed under `bn-BD`.
-    Fixed,
-    /// Avro Keyboard - ANSI under `en-US`.
-    Ansi,
+    /// `Avro Keyboard - Bangla` under `bn-BD`.
+    Bangla,
 }
 
 impl AvroProfileId {
@@ -59,14 +51,12 @@ impl AvroProfileId {
     #[must_use]
     pub fn kind(self) -> WindowsProfileKind {
         match self {
-            Self::Phonetic => WindowsProfileKind::AvroPhonetic,
-            Self::Fixed => WindowsProfileKind::AvroFixed,
-            Self::Ansi => WindowsProfileKind::AvroAnsi,
+            Self::Bangla => WindowsProfileKind::AvroBangla,
         }
     }
 }
 
-/// Returns the Avro profile a TSF profile record names, if it is one of ours.
+/// Returns the Avro profile a TSF profile record names, if it is ours.
 ///
 /// Every component of the identity must match: the input-processor profile
 /// type, Avro's class id, the exact profile GUID and the language id that GUID
@@ -79,12 +69,8 @@ pub fn identify_tsf_profile(profile: &TF_INPUTPROCESSORPROFILE) -> Option<AvroPr
     {
         return None;
     }
-    if profile.langid == LANGID_BANGLA && profile.guidProfile == GUID_PROFILE_PHONETIC {
-        Some(AvroProfileId::Phonetic)
-    } else if profile.langid == LANGID_BANGLA && profile.guidProfile == GUID_PROFILE_FIXED {
-        Some(AvroProfileId::Fixed)
-    } else if profile.langid == LANGID_ENGLISH && profile.guidProfile == GUID_PROFILE_ANSI {
-        Some(AvroProfileId::Ansi)
+    if profile.langid == LANGID_BANGLA && profile.guidProfile == GUID_PROFILE_BANGLA {
+        Some(AvroProfileId::Bangla)
     } else {
         None
     }
@@ -164,10 +150,6 @@ pub fn find_native_us_keyboard(
 
 /// Posts the direct language-change request for hosts where the profile
 /// manager cannot move the foreground thread to a keyboard layout.
-///
-/// A TIP such as Avro ANSI reports the same substitute HKL as native US, so
-/// comparing layouts alone cannot tell that the TIP is still active. The
-/// request is posted whenever the manager did not already report native US.
 fn post_native_us_fallback(hkl: HKL) {
     // SAFETY: the foreground window handle is returned by the platform.
     let window = unsafe { GetForegroundWindow() };
@@ -201,7 +183,7 @@ pub fn profile_kind_is_active(
             Ok(target) => same_profile(&profile, &target),
             Err(_) => is_native_us_keyboard(&profile),
         },
-        _ => {
+        WindowsProfileKind::AvroBangla => {
             matches!(identify_tsf_profile(&profile), Some(id) if id.kind() == kind)
         }
     }
@@ -216,12 +198,7 @@ fn active_profile(manager: &ITfInputProcessorProfileMgr) -> Option<TF_INPUTPROCE
         .map(|()| profile)
 }
 
-/// Removes an Avro text-service profile from the active selection.
-///
-/// Windows falls back to the keyboard layout for that language, which is the
-/// genuine native US layout when the removed profile was Avro ANSI under
-/// `en-US`. This is needed because activating the native layout directly does
-/// not displace an active TIP that reports the same substitute HKL.
+/// Removes the active Avro text-service profile from the active selection.
 fn deactivate_avro_profile(
     manager: &ITfInputProcessorProfileMgr,
     langid: u16,
@@ -242,11 +219,12 @@ fn deactivate_avro_profile(
     }
 }
 
-/// Activates one of Avro's profiles or the native US keyboard on `manager`.
+/// Activates Avro's Bangla profile or the native US keyboard on `manager`.
 ///
-/// Avro profiles are activated directly with their exact registered identity,
-/// never through loose enumeration. `SystemEnglish` activates the exact native
-/// US record returned by [`find_native_us_keyboard`].
+/// The Avro profile is activated directly with its exact registered identity,
+/// never through loose enumeration. `SystemEnglish` first deactivates an
+/// active Avro Bangla profile, then activates the exact native US record
+/// returned by [`find_native_us_keyboard`].
 ///
 /// # Errors
 ///
@@ -264,29 +242,8 @@ pub(crate) fn activate_on_manager(
                 if is_native_us_keyboard(&active) {
                     return Ok(());
                 }
-                let displaced = if identify_tsf_profile(&active) == Some(AvroProfileId::Ansi) {
-                    deactivate_avro_profile(manager, LANGID_ENGLISH, GUID_PROFILE_ANSI).is_ok()
-                } else {
-                    let clsid = AVRO_TEXT_SERVICE_CLSID;
-                    let ansi_guid = GUID_PROFILE_ANSI;
-                    // SAFETY: the manager is live and the identifiers are the
-                    // exact ANSI profile this service registered.
-                    let activated = unsafe {
-                        manager.ActivateProfile(
-                            TF_PROFILETYPE_INPUTPROCESSOR,
-                            LANGID_ENGLISH,
-                            &raw const clsid,
-                            &raw const ansi_guid,
-                            HKL::default(),
-                            ACTIVATION_FLAGS,
-                        )
-                    };
-                    activated.is_ok()
-                        && deactivate_avro_profile(manager, LANGID_ENGLISH, GUID_PROFILE_ANSI)
-                            .is_ok()
-                };
-                if displaced {
-                    return Ok(());
+                if identify_tsf_profile(&active).is_some() {
+                    let _ = deactivate_avro_profile(manager, active.langid, active.guidProfile);
                 }
             }
             let (profile_type, langid, clsid, guidprofile, hkl) =
@@ -329,7 +286,7 @@ pub(crate) fn activate_on_manager(
             }
             result
         }
-        _ => {
+        WindowsProfileKind::AvroBangla => {
             let Some(spec) = profiles::spec_for_kind(target) else {
                 return Err(Error::from_hresult(E_FAIL));
             };
@@ -389,7 +346,7 @@ fn create_profile_manager() -> Result<ITfInputProcessorProfileMgr> {
     }
 }
 
-/// Activates one of Avro's profiles or the native US keyboard layout.
+/// Activates Avro's Bangla profile or the native US keyboard layout.
 ///
 /// # Errors
 ///
@@ -439,58 +396,30 @@ mod tests {
     }
 
     #[test]
-    fn identifies_only_the_three_registered_avro_profiles() {
-        let cases = [
-            (
-                profile(
-                    TF_PROFILETYPE_INPUTPROCESSOR,
-                    LANGID_BANGLA,
-                    AVRO_TEXT_SERVICE_CLSID,
-                    GUID_PROFILE_PHONETIC,
-                    NATIVE_US_HKL,
-                ),
-                AvroProfileId::Phonetic,
-                WindowsProfileKind::AvroPhonetic,
-            ),
-            (
-                profile(
-                    TF_PROFILETYPE_INPUTPROCESSOR,
-                    LANGID_BANGLA,
-                    AVRO_TEXT_SERVICE_CLSID,
-                    GUID_PROFILE_FIXED,
-                    NATIVE_US_HKL,
-                ),
-                AvroProfileId::Fixed,
-                WindowsProfileKind::AvroFixed,
-            ),
-            (
-                profile(
-                    TF_PROFILETYPE_INPUTPROCESSOR,
-                    LANGID_ENGLISH,
-                    AVRO_TEXT_SERVICE_CLSID,
-                    GUID_PROFILE_ANSI,
-                    NATIVE_US_HKL,
-                ),
-                AvroProfileId::Ansi,
-                WindowsProfileKind::AvroAnsi,
-            ),
-        ];
-        for (record, id, kind) in cases {
-            assert_eq!(identify_tsf_profile(&record), Some(id));
-            assert_eq!(id.kind(), kind);
-        }
+    fn identifies_only_the_single_registered_bangla_profile() {
+        let record = profile(
+            TF_PROFILETYPE_INPUTPROCESSOR,
+            LANGID_BANGLA,
+            AVRO_TEXT_SERVICE_CLSID,
+            GUID_PROFILE_BANGLA,
+            NATIVE_US_HKL,
+        );
+        assert_eq!(identify_tsf_profile(&record), Some(AvroProfileId::Bangla));
+        assert_eq!(AvroProfileId::Bangla.kind(), WindowsProfileKind::AvroBangla);
     }
 
     #[test]
-    fn rejects_foreign_classes_unknown_guids_and_wrong_identity_fields() {
+    fn rejects_foreign_classes_unknown_guids_and_legacy_profiles() {
         let foreign_clsid = GUID::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
         let unknown_guid = GUID::from_u128(0x9999_aaaa_bbbb_cccc_dddd_eeee_ffff_0001);
+        let legacy_fixed = GUID::from_u128(0xb4f2_e7c3_9d50_4a1b_8c6e_2f0d_7b6a_4c32);
+        let legacy_ansi = GUID::from_u128(0xc5a3_f8d4_ae61_4b2c_9d7f_3a1e_8c7b_5d43);
         let records = [
             profile(
                 TF_PROFILETYPE_INPUTPROCESSOR,
                 LANGID_BANGLA,
                 foreign_clsid,
-                GUID_PROFILE_PHONETIC,
+                GUID_PROFILE_BANGLA,
                 0,
             ),
             profile(
@@ -504,21 +433,28 @@ mod tests {
                 TF_PROFILETYPE_KEYBOARDLAYOUT,
                 LANGID_BANGLA,
                 AVRO_TEXT_SERVICE_CLSID,
-                GUID_PROFILE_PHONETIC,
+                GUID_PROFILE_BANGLA,
                 0,
             ),
             profile(
                 TF_PROFILETYPE_INPUTPROCESSOR,
                 LANGID_ENGLISH,
                 AVRO_TEXT_SERVICE_CLSID,
-                GUID_PROFILE_PHONETIC,
+                GUID_PROFILE_BANGLA,
                 0,
             ),
             profile(
                 TF_PROFILETYPE_INPUTPROCESSOR,
                 LANGID_BANGLA,
                 AVRO_TEXT_SERVICE_CLSID,
-                GUID_PROFILE_ANSI,
+                legacy_fixed,
+                0,
+            ),
+            profile(
+                TF_PROFILETYPE_INPUTPROCESSOR,
+                LANGID_ENGLISH,
+                AVRO_TEXT_SERVICE_CLSID,
+                legacy_ansi,
                 0,
             ),
         ];
@@ -550,7 +486,6 @@ mod tests {
         assert!(is_standard_os_layout(&uk));
 
         let third_party_records = [
-            // Lipighor-style en-US layouts with custom high-word device ids.
             profile(
                 TF_PROFILETYPE_KEYBOARDLAYOUT,
                 LANGID_ENGLISH,
@@ -565,7 +500,6 @@ mod tests {
                 GUID::zeroed(),
                 0x0001_0409,
             ),
-            // A third-party TIP that happens to use its own class id.
             profile(
                 TF_PROFILETYPE_INPUTPROCESSOR,
                 LANGID_ENGLISH,
@@ -586,7 +520,7 @@ mod tests {
         let wrong_clsid = profile(
             TF_PROFILETYPE_KEYBOARDLAYOUT,
             LANGID_ENGLISH,
-            GUID_PROFILE_ANSI,
+            GUID_PROFILE_BANGLA,
             GUID::zeroed(),
             NATIVE_US_HKL,
         );

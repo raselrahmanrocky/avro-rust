@@ -1309,7 +1309,6 @@ impl TextService {
                 let _ = keystroke.UnadviseKeyEventSink(life.tid);
             }
         }
-        let tid_active = life.tid;
         let source = life.source.as_ref().cloned();
         let event_cookie = life.event_cookie.take();
         let focus_cookie = life.focus_cookie.take();
@@ -1324,7 +1323,6 @@ impl TextService {
                 }
             }
         }
-        clear_activation_monitor(tid_active);
         life.active = false;
         life.tid = 0;
         life.thread_mgr = None;
@@ -1366,7 +1364,6 @@ impl TextService {
         state.profile_manager = None;
         state.display_atom = None;
         state.ipc_writer = None;
-        state.pending_profile = None;
         state.last_activated = None;
         state.engine_dirty = false;
         state.reset_typing();
@@ -1513,13 +1510,6 @@ impl ActivationMonitor {
         self.standby_pending.store(false, AtomicOrdering::SeqCst);
     }
 
-    fn clear_active(&self) {
-        *self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
-    }
-
     fn active_state(&self) -> Option<Arc<Mutex<State>>> {
         self.state
             .lock()
@@ -1560,8 +1550,10 @@ impl ActivationMonitor {
         }
     }
 
-    fn notify_standby(&self) {
-        avro_ipc::publish_keyboard_mode(false);
+    fn notify_standby(&self, keep_bangla: bool) {
+        if !keep_bangla {
+            avro_ipc::publish_keyboard_mode(false);
+        }
         let connected = self
             .writer
             .lock()
@@ -1614,16 +1606,6 @@ fn attach_activation_monitor(
     Ok(monitor)
 }
 
-fn clear_activation_monitor(tid: u32) {
-    if let Some(monitor) = activation_monitors()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(&tid)
-    {
-        monitor.clear_active();
-    }
-}
-
 fn monitor_ipc_worker(monitor: Arc<ActivationMonitor>) {
     loop {
         let Ok(client) = PipeClient::connect() else {
@@ -1671,9 +1653,27 @@ fn monitor_ipc_worker(monitor: Arc<ActivationMonitor>) {
 }
 
 fn handle_inactive_activation(monitor: &ActivationMonitor, kind: WindowsProfileKind) {
-    if kind == WindowsProfileKind::SystemEnglish {
-        monitor.notify_standby();
+    if kind != WindowsProfileKind::SystemEnglish {
+        return;
     }
+    let mut keep_bangla = false;
+    if let Some(state) = monitor.active_state() {
+        let mut state = lock(&state);
+        if let Some((expected, deadline)) = state.pending_profile {
+            if Instant::now() < deadline {
+                if kind != expected {
+                    return;
+                }
+                state.pending_profile = None;
+                // ANSI also targets the native English profile; keep the
+                // shared Bangla keyboard mode so the hook keeps emitting ANSI.
+                keep_bangla = state.output_mode == IpcOutputMode::Ansi;
+            } else {
+                state.pending_profile = None;
+            }
+        }
+    }
+    monitor.notify_standby(keep_bangla);
 }
 
 /// The object advised for Windows profile activation events.
@@ -1722,8 +1722,8 @@ impl ITfInputProcessorProfileActivationSink_Impl for ProfileActivationSink_Impl 
         let kind = if let Some(id) = profile_filter::identify_tsf_profile(&profile) {
             id.kind()
         } else if clsid == Some(profile_filter::AVRO_TEXT_SERVICE_CLSID) {
-            // A profile under our class id that is not one of the three
-            // registered GUIDs is not ours to interpret.
+            // A legacy profile under our class id is not the active Bangla
+            // profile; ignore it.
             return Ok(());
         } else if dwprofiletype == TF_PROFILETYPE_INPUTPROCESSOR {
             if clsid.is_none() {

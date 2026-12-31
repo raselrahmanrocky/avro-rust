@@ -771,7 +771,7 @@ mod tests {
             seq_id: 3,
             output_mode: OutputMode::Unicode,
             keyboard_layout: KeyboardLayout::Fixed,
-            target_profile: WindowsProfileKind::AvroFixed,
+            target_profile: WindowsProfileKind::AvroBangla,
         };
         client.send(&sent).expect("client sends");
         let mut received = None;
@@ -802,7 +802,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         let message = IpcMessage::WindowsProfileActivated {
             seq_id: 4,
-            activated_profile: WindowsProfileKind::AvroAnsi,
+            activated_profile: WindowsProfileKind::SystemEnglish,
         };
         assert_eq!(server.broadcast(&message), 1);
         assert_eq!(

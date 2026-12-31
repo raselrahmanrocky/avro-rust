@@ -745,14 +745,11 @@ export global Settings {
     in-out property <string> hotkey-text-converter: "Ctrl + Alt + T";
     in-out property <string> hotkey-layout-switcher: "Ctrl + Alt + L";
 
-    // Locale/Language (2)
+    // Locale/Language (1)
     in-out property <bool> auto-change-input-locale: false;
-    in-out property <int> bangla-locale: 1;
 
-    // Enabled language-bar profiles (3)
-    in-out property <bool> enable-profile-phonetic: true;
-    in-out property <bool> enable-profile-fixed: true;
-    in-out property <bool> enable-profile-ansi: true;
+    // Enabled language-bar profile (1)
+    in-out property <bool> enable-profile-bangla: true;
 
     // Avro Phonetic (7)
     in-out property <bool> show-preview-window: true;
@@ -780,7 +777,7 @@ export global Settings {
     in-out property <bool> show-hotkeys-on-menu: false;
     in-out property <bool> show-ansi-warning: false;
     in-out property <bool> enable-ctrl-alt-v-unicode: true;
-    in-out property <bool> enable-ctrl-alt-b-ansi: false;
+    in-out property <bool> enable-ctrl-alt-b-ansi: true;
     in-out property <bool> ignore-caps-lock: true;
 }
 
@@ -1441,61 +1438,12 @@ export component SettingsWindow inherits Window {
                                 title: "Enabled Profiles (Language Bar)";
 
                                 FluentCheck {
-                                    text: "Avro Keyboard - Phonetic (bn-BD)";
-                                    checked <=> Settings.enable-profile-phonetic;
-                                }
-
-                                FluentCheck {
-                                    text: "Avro Keyboard - Fixed (bn-BD)";
-                                    checked <=> Settings.enable-profile-fixed;
-                                }
-
-                                FluentCheck {
-                                    text: "Avro Keyboard - ANSI (en-US)";
-                                    checked <=> Settings.enable-profile-ansi;
+                                    text: "Avro Keyboard - Bangla (bn-BD)";
+                                    checked <=> Settings.enable-profile-bangla;
                                 }
 
                                 Muted {
-                                    text: "Selected profiles appear in the Windows Language Bar while Avro Keyboard is running.";
-                                }
-                            }
-
-                            VerticalLayout {
-                                padding-left: 24px;
-                                padding-top: 2px;
-                                spacing: 6px;
-
-                                Label {
-                                    text: "Select Bangla Locale:";
-                                }
-
-                                VerticalLayout {
-                                    padding-left: 16px;
-                                    spacing: 6px;
-
-                                    FluentRadio {
-                                        text: "Bangla (India)";
-                                        checked: Settings.bangla-locale == 0;
-                                        clicked => {
-                                            Settings.bangla-locale = 0;
-                                        }
-                                    }
-
-                                    FluentRadio {
-                                        text: "Bangla (Bangladesh)";
-                                        checked: Settings.bangla-locale == 1;
-                                        clicked => {
-                                            Settings.bangla-locale = 1;
-                                        }
-                                    }
-
-                                    FluentRadio {
-                                        text: "Assamese";
-                                        checked: Settings.bangla-locale == 2;
-                                        clicked => {
-                                            Settings.bangla-locale = 2;
-                                        }
-                                    }
+                                    text: "The Bangla profile appears in the Windows Language Bar while Avro Keyboard is running. English and ANSI output automatically use the native US keyboard.";
                                 }
                             }
 
@@ -1826,12 +1774,12 @@ export component SettingsWindow inherits Window {
                                 }
 
                                 FluentCheck {
-                                    text: "Enable Ctrl+Alt+V for Bengali (Unicode) mode";
+                                    text: "Enable Ctrl+Alt+V for Bangla (Unicode) mode";
                                     checked <=> Settings.enable-ctrl-alt-v-unicode;
                                 }
 
                                 FluentCheck {
-                                    text: "Enable Ctrl+Alt+B for Bengali (ANSI) mode";
+                                    text: "Enable Ctrl+Alt+B for Bangla (ANSI) mode";
                                     checked <=> Settings.enable-ctrl-alt-b-ansi;
                                 }
 

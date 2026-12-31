@@ -143,6 +143,8 @@ pub fn global_hotkey_claims(config: &AvroConfig, vk: u32, modifiers: &Modifiers)
     bindings
         .iter()
         .any(|binding| hotkey_matches(binding, vk, modifiers))
+        || (config.output.ctrl_alt_v_unicode && hotkey_matches("CTRL+ALT+V", vk, modifiers))
+        || (config.output.ctrl_alt_b_ansi && hotkey_matches("CTRL+ALT+B", vk, modifiers))
 }
 
 /// Maps a hotkey key token to a Win32 virtual-key code.
@@ -407,6 +409,43 @@ mod tests {
             &config,
             0x4B,
             &modifiers(false, false, false, false)
+        ));
+    }
+
+    #[test]
+    fn ctrl_alt_v_and_b_are_claimed_only_when_enabled() {
+        let mut config = AvroConfig::default();
+        assert!(config.output.ctrl_alt_v_unicode);
+        assert!(config.output.ctrl_alt_b_ansi);
+        assert!(global_hotkey_claims(
+            &config,
+            0x56,
+            &modifiers(true, true, false, false)
+        ));
+        assert!(global_hotkey_claims(
+            &config,
+            0x42,
+            &modifiers(true, true, false, false)
+        ));
+
+        config.output.ctrl_alt_v_unicode = false;
+        config.output.ctrl_alt_b_ansi = false;
+        assert!(!global_hotkey_claims(
+            &config,
+            0x56,
+            &modifiers(true, true, false, false)
+        ));
+        assert!(!global_hotkey_claims(
+            &config,
+            0x42,
+            &modifiers(true, true, false, false)
+        ));
+
+        config.output.ctrl_alt_b_ansi = true;
+        assert!(global_hotkey_claims(
+            &config,
+            0x42,
+            &modifiers(true, true, false, false)
         ));
     }
 }

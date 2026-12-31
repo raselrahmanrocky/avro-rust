@@ -18,11 +18,11 @@ use std::mem::size_of;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use avro_config::AvroConfig;
+use avro_config::{AvroConfig, InputBackendMode};
 use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::suggestion::MAX_CANDIDATES;
-use avro_core::{Modifiers, Session, Suggestion, SuggestionOptions};
+use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
 use smallvec::SmallVec;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -296,19 +296,30 @@ impl Runtime {
         // SAFETY: no arguments; returns the foreground window or null.
         let hwnd = unsafe { GetForegroundWindow() };
         let raw = hwnd.0 as isize;
-        if raw == self.last_hwnd && raw != 0 {
-            return self.last_env;
-        }
-        if raw != self.last_hwnd && self.last_hwnd != 0 {
-            self.finish_composition_and_hide();
-        }
-        let env = Environment {
-            tsf_supported: tsf_registered(),
-            tsf_focused: tsf_loaded_in_process(hwnd),
-            hook_available: true,
+        let env = if raw == self.last_hwnd && raw != 0 {
+            self.last_env
+        } else {
+            if raw != self.last_hwnd && self.last_hwnd != 0 {
+                self.finish_composition_and_hide();
+            }
+            let env = Environment {
+                tsf_supported: tsf_registered(),
+                tsf_focused: tsf_loaded_in_process(hwnd),
+                hook_available: true,
+            };
+            self.last_hwnd = raw;
+            self.last_env = env;
+            env
         };
-        self.last_hwnd = raw;
-        self.last_env = env;
+        // ANSI mode deactivates the TSF profile in favour of the native US
+        // keyboard; the host may still have the DLL loaded, but the hook owns
+        // the keys so they emit the layout's 8-bit ANSI output.
+        if self.session.mode() == OutputMode::Ansi {
+            return Environment {
+                tsf_focused: false,
+                ..env
+            };
+        }
         env
     }
 
@@ -572,7 +583,14 @@ impl Runtime {
             return HookOutcome::Pass;
         }
 
-        let mode = config.general.input_backend_mode;
+        // ANSI output is served only by the hook: the Bangla TSF profile is
+        // deactivated in favour of the native US keyboard, so even a forced
+        // TSF backend must hand ANSI keys to the hook.
+        let mode = if self.session.mode() == OutputMode::Ansi {
+            InputBackendMode::ForceLowLevelHook
+        } else {
+            config.general.input_backend_mode
+        };
         let env = self.environment();
         if arbitration::decide(mode, &env) != Decision::HandleInHook {
             self.finish_composition_and_hide();

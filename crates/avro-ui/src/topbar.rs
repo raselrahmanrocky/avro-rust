@@ -218,8 +218,6 @@ fn broadcast_topbar_state(state: &Rc<RefCell<TopBarState>>, ipc: &Rc<IpcBridge>)
         )
     };
     let seq_id = ipc.next_seq();
-    let _ =
-        crate::tsf_lifecycle::set_ansi_tip_visible(target_profile == WindowsProfileKind::AvroAnsi);
     let _ = server.broadcast(&IpcMessage::SetEngineStateFromUi {
         seq_id,
         output_mode,
@@ -1241,9 +1239,8 @@ impl AvroTopBarController {
                     if Instant::now() >= deadline {
                         self.ipc.pending_profile.set(None);
                     } else if activated_profile != expected {
-                        // A programmatic switch can pass through an intermediate
-                        // profile (Avro ANSI bridges to native US), so ignore the
-                        // transient activation until the requested one arrives.
+                        // Ignore a transient activation until the one this bar
+                        // requested arrives.
                         let (output_mode, keyboard_layout) = {
                             let state = self.state.borrow();
                             (state.engine_output_mode(), state.engine_keyboard_layout())
@@ -1251,13 +1248,20 @@ impl AvroTopBarController {
                         self.send_ipc_state(output_mode, keyboard_layout);
                         return;
                     } else {
+                        // This is the echo of the bar's own switch. Keep the
+                        // local mode intact: ANSI shares native English in
+                        // Windows, so reverse-mapping it here would drop ANSI.
                         self.ipc.pending_profile.set(None);
+                        self.ipc.last_profile.set(Some(activated_profile));
+                        let (output_mode, keyboard_layout) = {
+                            let state = self.state.borrow();
+                            (state.engine_output_mode(), state.engine_keyboard_layout())
+                        };
+                        self.send_ipc_state(output_mode, keyboard_layout);
+                        return;
                     }
                 }
                 self.note_locale_switch();
-                let _ = crate::tsf_lifecycle::set_ansi_tip_visible(
-                    activated_profile == WindowsProfileKind::AvroAnsi,
-                );
                 if self.ipc.last_profile.replace(Some(activated_profile)) == Some(activated_profile)
                 {
                     let (output_mode, keyboard_layout) = {

@@ -17,6 +17,18 @@ pub fn layout_label(id: &str, name: &str) -> Option<String> {
     crate::layouts::find_by_id_name(id, name).map(|entry| entry.label)
 }
 
+/// The label shown on the Top Bar's mode button.
+#[must_use]
+pub const fn mode_button_label(is_bangla: bool, output_unicode: bool) -> &'static str {
+    if !is_bangla {
+        "English"
+    } else if output_unicode {
+        "বাংলা"
+    } else {
+        "ANSI"
+    }
+}
+
 /// Everything the Top Bar shows and lets the user change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopBarState {
@@ -51,6 +63,30 @@ impl TopBarState {
     /// Flips the keyboard mode and answers the new one.
     pub fn toggle_keyboard_mode(&mut self) -> bool {
         self.is_bangla = !self.is_bangla;
+        self.is_bangla
+    }
+
+    /// The label the mode button currently shows.
+    #[must_use]
+    pub const fn mode_button_label(&self) -> &'static str {
+        mode_button_label(self.is_bangla, self.output_unicode)
+    }
+
+    /// Applies Ctrl+Alt+V: Bangla Unicode unless already in Bangla Unicode,
+    /// in which case it switches back to English.
+    pub fn toggle_unicode_mode(&mut self) -> bool {
+        let was_bangla_unicode = self.is_bangla && self.output_unicode;
+        self.output_unicode = true;
+        self.is_bangla = !was_bangla_unicode;
+        self.is_bangla
+    }
+
+    /// Applies Ctrl+Alt+B: Bangla ANSI unless already in Bangla ANSI, in which
+    /// case it switches back to English.
+    pub fn toggle_ansi_mode(&mut self) -> bool {
+        let was_bangla_ansi = self.is_bangla && !self.output_unicode;
+        self.output_unicode = false;
+        self.is_bangla = !was_bangla_ansi;
         self.is_bangla
     }
 
@@ -132,7 +168,8 @@ impl TopBarState {
     /// Applies a Windows profile activation to the bar.
     ///
     /// Returns the resolved engine pair and whether the selected menu layout
-    /// changed. ANSI and English profiles preserve the current layout family.
+    /// changed. The single Bangla profile carries no layout family, so the
+    /// current layout is always preserved.
     pub fn apply_windows_profile(
         &mut self,
         activated: avro_ipc::WindowsProfileKind,
@@ -151,50 +188,8 @@ impl TopBarState {
                 self.output_unicode = false;
             }
         }
-        let previous_layout = self.active_layout.clone();
-        match activated {
-            avro_ipc::WindowsProfileKind::AvroPhonetic => {
-                if self
-                    .layout_entry()
-                    .is_none_or(|entry| !crate::layouts::is_phonetic(&entry))
-                {
-                    self.active_layout = crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned();
-                }
-            }
-            avro_ipc::WindowsProfileKind::AvroFixed => {
-                if self
-                    .layout_entry()
-                    .is_some_and(|entry| crate::layouts::is_phonetic(&entry))
-                {
-                    self.active_layout = default_fixed_layout_label();
-                }
-            }
-            avro_ipc::WindowsProfileKind::AvroAnsi
-            | avro_ipc::WindowsProfileKind::SystemEnglish => {}
-        }
-        let layout_changed = self.active_layout != previous_layout;
-        (output_mode, keyboard_layout, layout_changed)
+        (output_mode, keyboard_layout, false)
     }
-}
-
-/// The fixed layout the bar falls back to when Windows selects the fixed
-/// Bengali profile while a phonetic layout is shown.
-#[cfg(feature = "settings-file")]
-fn default_fixed_layout_label() -> String {
-    let entries = crate::layouts::catalog();
-    entries
-        .iter()
-        .find(|entry| entry.slug == "probhat-modern")
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|entry| !crate::layouts::is_phonetic(entry))
-        })
-        .or_else(|| entries.first())
-        .map_or_else(
-            || crate::layouts::BUILTIN_PHONETIC_LABEL.to_owned(),
-            |entry| entry.label.clone(),
-        )
 }
 
 impl TopBarState {
@@ -324,6 +319,52 @@ mod tests {
         assert!(state.is_bangla);
         assert!(!state.toggle_keyboard_mode(), "the second turns it off");
         assert!(!state.is_bangla);
+    }
+
+    #[test]
+    fn the_mode_button_label_shows_ansi_only_for_bangla_ansi() {
+        assert_eq!(mode_button_label(true, false), "ANSI");
+        assert_eq!(mode_button_label(true, true), "বাংলা");
+        assert_eq!(mode_button_label(false, false), "English");
+        assert_eq!(mode_button_label(false, true), "English");
+
+        let mut state = TopBarState::new();
+        assert_eq!(state.mode_button_label(), "English");
+        state.is_bangla = true;
+        state.output_unicode = false;
+        assert_eq!(state.mode_button_label(), "ANSI");
+        state.output_unicode = true;
+        assert_eq!(state.mode_button_label(), "বাংলা");
+    }
+
+    #[test]
+    fn ctrl_alt_v_and_b_toggle_their_mode_back_to_english() {
+        let mut state = TopBarState::new();
+        assert!(state.toggle_unicode_mode());
+        assert!(state.is_bangla && state.output_unicode);
+        assert!(!state.toggle_unicode_mode());
+        assert!(!state.is_bangla && state.output_unicode);
+
+        assert!(state.toggle_ansi_mode());
+        assert!(state.is_bangla && !state.output_unicode);
+        assert!(!state.toggle_ansi_mode());
+        assert!(!state.is_bangla && !state.output_unicode);
+
+        let mut unicode = TopBarState {
+            is_bangla: true,
+            output_unicode: true,
+            ..TopBarState::new()
+        };
+        assert!(unicode.toggle_ansi_mode());
+        assert!(unicode.is_bangla && !unicode.output_unicode);
+
+        let mut ansi = TopBarState {
+            is_bangla: true,
+            output_unicode: false,
+            ..TopBarState::new()
+        };
+        assert!(ansi.toggle_unicode_mode());
+        assert!(ansi.is_bangla && ansi.output_unicode);
     }
 
     #[test]
@@ -521,14 +562,14 @@ mod studio_layout_tests {
     }
     #[cfg(feature = "settings-file")]
     #[test]
-    fn engine_state_maps_mode_layout_and_output_to_windows_profiles() {
+    fn engine_state_maps_mode_and_output_to_windows_profiles() {
         let mut state = TopBarState::new();
         state.is_bangla = true;
         state.active_layout = String::from("Avro Phonetic (English to Bangla)");
         state.output_unicode = true;
         assert_eq!(
             state.target_profile(),
-            avro_ipc::WindowsProfileKind::AvroPhonetic
+            avro_ipc::WindowsProfileKind::AvroBangla
         );
         state.active_layout = String::from("Probhat");
         assert_eq!(
@@ -537,12 +578,12 @@ mod studio_layout_tests {
         );
         assert_eq!(
             state.target_profile(),
-            avro_ipc::WindowsProfileKind::AvroFixed
+            avro_ipc::WindowsProfileKind::AvroBangla
         );
         state.output_unicode = false;
         assert_eq!(
             state.target_profile(),
-            avro_ipc::WindowsProfileKind::AvroAnsi
+            avro_ipc::WindowsProfileKind::SystemEnglish
         );
         state.is_bangla = false;
         assert_eq!(
@@ -556,25 +597,17 @@ mod studio_layout_tests {
     fn reverse_profile_activation_updates_the_bar_and_preserves_layout() {
         let mut state = TopBarState::new();
         state.is_bangla = true;
-        state.output_unicode = true;
-        state.active_layout = String::from("Avro Phonetic (English to Bangla)");
+        state.output_unicode = false;
+        state.active_layout = String::from("Probhat");
 
         let (output, layout, changed) =
-            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroFixed);
+            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroBangla);
         assert_eq!(output, avro_ipc::OutputMode::Unicode);
-        assert_eq!(layout, avro_ipc::KeyboardLayout::Fixed);
-        assert!(changed);
-        assert_eq!(state.active_layout, String::from("Probhat"));
-        assert!(state.is_bangla);
-        assert!(state.output_unicode);
-
-        let (output, layout, changed) =
-            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroAnsi);
-        assert_eq!(output, avro_ipc::OutputMode::Ansi);
         assert_eq!(layout, avro_ipc::KeyboardLayout::Fixed);
         assert!(!changed);
         assert_eq!(state.active_layout, String::from("Probhat"));
-        assert!(!state.output_unicode);
+        assert!(state.is_bangla);
+        assert!(state.output_unicode);
 
         let (output, layout, changed) =
             state.apply_windows_profile(avro_ipc::WindowsProfileKind::SystemEnglish);
@@ -583,17 +616,5 @@ mod studio_layout_tests {
         assert!(!changed);
         assert!(!state.is_bangla);
         assert_eq!(state.active_layout, String::from("Probhat"));
-
-        let (output, layout, changed) =
-            state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroPhonetic);
-        assert_eq!(output, avro_ipc::OutputMode::Unicode);
-        assert_eq!(layout, avro_ipc::KeyboardLayout::Phonetic);
-        assert!(changed);
-        assert!(state.is_bangla);
-        assert!(state.output_unicode);
-        assert_eq!(
-            state.active_layout,
-            String::from("Avro Phonetic (English to Bangla)")
-        );
     }
 }

@@ -6,8 +6,9 @@
 #
 # Windows only offers a text service that is registered machine-wide, so this
 # script has to run elevated once. It copies the 64-bit DLL to System32 and the
-# 32-bit DLL to SysWOW64, registers both with regsvr32, and adds the profile to
-# the Bengali (Bangladesh) keyboard list of the current user.
+# 32-bit DLL to SysWOW64, registers both with regsvr32, and adds the single
+# Avro Keyboard - Bangla profile to the Bengali (Bangladesh) keyboard list of
+# the current user. Obsolete fixed and ANSI profiles and tips are removed.
 #
 # Called without administrator rights it re-launches itself through UAC and
 # returns, so the prompt is the whole interactive cost. When a prompt is not
@@ -21,8 +22,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $TipId = '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{A3E1D6B2-8C4F-4F0A-B7D2-1E9C6A5F3B21}'
-$FixedTipId = '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}'
-$AnsiTipId = '0409:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}'
+$LegacyTipIds = @(
+    '0845:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{B4F2E7C3-9D50-4A1B-8C6E-2F0D7B6A4C32}',
+    '0409:{7C0A4B9E-2D61-4F8A-9B3E-5A1D8C7F2E40}{C5A3F8D4-AE61-4B2C-9D7F-3A1E8C7B5D43}'
+)
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -104,24 +107,25 @@ function Add-LanguageProfile {
         $bengali = (New-WinUserLanguageList 'bn-BD')[0]
         $list.Add($bengali)
     }
-    $bengaliTips = $bengali.PSObject.Properties['InputMethodTips'].Value
-    foreach ($id in @($TipId, $FixedTipId)) {
-        if (-not ($bengaliTips -contains $id)) {
-            $bengaliTips.Add($id) | Out-Null
+    foreach ($language in $list) {
+        $tips = $language.PSObject.Properties['InputMethodTips'].Value
+        if (-not $tips) { continue }
+        foreach ($id in $LegacyTipIds) {
+            if ($tips -contains $id) { $tips.Remove($id) | Out-Null }
         }
     }
-    Add-RegisteredBengaliProfiles -BengaliTips $bengaliTips
-    $englishTips = $english.PSObject.Properties['InputMethodTips'].Value
-    if (-not ($englishTips -contains $AnsiTipId)) {
-        $englishTips.Add($AnsiTipId) | Out-Null
+    $bengaliTips = $bengali.PSObject.Properties['InputMethodTips'].Value
+    if (-not ($bengaliTips -contains $TipId)) {
+        $bengaliTips.Add($TipId) | Out-Null
     }
+    Add-RegisteredBengaliProfiles -BengaliTips $bengaliTips
 
     Set-WinUserLanguageList $list -Force
 }
 
 function Remove-LanguageProfile {
     $list = Get-WinUserLanguageList
-    $ids = @($TipId, $FixedTipId, $AnsiTipId)
+    $ids = @($TipId) + $LegacyTipIds
     $changed = $false
     foreach ($language in $list) {
         $tips = $language.PSObject.Properties['InputMethodTips'].Value
@@ -233,8 +237,8 @@ foreach ($pair in @(
 Add-LanguageProfile
 
 Write-Host 'Avro Bengali is installed.'
-Write-Host 'Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Bengali.'
-Write-Host 'The selected Windows profile controls whether typing is Bengali or English.'
+Write-Host 'Press Win+Space, or click the input indicator, and pick Bengali (Bangladesh) - Avro Keyboard - Bangla.'
+Write-Host 'English and ANSI output automatically switch to the native US keyboard.'
 Write-Host 'Restart any application that was already open so it loads this build; a running app keeps the previous DLL.'
 
 

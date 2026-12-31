@@ -33,13 +33,9 @@ pub enum KeyboardLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsProfileKind {
-    /// Avro Bengali phonetic profile.
-    AvroPhonetic,
-    /// Avro Bengali fixed-layout profile.
-    AvroFixed,
-    /// Avro ANSI profile, registered under en-US.
-    AvroAnsi,
-    /// The native US keyboard layout.
+    /// The single Avro Bengali profile, `Avro Keyboard - Bangla`.
+    AvroBangla,
+    /// The native US keyboard layout, used for English and ANSI output.
     SystemEnglish,
 }
 
@@ -85,20 +81,16 @@ pub enum IpcMessage {
 #[must_use]
 pub fn resolve_target_profile(
     output_mode: OutputMode,
-    keyboard_layout: KeyboardLayout,
+    _keyboard_layout: KeyboardLayout,
 ) -> WindowsProfileKind {
     match output_mode {
-        OutputMode::English => WindowsProfileKind::SystemEnglish,
-        OutputMode::Unicode => match keyboard_layout {
-            KeyboardLayout::Phonetic => WindowsProfileKind::AvroPhonetic,
-            KeyboardLayout::Fixed => WindowsProfileKind::AvroFixed,
-        },
-        OutputMode::Ansi => WindowsProfileKind::AvroAnsi,
+        OutputMode::English | OutputMode::Ansi => WindowsProfileKind::SystemEnglish,
+        OutputMode::Unicode => WindowsProfileKind::AvroBangla,
     }
 }
 
 /// Applies a Windows profile activation to the engine state, keeping the
-/// layout family for ANSI and English profiles that do not encode it.
+/// layout family because the single Bangla profile does not encode it.
 #[must_use]
 pub fn apply_activated_profile(
     _current_output: OutputMode,
@@ -106,9 +98,7 @@ pub fn apply_activated_profile(
     activated: WindowsProfileKind,
 ) -> (OutputMode, KeyboardLayout) {
     match activated {
-        WindowsProfileKind::AvroPhonetic => (OutputMode::Unicode, KeyboardLayout::Phonetic),
-        WindowsProfileKind::AvroFixed => (OutputMode::Unicode, KeyboardLayout::Fixed),
-        WindowsProfileKind::AvroAnsi => (OutputMode::Ansi, current_layout),
+        WindowsProfileKind::AvroBangla => (OutputMode::Unicode, current_layout),
         WindowsProfileKind::SystemEnglish => (OutputMode::English, current_layout),
     }
 }
@@ -172,74 +162,42 @@ mod tests {
 
     #[test]
     fn forward_mapping_covers_every_state() {
-        assert_eq!(
-            resolve_target_profile(OutputMode::Unicode, KeyboardLayout::Phonetic),
-            WindowsProfileKind::AvroPhonetic
-        );
-        assert_eq!(
-            resolve_target_profile(OutputMode::Unicode, KeyboardLayout::Fixed),
-            WindowsProfileKind::AvroFixed
-        );
-        assert_eq!(
-            resolve_target_profile(OutputMode::Ansi, KeyboardLayout::Phonetic),
-            WindowsProfileKind::AvroAnsi
-        );
-        assert_eq!(
-            resolve_target_profile(OutputMode::Ansi, KeyboardLayout::Fixed),
-            WindowsProfileKind::AvroAnsi
-        );
-        assert_eq!(
-            resolve_target_profile(OutputMode::English, KeyboardLayout::Phonetic),
-            WindowsProfileKind::SystemEnglish
-        );
-        assert_eq!(
-            resolve_target_profile(OutputMode::English, KeyboardLayout::Fixed),
-            WindowsProfileKind::SystemEnglish
-        );
+        for layout in [KeyboardLayout::Phonetic, KeyboardLayout::Fixed] {
+            assert_eq!(
+                resolve_target_profile(OutputMode::Unicode, layout),
+                WindowsProfileKind::AvroBangla
+            );
+            assert_eq!(
+                resolve_target_profile(OutputMode::Ansi, layout),
+                WindowsProfileKind::SystemEnglish
+            );
+            assert_eq!(
+                resolve_target_profile(OutputMode::English, layout),
+                WindowsProfileKind::SystemEnglish
+            );
+        }
     }
 
     #[test]
-    fn reverse_mapping_preserves_layout_for_ansi_and_english() {
-        assert_eq!(
-            apply_activated_profile(
-                OutputMode::English,
-                KeyboardLayout::Fixed,
-                WindowsProfileKind::AvroPhonetic
-            ),
-            (OutputMode::Unicode, KeyboardLayout::Phonetic)
-        );
-        assert_eq!(
-            apply_activated_profile(
-                OutputMode::Ansi,
-                KeyboardLayout::Phonetic,
-                WindowsProfileKind::AvroFixed
-            ),
-            (OutputMode::Unicode, KeyboardLayout::Fixed)
-        );
-        assert_eq!(
-            apply_activated_profile(
-                OutputMode::Unicode,
-                KeyboardLayout::Phonetic,
-                WindowsProfileKind::AvroAnsi
-            ),
-            (OutputMode::Ansi, KeyboardLayout::Phonetic)
-        );
-        assert_eq!(
-            apply_activated_profile(
-                OutputMode::Ansi,
-                KeyboardLayout::Fixed,
-                WindowsProfileKind::AvroAnsi
-            ),
-            (OutputMode::Ansi, KeyboardLayout::Fixed)
-        );
-        assert_eq!(
-            apply_activated_profile(
-                OutputMode::Unicode,
-                KeyboardLayout::Fixed,
-                WindowsProfileKind::SystemEnglish
-            ),
-            (OutputMode::English, KeyboardLayout::Fixed)
-        );
+    fn reverse_mapping_preserves_layout_for_every_profile() {
+        for layout in [KeyboardLayout::Phonetic, KeyboardLayout::Fixed] {
+            assert_eq!(
+                apply_activated_profile(
+                    OutputMode::English,
+                    layout,
+                    WindowsProfileKind::AvroBangla
+                ),
+                (OutputMode::Unicode, layout)
+            );
+            assert_eq!(
+                apply_activated_profile(
+                    OutputMode::Unicode,
+                    layout,
+                    WindowsProfileKind::SystemEnglish
+                ),
+                (OutputMode::English, layout)
+            );
+        }
     }
 
     #[test]
@@ -249,11 +207,11 @@ mod tests {
                 seq_id: 7,
                 output_mode: OutputMode::Ansi,
                 keyboard_layout: KeyboardLayout::Fixed,
-                target_profile: WindowsProfileKind::AvroAnsi,
+                target_profile: WindowsProfileKind::SystemEnglish,
             },
             IpcMessage::WindowsProfileActivated {
                 seq_id: 7,
-                activated_profile: WindowsProfileKind::AvroPhonetic,
+                activated_profile: WindowsProfileKind::AvroBangla,
             },
             IpcMessage::QueryCurrentState { seq_id: 7 },
             IpcMessage::SyncStateResponse {

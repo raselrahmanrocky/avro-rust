@@ -71,7 +71,6 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
         &options.hotkey_layout_switcher,
     )));
     settings.set_auto_change_input_locale(options.auto_change_input_locale);
-    settings.set_bangla_locale(options.bangla_locale);
     settings.set_show_preview_window(options.show_preview_window);
     settings.set_phonetic_suggestion_mode(options.phonetic_suggestion_mode);
     settings.set_use_tab_to_browse(options.use_tab_to_browse);
@@ -99,9 +98,11 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     )));
     settings.set_ansi_encoding_index(i32::try_from(index).unwrap_or(0));
     settings.set_mode_switch_scope_idx(options.mode_switch_scope_idx);
-    settings.set_enable_profile_phonetic(options.enabled_profiles.phonetic);
-    settings.set_enable_profile_fixed(options.enabled_profiles.fixed);
-    settings.set_enable_profile_ansi(options.enabled_profiles.ansi);
+    settings.set_enable_profile_bangla(
+        options.enabled_profiles.phonetic
+            || options.enabled_profiles.fixed
+            || options.enabled_profiles.ansi,
+    );
     settings.set_show_hotkeys_on_menu(options.show_hotkeys_on_menu);
     settings.set_show_ansi_warning(options.show_ansi_warning);
     settings.set_enable_ctrl_alt_v_unicode(options.enable_ctrl_alt_v_unicode);
@@ -130,7 +131,6 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         hotkey_text_converter: hotkey_setting(&settings.get_hotkey_text_converter()),
         hotkey_layout_switcher: hotkey_setting(&settings.get_hotkey_layout_switcher()),
         auto_change_input_locale: settings.get_auto_change_input_locale(),
-        bangla_locale: clamp_choice(settings.get_bangla_locale(), 3),
         show_preview_window: settings.get_show_preview_window(),
         phonetic_suggestion_mode: clamp_choice(settings.get_phonetic_suggestion_mode(), 3),
         use_tab_to_browse: settings.get_use_tab_to_browse(),
@@ -146,10 +146,13 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         output_as_ansi: settings.get_output_as_ansi(),
         ansi_encoding: ansi_encoding_label(ui),
         mode_switch_scope_idx: clamp_choice(settings.get_mode_switch_scope_idx(), 2),
-        enabled_profiles: EnabledProfilesConfig {
-            phonetic: settings.get_enable_profile_phonetic(),
-            fixed: settings.get_enable_profile_fixed(),
-            ansi: settings.get_enable_profile_ansi(),
+        enabled_profiles: {
+            let bangla = settings.get_enable_profile_bangla();
+            EnabledProfilesConfig {
+                phonetic: bangla,
+                fixed: bangla,
+                ansi: bangla,
+            }
         },
         show_hotkeys_on_menu: settings.get_show_hotkeys_on_menu(),
         show_ansi_warning: settings.get_show_ansi_warning(),

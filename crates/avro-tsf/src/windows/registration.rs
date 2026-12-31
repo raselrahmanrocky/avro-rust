@@ -5,12 +5,13 @@
 //! 1. the COM class, below `Software\Classes\CLSID\{...}\InprocServer32`;
 //! 2. the categories the text framework asks about when it looks for a
 //!    keyboard TIP, below `SOFTWARE\Microsoft\CTF\TIP\{...}\Category`;
-//! 3. the language profiles, which only an elevated process can define. The
-//!    installer registers Avro's three profiles disabled; `tsf_lifecycle`
-//!    enables the selected ones and adds their language-list tips while the
-//!    app runs, then disables them and removes the tips on exit. Defining the
-//!    profiles at install time is what lets the unprivileged app toggle them
-//!    without administrator elevation.
+//! 3. the language profile, which only an elevated process can define. The
+//!    installer registers the single `Avro Keyboard - Bangla` profile disabled;
+//!    `tsf_lifecycle` enables it and adds its language-list tip while the app
+//!    runs, then disables it and removes the tip on exit. Defining the profile
+//!    at install time is what lets the unprivileged app toggle it without
+//!    administrator elevation. Obsolete fixed and ANSI profiles from earlier
+//!    releases are removed during registration.
 //!
 //! All registry writes go to `HKEY_LOCAL_MACHINE` when the process is elevated
 //! and to `HKEY_CURRENT_USER` otherwise. Settings only offers a text service
@@ -50,7 +51,7 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::core::{Error, GUID, HRESULT, IUnknown, PCWSTR, Result, w};
 
-use super::profiles::PROFILES;
+use super::profiles::{LEGACY_PROFILES, PROFILES};
 use super::{CLSID, CLSID_STRING};
 
 const CLASS_DESCRIPTION: &str = "Avro Bengali";
@@ -345,8 +346,40 @@ fn remove_stale_icon_values() -> Result<()> {
             delete_value(hive.root, &key, "IconFile")?;
             delete_value(hive.root, &key, "IconIndex")?;
         }
+        for legacy in LEGACY_PROFILES {
+            let key = hive.profile_path_for(legacy.langid, legacy.guid_string);
+            delete_value(hive.root, &key, "IconFile")?;
+            delete_value(hive.root, &key, "IconIndex")?;
+        }
     }
     Ok(())
+}
+
+/// Removes obsolete profile definitions from both registry hives and the TSF
+/// profile manager so only the single Bangla profile remains.
+fn remove_legacy_profiles() {
+    for hive in [Hive::machine(), Hive::user()] {
+        for legacy in LEGACY_PROFILES {
+            let key = hive.profile_path_for(legacy.langid, legacy.guid_string);
+            let _ = delete_tree(hive.root, &key);
+        }
+    }
+    if let Ok(manager) = profile_manager() {
+        for legacy in LEGACY_PROFILES {
+            // SAFETY: the pointers name constants in this module.
+            unsafe {
+                let _ = manager.UnregisterProfile(&CLSID, legacy.langid, &legacy.guid, 0);
+            }
+        }
+    }
+    if let Ok(api) = profiles() {
+        for legacy in LEGACY_PROFILES {
+            // SAFETY: the pointers name constants in this module.
+            unsafe {
+                let _ = api.RemoveLanguageProfile(&CLSID, legacy.langid, &legacy.guid);
+            }
+        }
+    }
 }
 
 /// Any function in this DLL; its address names the module to the loader.
@@ -463,8 +496,8 @@ fn category_string(category: &GUID) -> String {
     )
 }
 
-/// Defines Avro's three profiles disabled so the unprivileged host can
-/// enable selected ones and install their language-list tips per user.
+/// Defines the single Bangla profile disabled so the unprivileged host can
+/// enable it and install its language-list tip per user.
 fn register_profiles_disabled() {
     let icon: Vec<u16> = Vec::new();
     // SAFETY: the US layout is a system layout; the call only adds a
@@ -543,6 +576,7 @@ pub(super) fn register() -> Result<()> {
         }
     }
     register_profiles_disabled();
+    remove_legacy_profiles();
     remove_stale_icon_values()?;
     Ok(())
 }
@@ -564,6 +598,12 @@ pub(super) fn unregister() -> Result<()> {
                     let _ = manager.UnregisterProfile(&CLSID, profile.langid, &profile.guid, 0);
                 }
             }
+            for legacy in LEGACY_PROFILES {
+                // SAFETY: the pointers name constants in this module.
+                unsafe {
+                    let _ = manager.UnregisterProfile(&CLSID, legacy.langid, &legacy.guid, 0);
+                }
+            }
         }
         if let Ok(categories) = category_manager() {
             for category in CATEGORIES {
@@ -578,6 +618,12 @@ pub(super) fn unregister() -> Result<()> {
                 // SAFETY: the pointers name constants in this module.
                 unsafe {
                     let _ = profiles.RemoveLanguageProfile(&CLSID, profile.langid, &profile.guid);
+                }
+            }
+            for legacy in LEGACY_PROFILES {
+                // SAFETY: the pointers name constants in this module.
+                unsafe {
+                    let _ = profiles.RemoveLanguageProfile(&CLSID, legacy.langid, &legacy.guid);
                 }
             }
             // SAFETY: the class id names this module's in-process COM server.

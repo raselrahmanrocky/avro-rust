@@ -404,22 +404,27 @@ pub fn run_hotkey_action(
             crate::external::launch_tool(TOOL_TEXT_CONVERTER);
             false
         }
-        HotkeyAction::OutputToggle | HotkeyAction::UnicodeMode | HotkeyAction::AnsiMode => {
-            match action {
-                HotkeyAction::OutputToggle => options.output_as_ansi = !options.output_as_ansi,
-                HotkeyAction::UnicodeMode => {
-                    options.output_as_ansi = false;
-                    bar.set_bangla_mode(true);
-                    avro_ipc::publish_keyboard_mode(true);
-                }
-                HotkeyAction::AnsiMode => {
-                    options.output_as_ansi = true;
-                    bar.set_bangla_mode(true);
-                    avro_ipc::publish_keyboard_mode(true);
-                }
-                _ => {}
-            }
+        HotkeyAction::OutputToggle => {
+            options.output_as_ansi = !options.output_as_ansi;
             bar.apply_options(options);
+            true
+        }
+        HotkeyAction::UnicodeMode => {
+            let mut state = bar.state();
+            options.output_as_ansi = false;
+            let is_bangla = state.toggle_unicode_mode();
+            bar.set_state(state);
+            bar.apply_options(options);
+            avro_ipc::publish_keyboard_mode(is_bangla);
+            true
+        }
+        HotkeyAction::AnsiMode => {
+            let mut state = bar.state();
+            options.output_as_ansi = true;
+            let is_bangla = state.toggle_ansi_mode();
+            bar.set_state(state);
+            bar.apply_options(options);
+            avro_ipc::publish_keyboard_mode(is_bangla);
             true
         }
     }

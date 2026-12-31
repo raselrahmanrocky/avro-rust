@@ -29,9 +29,9 @@ pub enum HotkeyAction {
     TextConverter,
     /// Cycle or pick the active keyboard layout.
     LayoutSwitch,
-    /// Ctrl+Alt+V: switch to Bangla Unicode mode.
+    /// Ctrl+Alt+V: toggle between Bangla Unicode mode and English.
     UnicodeMode,
-    /// Ctrl+Alt+B: switch to Bangla ANSI mode.
+    /// Ctrl+Alt+B: toggle between Bangla ANSI mode and English.
     AnsiMode,
 }
 
@@ -711,8 +711,11 @@ mod imp {
     mod tests {
         use super::*;
 
+        static TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
         #[test]
         fn capture_start_and_end_resync_stale_modifiers() {
+            let _guard = TESTS.lock().unwrap();
             let live = async_modifiers();
             let stale = live ^ MOD_SHIFT;
             data().lock().unwrap().tracked = stale;
@@ -731,6 +734,40 @@ mod imp {
             assert_eq!(data.tracked, live);
             assert_ne!(data.tracked, stale);
             assert!(data.capture.is_none());
+        }
+
+        #[test]
+        fn configured_ctrl_alt_toggles_are_swallowed_on_down_repeat_and_up() {
+            let _guard = TESTS.lock().unwrap();
+            let options = crate::settings_file::AvroSettingsState::default();
+            {
+                let mut data = data().lock().unwrap();
+                data.bindings = crate::topbar_hotkeys::bindings_from_options(&options);
+                data.suspended = false;
+                data.capture = None;
+                data.capture_paused = false;
+                data.tracked = 0;
+                data.swallowed.clear();
+            }
+            for (key, scan) in [(0x56_u32, 0x2F_u32), (0x42_u32, 0x30_u32)] {
+                assert!(!handle_key(0x11, 0x1D, false, true, false));
+                assert!(!handle_key(0x12, 0x38, false, true, false));
+                assert!(handle_key(key, scan, false, true, false));
+                assert!(handle_key(key, scan, false, true, false));
+                assert!(handle_key(key, scan, false, false, true));
+                assert!(!handle_key(0x12, 0x38, false, false, true));
+                assert!(!handle_key(0x11, 0x1D, false, false, true));
+            }
+            {
+                let mut queue = ui_queue().lock().unwrap();
+                queue.pending.clear();
+                queue.scheduled = false;
+            }
+            {
+                let mut data = data().lock().unwrap();
+                data.tracked = 0;
+                data.swallowed.clear();
+            }
         }
     }
 }
@@ -785,6 +822,7 @@ mod tests {
                 (0x54, MOD_CTRL | MOD_ALT, HotkeyAction::TextConverter),
                 (0x4C, MOD_CTRL | MOD_ALT, HotkeyAction::LayoutSwitch),
                 (0x56, MOD_CTRL | MOD_ALT, HotkeyAction::UnicodeMode),
+                (0x42, MOD_CTRL | MOD_ALT, HotkeyAction::AnsiMode),
             ]
         );
     }

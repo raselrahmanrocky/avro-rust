@@ -31,7 +31,7 @@ const ANSI_ENCODING_KEY: &str = "ansi_encoding";
 const UI_MODE_KEY: &str = "ui_mode";
 
 /// The number of options in [`AvroSettingsState`].
-pub const FIELD_COUNT: usize = 38;
+pub const FIELD_COUNT: usize = 37;
 
 /// The top-level key holding the typed configuration object.
 const CONFIG_KEY: &str = "config";
@@ -79,8 +79,6 @@ pub struct AvroSettingsState {
     /// Whether the input locale follows the keyboard mode.
     #[serde(alias = "locale_follows_mode")]
     pub auto_change_input_locale: bool,
-    /// Bangla locale: 0 India, 1 Bangladesh, 2 Assamese.
-    pub bangla_locale: i32,
 
     /// Whether the phonetic preview window shows.
     pub show_preview_window: bool,
@@ -164,7 +162,6 @@ impl Default for AvroSettingsState {
             hotkey_text_converter: String::from("CTRL+ALT+T"),
             hotkey_layout_switcher: String::from("CTRL+ALT+L"),
             auto_change_input_locale: false,
-            bangla_locale: 1,
             show_preview_window: true,
             phonetic_suggestion_mode: 0,
             use_tab_to_browse: true,
@@ -184,7 +181,7 @@ impl Default for AvroSettingsState {
             show_hotkeys_on_menu: false,
             show_ansi_warning: false,
             enable_ctrl_alt_v_unicode: true,
-            enable_ctrl_alt_b_ansi: false,
+            enable_ctrl_alt_b_ansi: true,
             ignore_caps_lock: true,
         }
     }
@@ -447,7 +444,6 @@ fn write_root(path: &Path, root: &Map<String, Value>) -> io::Result<()> {
 const THEME_CHOICES: &[&str] = &["default", "windows10", "light", "dark"];
 const STARTUP_CHOICES: &[&str] = &["top bar", "tray", "last used"];
 const CLOSE_CHOICES: &[&str] = &["tray", "exit", "ask"];
-const LOCALE_CHOICES: &[&str] = &["india", "bangladesh", "assamese"];
 const SUGGESTION_CHOICES: &[&str] = &["dictionary", "character", "classic only"];
 const FIXED_CHOICES: &[&str] = &["modern", "old"];
 const SCOPE_CHOICES: &[&str] = &["global", "per window"];
@@ -611,13 +607,6 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         "auto_change_input_locale",
         &["auto_change_input_locale", "locale_follows_mode"],
     );
-    copy_index(
-        dialog,
-        &mut fields,
-        "bangla_locale",
-        &["bangla_locale"],
-        LOCALE_CHOICES,
-    );
 
     copy_bool(
         dialog,
@@ -746,7 +735,6 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
     state.close_button_mode = clamp_choice(state.close_button_mode, 3);
     state.input_backend_mode = clamp_choice(state.input_backend_mode, 3);
     state.selected_theme_idx = clamp_choice(state.selected_theme_idx, 4);
-    state.bangla_locale = clamp_choice(state.bangla_locale, 3);
     state.phonetic_suggestion_mode = clamp_choice(state.phonetic_suggestion_mode, 3);
     state.fixed_typing_style = clamp_choice(state.fixed_typing_style, 2);
     state.mode_switch_scope_idx = clamp_choice(state.mode_switch_scope_idx, 2);
@@ -933,7 +921,6 @@ pub(crate) mod tests {
             hotkey_text_converter: String::from("CTRL+ALT+C"),
             hotkey_layout_switcher: String::from("CTRL+ALT+K"),
             auto_change_input_locale: true,
-            bangla_locale: 2,
             show_preview_window: false,
             phonetic_suggestion_mode: 2,
             use_tab_to_browse: false,
@@ -1014,6 +1001,7 @@ pub(crate) mod tests {
             config["enabled_profiles"],
             json!({"phonetic": false, "fixed": false, "ansi": false})
         );
+        assert_eq!(config["locale"]["auto_change_input_locale"], true);
         assert_eq!(load(&path).input_backend_mode, 2);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1060,6 +1048,7 @@ pub(crate) mod tests {
             "default_layout",
             "follow_caret",
             "theme",
+            "bangla_locale",
         ] {
             assert!(!dialog.contains_key(removed), "{removed} must not be saved");
         }
@@ -1085,7 +1074,6 @@ pub(crate) mod tests {
         assert_eq!(defaults.hotkey_text_converter, "CTRL+ALT+T");
         assert_eq!(defaults.hotkey_layout_switcher, "CTRL+ALT+L");
         assert!(!defaults.auto_change_input_locale);
-        assert_eq!(defaults.bangla_locale, 1);
         assert!(defaults.show_preview_window);
         assert_eq!(defaults.phonetic_suggestion_mode, 0);
         assert!(defaults.use_tab_to_browse);
@@ -1106,7 +1094,7 @@ pub(crate) mod tests {
         assert!(!defaults.show_hotkeys_on_menu);
         assert!(!defaults.show_ansi_warning);
         assert!(defaults.enable_ctrl_alt_v_unicode);
-        assert!(!defaults.enable_ctrl_alt_b_ansi);
+        assert!(defaults.enable_ctrl_alt_b_ansi);
         assert!(defaults.ignore_caps_lock);
     }
 
@@ -1149,7 +1137,7 @@ pub(crate) mod tests {
                 "hotkey_mode_switch": "F12", "hotkey_output_toggle": "Ctrl + Alt + B",
                 "hotkey_spell_checker": "F6", "hotkey_text_converter": "F11",
                 "hotkey_layout_switcher": "Ctrl + Shift + F11", "transparency_level": 80,
-                "locale_follows_mode": true, "bangla_locale": "assamese",
+                "locale_follows_mode": true,
                 "phonetic_suggestion_mode": "classic-only",
                 "tab_browses_suggestions": false, "remember_hint_choice": false,
                 "auto_correct": false, "jo_nukta_shift_j": false, "dot_with_pipe_key": true,
@@ -1175,7 +1163,6 @@ pub(crate) mod tests {
         assert_eq!(loaded.hotkey_layout_switcher, "CTRL+SHIFT+F11");
         assert_eq!(loaded.transparency_level, 204.0);
         assert!(loaded.auto_change_input_locale);
-        assert_eq!(loaded.bangla_locale, 2);
         assert_eq!(loaded.phonetic_suggestion_mode, 2);
         assert!(!loaded.use_tab_to_browse);
         assert!(!loaded.remember_choice);
@@ -1330,13 +1317,12 @@ pub(crate) mod tests {
         assert_eq!(load(&path).transparency_level, 0.0);
         fs::write(
             &path,
-            r#"{"dialog": {"startup_run_mode": 99, "selected_theme_idx": 7, "bangla_locale": 4}}"#,
+            r#"{"dialog": {"startup_run_mode": 99, "selected_theme_idx": 7}}"#,
         )
         .unwrap();
         let loaded = load(&path);
         assert_eq!(loaded.startup_run_mode, 2);
         assert_eq!(loaded.selected_theme_idx, 3);
-        assert_eq!(loaded.bangla_locale, 2);
         let _ = fs::remove_dir_all(&dir);
     }
 

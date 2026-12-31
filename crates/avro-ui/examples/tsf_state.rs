@@ -9,8 +9,8 @@
 //! ```
 
 use avro_ui::tsf_lifecycle::{
-    AVRO_CLSID, AvroProfile, GUID_ANSI, GUID_FIXED, GUID_PHONETIC, LANGID_BANGLA, LANGID_ENGLISH,
-    NATIVE_US_HKL, PROFILE_TYPE_INPUT_PROCESSOR, PROFILE_TYPE_KEYBOARD_LAYOUT, ZERO_GUID,
+    AVRO_CLSID, AvroProfile, GUID_BANGLA, LANGID_BANGLA, LANGID_ENGLISH, NATIVE_US_HKL,
+    PROFILE_TYPE_INPUT_PROCESSOR, PROFILE_TYPE_KEYBOARD_LAYOUT, ZERO_GUID,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -48,12 +48,7 @@ fn identify(profile: &TF_INPUTPROCESSORPROFILE) -> Option<AvroProfile> {
     }
     let guid = guid_string(profile.guidProfile);
     AvroProfile::ALL.into_iter().find(|candidate| {
-        candidate.langid() == profile.langid
-            && match candidate {
-                AvroProfile::Phonetic => guid == GUID_PHONETIC,
-                AvroProfile::Fixed => guid == GUID_FIXED,
-                AvroProfile::Ansi => guid == GUID_ANSI,
-            }
+        candidate.langid() == profile.langid && guid.eq_ignore_ascii_case(GUID_BANGLA)
     })
 }
 
@@ -76,7 +71,7 @@ fn main() {
         }
     };
 
-    let mut states = [(false, false); 3];
+    let mut states = [(false, false); AvroProfile::ALL.len()];
     for langid in [LANGID_BANGLA, LANGID_ENGLISH] {
         let Ok(profiles) = (unsafe { manager.EnumProfiles(langid) }) else {
             continue;
@@ -97,11 +92,7 @@ fn main() {
         }
     }
     for profile in AvroProfile::ALL {
-        let name = match profile {
-            AvroProfile::Phonetic => "Phonetic",
-            AvroProfile::Fixed => "Fixed",
-            AvroProfile::Ansi => "Ansi",
-        };
+        let name = "Bangla";
         let (registered, enabled) = states[profile.index()];
         println!("profile.{name}.registered={}", u8::from(registered));
         println!("profile.{name}.enabled={}", u8::from(enabled));
@@ -112,12 +103,8 @@ fn main() {
         let clsid = guid_string(profile.clsid);
         let guid = guid_string(profile.guidProfile);
         let hkl = profile.hkl.0 as usize;
-        let kind = if let Some(avro) = identify(&profile) {
-            match avro {
-                AvroProfile::Phonetic => "AvroPhonetic",
-                AvroProfile::Fixed => "AvroFixed",
-                AvroProfile::Ansi => "AvroAnsi",
-            }
+        let kind = if identify(&profile).is_some() {
+            "AvroBangla"
         } else if profile.dwProfileType == PROFILE_TYPE_KEYBOARD_LAYOUT
             && profile.langid == LANGID_ENGLISH
             && clsid.eq_ignore_ascii_case(ZERO_GUID)

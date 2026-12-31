@@ -20,19 +20,18 @@ pub fn apply_start_with_windows(enabled: bool) -> bool {
     imp::set_run_entry(enabled)
 }
 
-/// The keyboard layout id (KLID) for the dialog's Bangla locale index:
-/// `0` India, `1` Bangladesh, `2` Assamese.
+/// The keyboard layout id (KLID) for the unified Bangla (Bangladesh) locale.
 #[must_use]
-pub fn bangla_klid(bangla_locale: i32) -> &'static str {
-    crate::locale_sync::bangla_klid(bangla_locale)
+pub fn bangla_klid() -> &'static str {
+    crate::locale_sync::BANGLA_KLID
 }
 
 /// Switches the foreground window's input language when the option is on.
-pub fn switch_input_locale(enabled: bool, bangla_locale: i32, bangla: bool) -> bool {
+pub fn switch_input_locale(enabled: bool, bangla: bool) -> bool {
     if !enabled {
         return false;
     }
-    crate::locale_sync::switch_windows_input_language(bangla, bangla_locale)
+    crate::locale_sync::switch_windows_input_language(bangla)
 }
 
 #[cfg(windows)]
@@ -136,23 +135,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bangla_locales_map_to_their_windows_layout_ids() {
-        assert_eq!(bangla_klid(0), "00000449");
-        assert_eq!(bangla_klid(1), "00000845");
-        assert_eq!(bangla_klid(2), "0000044D");
-        assert_eq!(bangla_klid(99), "00000845");
+    fn bangla_klid_is_bangladesh() {
+        assert_eq!(bangla_klid(), "00000845");
     }
 
     #[test]
-    fn bangla_layout_ids_carry_their_language_ids() {
+    fn bangla_layout_id_carries_bangladesh_language_id() {
         let langid = |klid: &str| u16::from_str_radix(&klid[4..8], 16).unwrap();
-        assert_eq!(langid(bangla_klid(0)), 0x0449);
-        assert_eq!(langid(bangla_klid(1)), 0x0845);
-        assert_eq!(langid(bangla_klid(2)), 0x044D);
+        assert_eq!(langid(bangla_klid()), 0x0845);
     }
 
     #[test]
     fn the_switch_is_off_when_the_option_is_off() {
-        assert!(!switch_input_locale(false, 1, true));
+        assert!(!switch_input_locale(false, true));
     }
 }

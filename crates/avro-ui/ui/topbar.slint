@@ -654,6 +654,9 @@ export component AvroTopBar inherits Window {
     in-out property <string> context-layout: "";
     /// `true` for Unicode output, `false` for ANSI.
     in-out property <bool> output-unicode: true;
+    /// The mode button's live label: `English`, `বাংলা`, or `ANSI`.
+    out property <string> mode-label:
+        root.is-bangla ? (root.output-unicode ? "বাংলা" : "ANSI") : "English";
     /// Whether Caps Lock is ignored while typing Bengali.
     in-out property <bool> ignore-capslock: true;
 
@@ -867,7 +870,7 @@ export component AvroTopBar inherits Window {
         y: root.mode-y;
         width: root.mode-width;
         height: root.mode-height;
-        text: root.is-bangla ? "বাংলা" : "English";
+        text: root.mode-label;
         color: #f4f8ff;
         font-family: "Tahoma";
         font-size: 11px;

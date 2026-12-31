@@ -240,13 +240,18 @@ impl Shell {
 
     /// Switches Windows to the profile matching the bar's current state.
     ///
-    /// If the bar asks for a profile the user disabled in Settings, it is
-    /// enabled for this switch so the explicit Top Bar choice still works.
+    /// The switch only happens when "Automatically change Input Locale with
+    /// Keyboard Mode" is enabled. If the bar asks for a profile the user
+    /// disabled in Settings, it is enabled for this switch so the explicit Top
+    /// Bar choice still works.
     fn sync_windows_profile(&self) {
         if !self.desktop {
             return;
         }
         let options = self.options();
+        if !options.auto_change_input_locale {
+            return;
+        }
         let profile = self.bar.target_profile();
         if let Some(managed) = crate::tsf_lifecycle::AvroProfile::from_kind(profile) {
             if !managed.enabled_in(&options.enabled_profiles) {
@@ -254,21 +259,25 @@ impl Shell {
             }
         }
         self.bar.note_profile_switch(profile);
-        let _ = crate::locale_sync::switch_windows_profile(profile, options.bangla_locale);
+        let _ = crate::locale_sync::switch_windows_profile(profile);
     }
 
-    /// Switches Windows only when the target profile is enabled in Settings.
+    /// Switches Windows only when automatic locale switching is enabled and
+    /// the target profile is enabled in Settings.
     fn sync_windows_profile_if_available(&self) {
         if !self.desktop {
             return;
         }
         let options = self.options();
+        if !options.auto_change_input_locale {
+            return;
+        }
         let profile = self.bar.target_profile();
         if !crate::tsf_lifecycle::kind_is_enabled(profile, &options.enabled_profiles) {
             return;
         }
         self.bar.note_profile_switch(profile);
-        let _ = crate::locale_sync::switch_windows_profile(profile, options.bangla_locale);
+        let _ = crate::locale_sync::switch_windows_profile(profile);
     }
 
     /// Applies and persists options changed outside the dialog.
@@ -408,14 +417,17 @@ impl Shell {
                 return;
             };
             let before = shell.options();
-            let mut options = before.clone();
+            let switches_to_ansi = !before.output_as_ansi
+                && matches!(
+                    action,
+                    crate::topbar_hotkeys::HotkeyAction::OutputToggle
+                        | crate::topbar_hotkeys::HotkeyAction::AnsiMode
+                );
+            if switches_to_ansi && !shell_options::confirm_ansi_switch(&before) {
+                return;
+            }
+            let mut options = before;
             if shell_options::run_hotkey_action(action, &bar, &mut options) {
-                if !before.output_as_ansi
-                    && options.output_as_ansi
-                    && !shell_options::confirm_ansi_switch(&options)
-                {
-                    options.output_as_ansi = false;
-                }
                 shell.commit_options(options);
             }
         });
@@ -906,6 +918,43 @@ mod tests {
         ));
         assert!(options.output_as_ansi);
         assert!(!bar.window().get_output_unicode());
+        assert!(bar.state().is_bangla);
+        assert_eq!(bar.window().get_mode_label(), "ANSI");
+
+        assert!(shell_options::run_hotkey_action(
+            crate::topbar_hotkeys::HotkeyAction::AnsiMode,
+            &bar,
+            &mut options,
+        ));
+        assert!(!bar.state().is_bangla);
+        assert_eq!(bar.window().get_mode_label(), "English");
+
+        assert!(shell_options::run_hotkey_action(
+            crate::topbar_hotkeys::HotkeyAction::UnicodeMode,
+            &bar,
+            &mut options,
+        ));
+        assert!(!options.output_as_ansi);
+        assert!(bar.window().get_output_unicode());
+        assert!(bar.state().is_bangla);
+        assert_eq!(bar.window().get_mode_label(), "বাংলা");
+
+        assert!(shell_options::run_hotkey_action(
+            crate::topbar_hotkeys::HotkeyAction::UnicodeMode,
+            &bar,
+            &mut options,
+        ));
+        assert!(!bar.state().is_bangla);
+        assert_eq!(bar.window().get_mode_label(), "English");
+
+        assert!(shell_options::run_hotkey_action(
+            crate::topbar_hotkeys::HotkeyAction::AnsiMode,
+            &bar,
+            &mut options,
+        ));
+        assert!(!bar.window().get_output_unicode());
+        assert!(bar.state().is_bangla);
+        assert_eq!(bar.window().get_mode_label(), "ANSI");
 
         // Selecting an ANSI encoding row updates the check mark and is saved.
         // The rows are discovered from the local mapping folders: on a clean

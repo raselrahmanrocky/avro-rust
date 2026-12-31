@@ -4,12 +4,13 @@
 //! Windows only exposes an IME that is registered machine-wide, so the helper
 //! asks for administrator rights, copies the shipped `avro_tsf.dll` into the
 //! system directories and registers its COM class, categories and disabled
-//! profile definitions with `regsvr32`. The running `Avro Keyboard.exe` then
-//! enables the selected profiles and installs their language-bar tips per user
-//! without elevation; the installer only ensures the `en-US` and `bn-BD`
-//! languages exist and removes any old Avro language-bar tips so no profile is
-//! shown while the app is closed. Nothing is kept beside the executable: the
-//! helper is this binary itself under an internal flag.
+//! profile definition with `regsvr32`. The running `Avro Keyboard.exe` then
+//! enables the single `Avro Keyboard - Bangla` profile and installs its
+//! language-bar tip per user without elevation; the installer only ensures the
+//! `en-US` and `bn-BD` languages exist and removes Avro language-bar tips so no
+//! profile is shown while the app is closed. Obsolete fixed and ANSI profiles
+//! and tips from earlier releases are cleaned as well. Nothing is kept beside
+//! the executable: the helper is this binary itself under an internal flag.
 
 const ADD_PROFILE_SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
 $TipIds = @(
@@ -392,8 +393,10 @@ mod imp {
         }
         run_profile_script(ADD_PROFILE_SCRIPT)?;
         println!("Avro Keyboard text service is installed.");
-        println!("Avro profiles appear in the Language Bar while Avro Keyboard is running.");
-        println!("Choose which profiles are enabled in Settings > Language > Enabled Profiles.");
+        println!(
+            "The Avro Keyboard - Bangla profile appears in the Language Bar while Avro Keyboard is running."
+        );
+        println!("It can be toggled in Settings > Language > Enabled Profiles.");
         println!("Restart any application that was already open so it loads this build.");
         Ok(())
     }
