@@ -56,6 +56,15 @@ pub const ANSI_SUBMENU_LABEL: &str = "Select ANSI Encoding";
 /// command).
 pub const CMD_ENCODING_BASE: u32 = 2000;
 
+/// The command id of the import row at the bottom of the ANSI submenu.
+pub const CMD_IMPORT_MAPPING: u32 = 3000;
+
+/// The id of the separator above the ANSI submenu's import row.
+const CMD_ANSI_SEPARATOR: u32 = 2999;
+
+/// The caption of the import row at the bottom of the ANSI submenu.
+pub const IMPORT_MAPPING_LABEL: &str = "Import Mapping...";
+
 /// The seven shipped encoding rows, in the original's order.
 pub const SHIPPED_ENCODINGS: [&str; 7] = [
     "V1 (Avro & Bijoy 2003)",
@@ -158,8 +167,6 @@ impl SettingsPage {
 pub enum EncodingAction {
     /// Edit the mapping file.
     Edit,
-    /// Import a mapping file.
-    Import,
     /// Export this mapping.
     Export,
     /// Reveal the mapping folder.
@@ -176,9 +183,8 @@ pub enum EncodingAction {
 
 impl EncodingAction {
     /// Every action, in the order the context menu shows them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Edit,
-        Self::Import,
         Self::Export,
         Self::Locate,
         Self::CheckForUpdate,
@@ -192,7 +198,6 @@ impl EncodingAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::Edit => "Edit",
-            Self::Import => "Import",
             Self::Export => "Export",
             Self::Locate => "Locate",
             Self::CheckForUpdate => "Check For Update",
@@ -207,7 +212,6 @@ impl EncodingAction {
     pub fn asset(self) -> &'static str {
         match self {
             Self::Edit => "context-edit.svg",
-            Self::Import => "context-import.svg",
             Self::Export => "context-export.svg",
             Self::Locate => "context-locate.svg",
             Self::CheckForUpdate => "context-update.svg",
@@ -233,6 +237,8 @@ pub enum Action {
     OutputAnsi,
     /// Check one encoding row.
     SelectEncoding(usize),
+    /// Import an ANSI mapping file.
+    ImportMapping,
     /// Flip "Ignore Caps Lock for Bangla typing".
     ToggleIgnoreCapsLock,
     /// Launch a companion tool by its menu name.
@@ -584,16 +590,17 @@ pub fn tools_rows(state: &MenuState) -> Vec<Row> {
 ///
 /// No row has a submenu: the third level is the right-click context menu that
 /// `WM_MENURBUTTONUP` opens. The check mark follows `state.checked_encoding`; an
-/// out-of-range index checks nothing rather than checking the wrong row.
+/// out-of-range index checks nothing rather than checking the wrong row. A
+/// separator and the import row follow the encoding list.
 ///
-/// The rows carry **no** icon on purpose. The original's encoding list is a
-/// plain list of labels whose active row is marked with the standard Win32
+/// The encoding rows carry **no** icon on purpose. The original's encoding list
+/// is a plain list of labels whose active row is marked with the standard Win32
 /// checkmark, so a numbered `[1]`…`[7]` bitmap would put two marks on the same
 /// row and read differently from the menu it replaces. The numbered artwork is
 /// shown once, on the parent "Select ANSI Encoding" row.
 #[must_use]
 pub fn encoding_rows(state: &MenuState) -> Vec<Row> {
-    state
+    let mut rows: Vec<Row> = state
         .encoding_labels()
         .into_iter()
         .enumerate()
@@ -603,7 +610,14 @@ pub fn encoding_rows(state: &MenuState) -> Vec<Row> {
             check: Some(CheckKind::Check(index == state.checked_encoding)),
             icon: None,
         })
-        .collect()
+        .collect();
+    rows.push(Row::Separator);
+    rows.push(Row::item(
+        IMPORT_MAPPING_LABEL,
+        Action::ImportMapping,
+        Some("context-import.svg"),
+    ));
+    rows
 }
 
 /// The numbered icon the parent "Select ANSI Encoding" row shows.
@@ -729,32 +743,53 @@ impl ToolsMenu {
         let root = imp::create_popup()?;
         let ansi = imp::create_popup()?;
 
-        for (index, row) in encoding_rows(state).into_iter().enumerate() {
-            let Row::Item {
-                label,
-                action,
-                check,
-                icon,
-            } = row
-            else {
-                continue;
-            };
-            let id = CMD_ENCODING_BASE.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
-            let bitmap = icon.and_then(|name| bitmaps.load_asset(name, icon_size));
-            let data = push_row(
-                &mut drawn_rows,
-                &label,
-                check,
-                bitmap,
-                icon_size,
-                MenuRowKind::Item,
-            );
-            if !imp::insert_item(&ansi, id, &label, check, data) {
-                imp::destroy_menu(&ansi);
-                imp::destroy_menu(&root);
-                return None;
+        for row in encoding_rows(state) {
+            match row {
+                Row::Item {
+                    label,
+                    action,
+                    check,
+                    icon,
+                } => {
+                    let id = match action {
+                        Action::SelectEncoding(index) => CMD_ENCODING_BASE
+                            .saturating_add(u32::try_from(index).unwrap_or(u32::MAX)),
+                        Action::ImportMapping => CMD_IMPORT_MAPPING,
+                        _ => continue,
+                    };
+                    let bitmap = icon.and_then(|name| bitmaps.load_asset(name, icon_size));
+                    let data = push_row(
+                        &mut drawn_rows,
+                        &label,
+                        check,
+                        bitmap,
+                        icon_size,
+                        MenuRowKind::Item,
+                    );
+                    if !imp::insert_item(&ansi, id, &label, check, data) {
+                        imp::destroy_menu(&ansi);
+                        imp::destroy_menu(&root);
+                        return None;
+                    }
+                    entries.push((id, action, label));
+                }
+                Row::Separator => {
+                    let data = push_row(
+                        &mut drawn_rows,
+                        "",
+                        None,
+                        None,
+                        icon_size,
+                        MenuRowKind::Separator,
+                    );
+                    if !imp::insert_separator(&ansi, CMD_ANSI_SEPARATOR, data) {
+                        imp::destroy_menu(&ansi);
+                        imp::destroy_menu(&root);
+                        return None;
+                    }
+                }
+                Row::Submenu { .. } => {}
             }
-            entries.push((id, action, label));
         }
 
         for row in tools_rows(state) {
@@ -2341,9 +2376,10 @@ mod tests {
     #[test]
     fn every_encoding_row_has_a_check_and_no_submenu() {
         let state = MenuState::default();
+        let labels = state.encoding_labels();
         let rows = encoding_rows(&state);
-        assert_eq!(rows.len(), 7);
-        for (index, row) in rows.iter().enumerate() {
+        assert_eq!(rows.len(), labels.len() + 2);
+        for (index, row) in rows.iter().take(labels.len()).enumerate() {
             match row {
                 Row::Item {
                     label,
@@ -2363,6 +2399,44 @@ mod tests {
                 }
             }
         }
+        assert_eq!(rows[labels.len()], Row::Separator);
+        match &rows[labels.len() + 1] {
+            Row::Item {
+                label,
+                action,
+                check,
+                icon,
+            } => {
+                assert_eq!(label, IMPORT_MAPPING_LABEL);
+                assert_eq!(*action, Action::ImportMapping);
+                assert_eq!(*check, None);
+                assert_eq!(*icon, Some("context-import.svg"));
+            }
+            Row::Separator | Row::Submenu { .. } => {
+                panic!("the final encoding submenu row must be the import item");
+            }
+        }
+        assert!(rows.iter().all(|row| !matches!(row, Row::Submenu { .. })));
+    }
+
+    #[test]
+    fn the_encoding_submenu_ends_with_a_separator_and_import() {
+        let rows = encoding_rows(&MenuState::default());
+        let mut reversed = rows.iter().rev();
+        match reversed.next().expect("the import row exists") {
+            Row::Item {
+                label,
+                action: Action::ImportMapping,
+                icon: Some("context-import.svg"),
+                ..
+            } if label == IMPORT_MAPPING_LABEL => {}
+            other => panic!("the final row must be the import item, got {other:?}"),
+        }
+        assert_eq!(reversed.next(), Some(&Row::Separator));
+        assert!(
+            asset_path("context-import.svg").is_some(),
+            "the import row icon exists"
+        );
     }
 
     #[test]
@@ -2421,7 +2495,7 @@ mod tests {
             ..MenuState::default()
         };
         let rows = encoding_rows(&state);
-        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.len(), 11);
         assert_eq!(
             state.checked_label().as_deref(),
             Some("V9"),
@@ -2430,6 +2504,7 @@ mod tests {
         // None of the nine rows carries an icon, the imported one included.
         assert!(
             rows.iter()
+                .take(9)
                 .all(|row| matches!(row, Row::Item { icon: None, .. })),
             "imported encoding rows stay icon-free"
         );
@@ -2448,7 +2523,12 @@ mod tests {
         };
         assert!(state.checked_label().is_none());
         for row in encoding_rows(&state) {
-            if let Row::Item { check, .. } = row {
+            if let Row::Item {
+                action: Action::SelectEncoding(_),
+                check,
+                ..
+            } = row
+            {
                 assert_eq!(check, Some(CheckKind::Check(false)));
             }
         }
@@ -2456,7 +2536,8 @@ mod tests {
 
     #[test]
     fn the_encoding_submenu_is_the_only_submenu_of_encodings() {
-        let rows = tools_rows(&MenuState::default());
+        let state = MenuState::default();
+        let rows = tools_rows(&state);
         let submenu = rows
             .iter()
             .find_map(|row| match row {
@@ -2464,7 +2545,7 @@ mod tests {
                 _ => None,
             })
             .expect("the encoding submenu exists");
-        assert_eq!(submenu.len(), 7);
+        assert_eq!(submenu.len(), state.encoding_labels().len() + 2);
         assert!(
             submenu
                 .iter()
@@ -2474,13 +2555,12 @@ mod tests {
     }
 
     #[test]
-    fn the_encoding_context_menu_has_the_eight_actions_in_order() {
+    fn the_encoding_context_menu_has_the_seven_actions_in_order() {
         let labels: Vec<&str> = EncodingAction::ALL.iter().map(|a| a.label()).collect();
         assert_eq!(
             labels,
             [
                 "Edit",
-                "Import",
                 "Export",
                 "Locate",
                 "Check For Update",
@@ -2489,13 +2569,13 @@ mod tests {
                 "Delete",
             ]
         );
-        for position in 0..8 {
+        for position in 0..7 {
             assert_eq!(
                 EncodingAction::at(position),
                 Some(EncodingAction::ALL[position])
             );
         }
-        assert_eq!(EncodingAction::at(8), None);
+        assert_eq!(EncodingAction::at(7), None);
     }
 
     #[test]
@@ -2588,6 +2668,10 @@ mod tests {
             "the encoding icons are loaded: {}",
             menu.bitmap_count()
         );
+        assert_eq!(
+            menu.action_of(CMD_IMPORT_MAPPING),
+            Some((Action::ImportMapping, String::from(IMPORT_MAPPING_LABEL)))
+        );
         let ids = menu.ids();
         let mut unique = ids.clone();
         unique.sort_unstable();
@@ -2606,9 +2690,10 @@ mod tests {
                 .map(|(index, label)| (index, label.to_owned())),
             Some((2, String::from("V3 (STM & Soumili)")))
         );
-        // The root menu and an out-of-range row are not encoding rows.
+        // The root menu, the separator and the import row are not encoding rows.
         assert!(menu.encoding_at(menu.root(), 2).is_none());
         assert!(menu.encoding_at(menu.ansi_menu(), 7).is_none());
+        assert!(menu.encoding_at(menu.ansi_menu(), 8).is_none());
     }
 
     #[cfg(windows)]
@@ -2644,8 +2729,12 @@ mod tests {
         assert_eq!(unique.len(), ids.len(), "command ids must be distinct");
         assert!(ids.iter().all(|id| *id != 0), "no row may use id zero");
         assert_eq!(
+            menu.action_of(CMD_IMPORT_MAPPING),
+            Some((Action::ImportMapping, String::from(IMPORT_MAPPING_LABEL)))
+        );
+        assert_eq!(
             ids.iter().filter(|id| **id >= CMD_ENCODING_BASE).count(),
-            labels.len()
+            labels.len() + 1
         );
     }
 

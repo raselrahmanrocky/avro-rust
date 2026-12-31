@@ -84,6 +84,7 @@ pub fn menu_label(choice: &MenuChoice) -> Option<String> {
             let labels = settings_file::ansi_encoding_menu_labels();
             labels.get(index)?.clone()
         }
+        Action::ImportMapping => String::from(crate::native_menu::IMPORT_MAPPING_LABEL),
         Action::Toggle(option) => option.dispatch_label().to_owned(),
         Action::Launch(tool) => tool.to_owned(),
         Action::OpenSettings(page) => match page {
@@ -340,14 +341,36 @@ mod tests {
     fn a_context_row_without_a_target_is_dropped() {
         let choice = choice(
             Action::EncodingAction {
-                action: EncodingAction::Import,
+                action: EncodingAction::Delete,
                 index: 0,
             },
-            "Import",
+            "Delete",
             None,
         );
         assert_eq!(context_arguments(&choice), None);
         assert_eq!(ToolsMenuHost::commands_for(&choice), None);
+    }
+
+    #[test]
+    fn the_import_row_requests_mapping_import() {
+        let import_choice = choice(
+            Action::ImportMapping,
+            crate::native_menu::IMPORT_MAPPING_LABEL,
+            None,
+        );
+        assert_eq!(
+            menu_label(&import_choice),
+            Some(String::from("Import Mapping..."))
+        );
+        let Some(ToolsCommand::Menu(label)) = ToolsMenuHost::commands_for(&import_choice) else {
+            panic!("the import row must become a menu command");
+        };
+        let mut options = AvroSettingsState::default();
+        assert_eq!(
+            crate::shell_options::menu_command(&label, &mut options),
+            crate::shell_options::Command::AnsiImport
+        );
+        assert_eq!(options, AvroSettingsState::default());
     }
 
     #[test]

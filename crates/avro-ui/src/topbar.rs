@@ -24,7 +24,9 @@ use crate::topbar_cursor;
 use crate::topbar_hint::{HINT_HIDE_PAUSE_MS, HINT_PAUSE_MS, HintWindow};
 use crate::topbar_position::{self, BarPosition, TopBarSettings};
 use crate::topbar_state::TopBarState;
-use crate::window_mode::WindowModes;
+use crate::window_mode::{
+    ForegroundHook, WindowKeyboardState, WindowModes, apply_state_to_bar, state_from_bar,
+};
 use avro_ipc::{IpcMessage, PipeServer, WindowsProfileKind};
 use slint::{ComponentHandle, PhysicalPosition, SharedString};
 use std::cell::{Cell, RefCell};
@@ -60,6 +62,11 @@ const BAR_SIZE: (u32, u32) = (285, 30);
 /// than repeated as a nested `Box<dyn Fn(&str, &str)>` inside the controller's
 /// field type.
 type LayoutCommands = RefCell<Option<Box<dyn Fn(&str, &str)>>>;
+
+/// The shell handler that applies a restored window state to the shared
+/// options, persists it for the hook and TSF services, and syncs the Windows
+/// input profile.
+type WindowRestore = RefCell<Option<Box<dyn Fn(WindowKeyboardState)>>>;
 
 /// The shared mouse-button dispatcher for the nine bar controls.
 type ControlDispatch = Rc<dyn Fn(&str, bool)>;
@@ -165,6 +172,8 @@ struct TransparencyLoop {
     visible: Rc<Cell<bool>>,
     generation: Rc<Cell<u64>>,
     ipc: Rc<IpcBridge>,
+    options: Rc<RefCell<crate::settings_file::AvroSettingsState>>,
+    window_restore: Rc<WindowRestore>,
 }
 
 /// Shared state of the Named Pipe bridge to the TSF text service.
@@ -271,11 +280,19 @@ fn schedule_transparency_tick(parts: TransparencyLoop, token: u64, delay: Durati
         };
         let now = Instant::now();
         tick_transparency(&ui, &parts.transparency, now);
-        sync_window_mode(&ui, &parts.state, &parts.window_modes);
+        sync_window_mode(
+            &ui,
+            &parts.state,
+            &parts.window_modes,
+            &parts.options,
+            &parts.ipc,
+            &parts.window_restore,
+        );
         sync_locale_from_windows(
             &ui,
             &parts.state,
             &parts.window_modes,
+            &parts.options,
             &parts.locale_follower,
             parts.locale_follow.get(),
             &parts.ipc,
@@ -385,25 +402,95 @@ fn tick_transparency(ui: &AvroTopBar, transparency: &Cell<Transparency>, now: In
     transparency.set(state);
 }
 
-/// Applies the per-window keyboard mode memory when "Keyboard Mode Switching"
-/// is set to "Per Application Window".
+/// Saves the bar's current mode, output, layout and ANSI encoding for the
+/// current foreground window.
+fn remember_window_state(
+    state: &Rc<RefCell<TopBarState>>,
+    options: &Rc<RefCell<crate::settings_file::AvroSettingsState>>,
+    modes: &Rc<RefCell<WindowModes>>,
+) {
+    let snapshot = {
+        let state = state.borrow();
+        let options = options.borrow();
+        state_from_bar(&state, &options.ansi_encoding)
+    };
+    modes.borrow_mut().remember_current(snapshot);
+}
+
+/// Copies a [`TopBarState`] into the Slint properties after a window restore.
+fn push_state_to_ui(ui: &AvroTopBar, state: &TopBarState) {
+    ui.set_is_bangla(state.is_bangla);
+    ui.set_active_layout(SharedString::from(state.active_layout.as_str()));
+    ui.set_output_unicode(state.output_unicode);
+    ui.set_ignore_capslock(state.ignore_capslock);
+}
+
+/// Applies the per-window state when "Keyboard Mode Switching" is set to
+/// "Per Application Window".
+///
+/// The previous foreground window's full state is saved, then the new window's
+/// saved state (or the inherited shared state for a first-seen window) is
+/// applied to the bar and engine state. The shell's restore handler persists
+/// the layout/encoding for the hook and TSF sessions and syncs the Windows
+/// language bar.
 fn sync_window_mode(
     ui: &AvroTopBar,
     state: &Rc<RefCell<TopBarState>>,
     modes: &Rc<RefCell<WindowModes>>,
+    options: &Rc<RefCell<crate::settings_file::AvroSettingsState>>,
+    ipc: &Rc<IpcBridge>,
+    restore: &Rc<WindowRestore>,
 ) {
-    let foreground = crate::window_mode::foreground_app_window();
     if !modes.borrow().is_per_window() {
         return;
     }
-    let current_mode = ui.get_is_bangla();
-    let wanted = modes.borrow_mut().sync(foreground, current_mode);
-    if let Some(wanted) = wanted
-        && wanted != current_mode
-    {
-        ui.set_is_bangla(wanted);
-        state.borrow_mut().is_bangla = wanted;
-        ui.invoke_mode_toggled(wanted);
+    modes.borrow_mut().prune_destroyed();
+    let foreground = crate::window_mode::foreground_app_window();
+    let current = {
+        let state = state.borrow();
+        let options = options.borrow();
+        state_from_bar(&state, &options.ansi_encoding)
+    };
+    let Some(wanted) = modes.borrow_mut().sync(foreground, current.clone()) else {
+        return;
+    };
+    if wanted != current {
+        let bar_changed = {
+            let mut bar_state = state.borrow_mut();
+            apply_state_to_bar(&wanted, &mut bar_state)
+        };
+        let output_changed = current.output_mode != wanted.output_mode;
+        let encoding_changed = current.ansi_encoding != wanted.ansi_encoding;
+        if encoding_changed && !wanted.ansi_encoding.is_empty() {
+            let labels = crate::settings_file::ansi_encoding_menu_labels();
+            if let Some(index) = labels
+                .iter()
+                .position(|label| label.eq_ignore_ascii_case(&wanted.ansi_encoding))
+            {
+                ui.set_ansi_encoding(i32::try_from(index).unwrap_or(0));
+            }
+        }
+        {
+            let mut options = options.borrow_mut();
+            if output_changed {
+                options.output_as_ansi = wanted.output_mode == avro_core::OutputMode::Ansi;
+            }
+            if encoding_changed && !wanted.ansi_encoding.is_empty() {
+                options.ansi_encoding.clone_from(&wanted.ansi_encoding);
+            }
+        }
+        if bar_changed {
+            let snapshot = state.borrow().clone();
+            push_state_to_ui(ui, &snapshot);
+            avro_ipc::publish_keyboard_mode(snapshot.is_bangla);
+        }
+        broadcast_topbar_state(state, ipc);
+    }
+    // Even when two windows share the same logical state, a focus switch
+    // re-syncs the Windows input profile and TSF language bar for the new
+    // foreground window.
+    if let Some(handler) = restore.borrow().as_ref() {
+        handler(wanted);
     }
 }
 
@@ -413,6 +500,7 @@ fn sync_locale_from_windows(
     ui: &AvroTopBar,
     state: &Rc<RefCell<TopBarState>>,
     modes: &Rc<RefCell<WindowModes>>,
+    options: &Rc<RefCell<crate::settings_file::AvroSettingsState>>,
     follower: &Rc<RefCell<LocaleFollower>>,
     enabled: bool,
     ipc: &Rc<IpcBridge>,
@@ -440,7 +528,21 @@ fn sync_locale_from_windows(
         return;
     }
     let foreground = crate::window_mode::foreground_app_window();
-    modes.borrow_mut().remember(foreground, wanted);
+    let mut snapshot = {
+        let state = state.borrow();
+        let options = options.borrow();
+        state_from_bar(&state, &options.ansi_encoding)
+    };
+    snapshot.mode = if wanted {
+        avro_core::dispatch::KeyboardMode::Bangla
+    } else {
+        avro_core::dispatch::KeyboardMode::SysDefault
+    };
+    if foreground != 0 {
+        modes.borrow_mut().remember(foreground, snapshot);
+    } else {
+        modes.borrow_mut().remember_current(snapshot);
+    }
     ui.set_is_bangla(wanted);
     state.borrow_mut().is_bangla = wanted;
     ui.invoke_mode_toggled(wanted);
@@ -955,8 +1057,13 @@ pub struct AvroTopBarController {
     transparency_generation: Rc<Cell<u64>>,
     /// What the X button does: `0` tray, `1` exit, `2` show the exit menu.
     close_button_mode: Rc<Cell<i32>>,
-    /// Per-window keyboard mode memory for the Global output page's scope.
+    /// Per-window keyboard state memory for the Global output page's scope.
     window_modes: Rc<RefCell<WindowModes>>,
+    /// Shell handler that applies a restored window state to options, saves it
+    /// for the hook/TSF sessions and syncs the Windows input profile.
+    window_restore: Rc<WindowRestore>,
+    /// The out-of-context foreground WinEvent hook; dropping it unhooks.
+    _foreground_hook: RefCell<Option<ForegroundHook>>,
     /// Debounces the foreground application's Windows input language and
     /// ignores the settling window after Avro's own switches.
     locale_follower: Rc<RefCell<LocaleFollower>>,
@@ -1044,6 +1151,8 @@ impl AvroTopBarController {
             transparency_generation: Rc::new(Cell::new(0)),
             close_button_mode: Rc::new(Cell::new(2)),
             window_modes: Rc::new(RefCell::new(WindowModes::default())),
+            window_restore: Rc::new(RefCell::new(None)),
+            _foreground_hook: RefCell::new(None),
             locale_follower: Rc::new(RefCell::new(LocaleFollower::default())),
             locale_follow: Rc::new(Cell::new(false)),
             ipc: Rc::new(IpcBridge::default()),
@@ -1058,6 +1167,7 @@ impl AvroTopBarController {
         crate::native_menu::start_asset_preload();
         controller.start_transparency();
         controller.start_idle_trimmer();
+        controller.install_foreground_watcher();
         // The emblem's crMultiDrag cursor is installed on the native window
         // once the backend has created it.
         install_cursor_until_ready(ALPHA_TRIES);
@@ -1082,10 +1192,12 @@ impl AvroTopBarController {
     /// in the foreground.
     fn start_idle_trimmer(&self) {
         let weak = self.ui.as_weak();
+        let window_modes = Rc::clone(&self.window_modes);
         self.idle_trimmer.start(
             slint::TimerMode::Repeated,
             Duration::from_secs(1),
             move || {
+                window_modes.borrow_mut().prune_destroyed();
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
@@ -1108,7 +1220,51 @@ impl AvroTopBarController {
             visible: Rc::clone(&self.transparency_visible),
             generation: Rc::clone(&self.transparency_generation),
             ipc: Rc::clone(&self.ipc),
+            options: Rc::clone(&self.options),
+            window_restore: Rc::clone(&self.window_restore),
         }
+    }
+
+    /// Installs the out-of-context `EVENT_SYSTEM_FOREGROUND` WinEvent hook.
+    ///
+    /// Focus switches between application windows schedule the same full-state
+    /// sync the visible timer runs, so the target window's mode/output/layout
+    /// is restored even while the bar is hidden in the tray.
+    fn install_foreground_watcher(&self) {
+        if self._foreground_hook.borrow().is_some() {
+            return;
+        }
+        let parts = self.loop_parts();
+        let hook = crate::window_mode::install_foreground_hook(move |_window| {
+            let parts = parts.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                let Some(ui) = parts.ui_weak.upgrade() else {
+                    return;
+                };
+                sync_window_mode(
+                    &ui,
+                    &parts.state,
+                    &parts.window_modes,
+                    &parts.options,
+                    &parts.ipc,
+                    &parts.window_restore,
+                );
+            });
+        });
+        *self._foreground_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Binds the shell handler that applies a restored window state.
+    pub fn bind_window_state_restore<F>(&self, handler: F)
+    where
+        F: Fn(WindowKeyboardState) + 'static,
+    {
+        *self.window_restore.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Saves the current bar state for the current foreground target window.
+    fn remember_current_state(&self) {
+        remember_window_state(&self.state, &self.options, &self.window_modes);
     }
 
     /// Shows the loop and schedules its next wake.
@@ -1288,9 +1444,18 @@ impl AvroTopBarController {
                 };
                 if changed {
                     let foreground = crate::window_mode::foreground_app_window();
-                    self.window_modes
-                        .borrow_mut()
-                        .remember(foreground, is_bangla);
+                    let snapshot = {
+                        let state = self.state.borrow();
+                        let options = self.options.borrow();
+                        state_from_bar(&state, &options.ansi_encoding)
+                    };
+                    if foreground != 0 {
+                        self.window_modes
+                            .borrow_mut()
+                            .remember(foreground, snapshot);
+                    } else {
+                        self.window_modes.borrow_mut().remember_current(snapshot);
+                    }
                     avro_ipc::publish_keyboard_mode(is_bangla);
                     self.push_state();
                     if layout_changed {
@@ -1719,6 +1884,7 @@ impl AvroTopBarController {
         }
         *self.options.borrow_mut() = options.clone();
         crate::shell_options::apply_to_bar(options, self);
+        self.remember_current_state();
         self.broadcast_engine_state();
     }
 
@@ -1745,12 +1911,14 @@ impl AvroTopBarController {
         let now = !self.ui.get_is_bangla();
         self.ui.set_is_bangla(now);
         self.state.borrow_mut().is_bangla = now;
+        self.remember_current_state();
         self.ui.invoke_mode_toggled(now);
     }
 
     /// Selects a layout by its menu label and notifies the session.
     pub fn select_layout(&self, label: &str) {
         if self.state.borrow_mut().select_layout(label) {
+            self.remember_current_state();
             self.push_state();
             self.ui.invoke_layout_selected(SharedString::from(label));
         }
@@ -1884,23 +2052,32 @@ impl AvroTopBarController {
     {
         let state = Rc::clone(&self.state);
         let ipc = Rc::clone(&self.ipc);
+        let modes = Rc::clone(&self.window_modes);
+        let options = Rc::clone(&self.options);
         self.ui.on_mode_toggled(move |is_bangla| {
             state.borrow_mut().is_bangla = is_bangla;
+            remember_window_state(&state, &options, &modes);
             avro_ipc::publish_keyboard_mode(is_bangla);
             broadcast_topbar_state(&state, &ipc);
             on_mode_toggle(is_bangla);
         });
         let state = Rc::clone(&self.state);
         let ipc = Rc::clone(&self.ipc);
+        let modes = Rc::clone(&self.window_modes);
+        let options = Rc::clone(&self.options);
         self.ui.on_layout_selected(move |label| {
             state.borrow_mut().select_layout(label.as_str());
+            remember_window_state(&state, &options, &modes);
             broadcast_topbar_state(&state, &ipc);
             on_layout_select(label.to_string());
         });
         let state = Rc::clone(&self.state);
         let ipc = Rc::clone(&self.ipc);
+        let modes = Rc::clone(&self.window_modes);
+        let options = Rc::clone(&self.options);
         self.ui.on_output_mode_changed(move |unicode| {
             state.borrow_mut().set_output_unicode(unicode);
+            remember_window_state(&state, &options, &modes);
             broadcast_topbar_state(&state, &ipc);
             on_output_change(unicode);
         });
@@ -1967,6 +2144,7 @@ impl AvroTopBarController {
     /// Shows or hides the Bengali mode in the bar.
     pub fn set_bangla_mode(&self, is_bangla: bool) {
         self.state.borrow_mut().is_bangla = is_bangla;
+        self.remember_current_state();
         self.push_state();
         self.broadcast_engine_state();
     }

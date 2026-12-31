@@ -51,6 +51,7 @@ mod studio_fixed;
 mod studio_phonetic;
 pub mod suggestion;
 mod typing;
+pub mod window_state;
 
 pub use avro_layout::{LayoutError, LayoutId, TypingStyle};
 // The engine's dependency graph (plan §3.2) is part of its public surface, so
@@ -74,6 +75,7 @@ pub use studio_fixed::StudioFixedEngine;
 pub use studio_phonetic::StudioPhoneticTranslator;
 pub use suggestion::{Candidate, Origin, Suggestion, SuggestionOptions};
 pub use typing::{AnsiMapping, TRACK_LEN, TypingSettings};
+pub use window_state::{WindowKeyboardState, WindowStateManager};
 
 /// How committed text is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -106,6 +106,7 @@ impl Shell {
         shell.refresh_ansi_encoding_menu();
         shell.bind_shell_callbacks();
         shell.bind_session_callbacks();
+        shell.bind_window_state_restore();
         if desktop {
             shell.bar.start_ipc_sync();
         }
@@ -745,6 +746,71 @@ impl Shell {
                 save(path.as_deref(), &options);
             },
         );
+    }
+
+    /// Connects the Top Bar's foreground-window restore to the shared options,
+    /// the hook/TSF settings file and the Windows input profile.
+    fn bind_window_state_restore(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.bar.bind_window_state_restore(move |state| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            shell.apply_restored_window_state(&state);
+        });
+    }
+
+    /// Applies a state restored for a newly focused application window.
+    ///
+    /// The output mode and ANSI encoding are written into the options and
+    /// persisted when they changed, the layout is saved so the hook and TSF
+    /// sessions reload it through the configuration version, and the Windows
+    /// input profile is synchronized when automatic locale switching is on.
+    fn apply_restored_window_state(&self, window: &crate::window_mode::WindowKeyboardState) {
+        let mut options = self.options();
+        let mut options_changed = false;
+        let output_as_ansi = window.output_mode == avro_core::OutputMode::Ansi;
+        if options.output_as_ansi != output_as_ansi {
+            options.output_as_ansi = output_as_ansi;
+            options_changed = true;
+        }
+        if !window.ansi_encoding.is_empty()
+            && !options
+                .ansi_encoding
+                .eq_ignore_ascii_case(&window.ansi_encoding)
+        {
+            let labels = settings_file::ansi_encoding_menu_labels();
+            if let Some(index) = labels
+                .iter()
+                .position(|label| label.eq_ignore_ascii_case(&window.ansi_encoding))
+            {
+                self.bar
+                    .window()
+                    .set_ansi_encoding(i32::try_from(index).unwrap_or(0));
+            }
+            options.ansi_encoding.clone_from(&window.ansi_encoding);
+            options_changed = true;
+        }
+        if options_changed {
+            self.apply_options_state(&options);
+            save(self.path.as_deref(), &options);
+        }
+        if let Some(path) = self.path.as_deref()
+            && let Some(entry) = crate::layouts::find_by_label(&window.layout_name)
+        {
+            let name = if entry.slug == avro_core::dispatch::PHONETIC_LAYOUT_ID {
+                String::from("Avro Phonetic")
+            } else {
+                entry.label.clone()
+            };
+            let saved = settings_file::load_layout(path);
+            if saved.id != entry.slug || saved.name != name {
+                if let Err(error) = settings_file::save_layout(path, &entry.slug, &name) {
+                    eprintln!("Layout was not saved to {}: {error}", path.display());
+                }
+            }
+        }
+        self.sync_windows_profile();
     }
 }
 

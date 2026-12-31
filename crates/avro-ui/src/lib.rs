@@ -200,7 +200,6 @@ pub mod hook_candidates;
 
 /// Per-window keyboard mode memory when "Keyboard Mode Switching" is per
 /// application window.
-#[cfg(any(feature = "topbar", feature = "settings-file"))]
 pub mod window_mode;
 
 /// A running Top Bar with the Options dialog attached (`docs/DECISIONS.md`
