@@ -482,7 +482,11 @@ mod imp {
             }
             WM_NCHITTEST => {
                 let (x, y) = screen_point_from_lparam(lparam);
-                if draggable_zone_at_screen(window, x, y).is_some() {
+                // Only the non-control gaps use the native caption drag. The
+                // emblem stays in the client area so Slint's touch area receives
+                // hover and press, which drives its over/down plates, its hint
+                // and the drag callbacks that move the bar.
+                if draggable_zone_at_screen(window, x, y) == Some(false) {
                     return HTCAPTION as isize;
                 }
             }
@@ -507,9 +511,9 @@ mod imp {
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
                 let (x, y) = screen_point_from_lparam(lparam);
-                if let Some(emblem) = draggable_zone_at_screen(window, x, y) {
-                    start_gesture(window, emblem, x, y);
-                    notify(NativeDragEvent::Press { emblem });
+                if draggable_zone_at_screen(window, x, y) == Some(false) {
+                    start_gesture(window, false, x, y);
+                    notify(NativeDragEvent::Press { emblem: false });
                     let forward = if message == WM_NCLBUTTONDBLCLK {
                         WM_NCLBUTTONDOWN
                     } else {

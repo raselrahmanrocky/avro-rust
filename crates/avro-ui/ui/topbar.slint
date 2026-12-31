@@ -779,7 +779,9 @@ export component AvroTopBar inherits Window {
     // The emblem. It is the only control that drags the bar, and a click that
     // did not move opens the main menu, exactly as the original does. Its
     // `crMultiDrag` cursor is set on the native window (`topbar_cursor.rs`);
-    // every other control keeps the desktop's default arrow.
+    // every other control keeps the desktop's default arrow. The emblem stays
+    // in the client hit-test so this touch area sees its hover and press, and
+    // the drag runs through the callbacks below while the pressed plate shows.
     //
     // The controls are drawn and touched from the model, one element each: a
     // repeater over `root.controls`, never a hard-coded position. The artwork
@@ -793,8 +795,10 @@ export component AvroTopBar inherits Window {
         background: transparent;
 
         // The over and down plates sit under the icon while the pointer is over
-        // the control or the control is pressed.
-        if control.has-plates && !root.native-menu-open && ta.has-hover: Image {
+        // the control or the control is pressed. The pressed plate does not
+        // depend on hover so a drag that leaves the control keeps its active
+        // look until the button is released.
+        if control.has-plates && !root.native-menu-open && (ta.has-hover || ta.pressed): Image {
             width: 100%;
             height: 100%;
             source: ta.pressed ? control.down-picture : control.over-picture;
