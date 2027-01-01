@@ -23,10 +23,12 @@
 //! prefixes broad, which is why weights decide the order: a word the other
 //! keyboard ranked as common comes before an unranked one.
 //!
+//! A fixed layout types Bengali script, so [`suggest_fixed`] searches the
+//! non-phonetic word list (`data/bangla-fixed-words.tsv`) by Bengali prefix
+//! instead.
+//!
 //! Not here yet: the user dictionary (loaded once at activation, per the plan's
-//! no-I/O-on-the-key-path rule), autocorrect, and any ranking — [`upodesh`]
-//! returns an unordered match set, so sorting is the only ordering this crate
-//! can honestly give.
+//! no-I/O-on-the-key-path rule) and autocorrect.
 //!
 //! [`upodesh`]: https://github.com/OpenBangla/upodesh
 
@@ -234,6 +236,105 @@ pub fn suggest(prefix: &str) -> Vec<String> {
     found.into_iter().map(ToOwned::to_owned).collect()
 }
 
+/// The fixed-layout word list: Bengali words with a common-word weight.
+///
+/// The data is the non-phonetic dictionary the user exported from Avro
+/// Keyboard (`data/bangla-fixed-words.tsv`), one `word<TAB>weight` row per
+/// line, sorted by word so a prefix lookup is one binary search. The weight
+/// carries the exported common-word ranking; default zero sorts last.
+const FIXED_WORD_DATA: &str = include_str!("../data/bangla-fixed-words.tsv");
+
+/// The line of a fixed-layout row without its line ending.
+fn fixed_line_at(start: usize) -> &'static str {
+    let rest = &FIXED_WORD_DATA[start..];
+    let end = rest.find('\n').unwrap_or(rest.len());
+    let line = &rest[..end];
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// The Bengali word of a fixed-layout row.
+fn fixed_row_word(row: u64) -> &'static str {
+    let line = fixed_line_at(row_start(row));
+    line.get(..row_key_len(row)).unwrap_or("")
+}
+
+/// The common-word weight of a fixed-layout row.
+fn fixed_row_weight(row: u64) -> u16 {
+    row_weight(row)
+}
+
+/// The fixed-layout word index, built once per process.
+fn fixed_words() -> &'static [u64] {
+    static FIXED: OnceLock<Vec<u64>> = OnceLock::new();
+    FIXED.get_or_init(|| {
+        let mut rows = Vec::with_capacity(FIXED_WORD_DATA.len() / 16 + 1);
+        let mut offset = 0usize;
+        for chunk in FIXED_WORD_DATA.split_inclusive('\n') {
+            let start = offset;
+            offset += chunk.len();
+            let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let Ok(start) = u32::try_from(start) else {
+                continue;
+            };
+            let mut parts = line.split('\t');
+            let Some(word) = parts.next() else {
+                continue;
+            };
+            let Some(weight) = parts.next().and_then(|weight| weight.parse::<u16>().ok()) else {
+                continue;
+            };
+            let Ok(key_len) = u8::try_from(word.len()) else {
+                continue;
+            };
+            rows.push(pack_row(start, key_len, weight));
+        }
+        rows.sort_unstable_by(|&left, &right| fixed_row_word(left).cmp(fixed_row_word(right)));
+        rows
+    })
+}
+
+/// Every fixed-layout dictionary word that starts with `prefix`, best first.
+///
+/// The input is Bengali text typed with a fixed layout (`আম`), not roman keys.
+/// An exact word comes first, then the common-word weight, then the shorter
+/// word, so typing `আম` offers `আম`, `আমার`, `আমাদের` before rare long words.
+///
+/// ```
+/// assert!(avro_dict::suggest_fixed("আম").iter().any(|word| word == "আমার"));
+/// ```
+#[must_use]
+pub fn suggest_fixed(prefix: &str) -> Vec<String> {
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    let rows = fixed_words();
+    let start = rows.partition_point(|&row| fixed_row_word(row) < prefix);
+    let rank = |row: &u64| {
+        let word = fixed_row_word(*row);
+        (
+            word != prefix,
+            Reverse(fixed_row_weight(*row)),
+            word.chars().count(),
+            word,
+        )
+    };
+    let mut hits: Vec<u64> = rows[start..]
+        .iter()
+        .take_while(|&&row| fixed_row_word(row).starts_with(prefix))
+        .copied()
+        .collect();
+    if hits.len() > KEEP_LIMIT {
+        hits.select_nth_unstable_by_key(KEEP_LIMIT, rank);
+        hits.truncate(KEEP_LIMIT);
+    }
+    hits.sort_unstable_by_key(rank);
+    hits.into_iter()
+        .take(WORD_LIMIT)
+        .map(|row| fixed_row_word(row).to_owned())
+        .collect()
+}
+
 /// The roman endings that take a Bengali suffix, longest first, with the
 /// base of `word` still attached to each.
 ///
@@ -328,6 +429,21 @@ mod tests {
     #[test]
     fn a_phonetic_prefix_finds_its_word() {
         assert!(suggest("shadhinota").iter().any(|word| word == "স্বাধীনতা"));
+    }
+
+    #[test]
+    fn a_bengali_prefix_finds_fixed_layout_words() {
+        let words = suggest_fixed("আম");
+        assert!(words.iter().any(|word| word == "আমার"), "{words:?}");
+        assert!(words.iter().all(|word| word.starts_with("আম")));
+        assert_eq!(words[0], "আম", "an exact word comes first");
+    }
+
+    #[test]
+    fn a_fixed_prefix_ranks_common_words_before_rare_ones() {
+        let words = suggest_fixed("ক");
+        assert_eq!(words[0], "করতে", "{words:?}");
+        assert!(suggest_fixed("").is_empty());
     }
 
     #[test]

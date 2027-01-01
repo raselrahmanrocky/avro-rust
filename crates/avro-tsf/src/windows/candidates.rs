@@ -63,6 +63,9 @@ use super::service::State;
 
 /// Identifies the reposition timer inside the popup window.
 const TIMER_REPOSITION: usize = 1;
+/// Fires after the mouse-down message (and its button-up) leaves the queue,
+/// so a row commit never injects input while the button is still down.
+const TIMER_COMMIT: usize = 2;
 /// How often the anchor is re-probed while the list is up, in milliseconds.
 const REPOSITION_MS: u32 = 200;
 /// The gap between the caret's line and the card, in logical pixels.
@@ -995,6 +998,8 @@ struct WindowData {
     scale: f32,
     painted_available: Option<u32>,
     placed: Option<(i32, i32)>,
+    /// The global row a click chose, committed on the next idle timer tick.
+    pending_click: Option<usize>,
 }
 
 impl WindowData {
@@ -1019,6 +1024,7 @@ impl WindowData {
             scale: 1.0,
             painted_available: None,
             placed: None,
+            pending_click: None,
         }
     }
 
@@ -1278,6 +1284,18 @@ unsafe extern "system" fn window_proc(
         // A click on the card must never take the focus from the document.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
+            if wparam.0 == TIMER_COMMIT {
+                if !pointer.is_null() {
+                    // SAFETY: as above.
+                    let data = unsafe { &mut *pointer.cast_mut() };
+                    if let Some(index) = data.pending_click.take() {
+                        // SAFETY: the popup window is live on this thread.
+                        let _ = unsafe { KillTimer(Some(hwnd), TIMER_COMMIT) };
+                        super::service::click_candidate(&data.service, data.id, index);
+                    }
+                }
+                return LRESULT(0);
+            }
             if !pointer.is_null() {
                 // SAFETY: as above.
                 unsafe { follow_caret(hwnd, pointer.cast_mut()) }
@@ -1354,7 +1372,9 @@ unsafe extern "system" fn window_proc(
                     }
                     Some(HitTarget::Row(row)) => {
                         if let Some(index) = data.view.global_for_slot(row) {
-                            super::service::click_candidate(&data.service, data.id, index);
+                            data.pending_click = Some(index);
+                            // SAFETY: the popup window is live on this thread.
+                            let _ = unsafe { SetTimer(Some(hwnd), TIMER_COMMIT, 10, None) };
                         }
                     }
                     None => {}
@@ -1621,6 +1641,7 @@ impl SuggestionWindow {
         // SAFETY: the window is live.
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_REPOSITION);
+            let _ = KillTimer(Some(hwnd), TIMER_COMMIT);
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         if let Some(data) = self.block_mut() {
@@ -1630,6 +1651,7 @@ impl SuggestionWindow {
             data.timer = false;
             data.tracking = false;
             data.wheel = 0;
+            data.pending_click = None;
             data.view.clear();
             data.popup = RenderedPopup::default();
             data.placed = None;

@@ -27,7 +27,8 @@ use super::service::{
     TextService, auto_pick_word, caret_outside, chosen_space_word, commit_and_dismiss, commit_plan,
     committed_word_units, empty_replacement_buffer, empty_state_for_tests, fixed_boundary_key,
     fixed_test_claims_key, is_caret_key, is_dead_key_position, is_neutral_ascii_symbol,
-    modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag, variant_from_langid,
+    is_plain_ctrl_chord, is_unassigned_key, modifier_bits, preview_replacement, shortcut_allowed,
+    variant_from_flag, variant_from_langid,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject, LANGID};
 use crate::key::{self, KeyboardState};
@@ -1660,8 +1661,9 @@ fn a_fixed_layout_claims_the_keys_that_start_or_end_its_word() {
     ] {
         assert!(fixed_test_claims_key(vk, 0, plain), "{vk:#x}");
     }
-    // The word buffer ends on a caret key, plain Tab and a host navigation key
-    // even though those keys belong to the application.
+    // Caret keys, Delete, Home/End and Tab still end the fixed word state, but
+    // they belong to the host: the test phase must not claim them, or TSF
+    // swallows them when OnKeyDown answers FALSE.
     for vk in [
         VK_LEFT.0 as u32,
         VK_DELETE.0 as u32,
@@ -1669,7 +1671,7 @@ fn a_fixed_layout_claims_the_keys_that_start_or_end_its_word() {
         0x23,
         VK_TAB.0 as u32,
     ] {
-        assert!(fixed_test_claims_key(vk, 0, plain), "{vk:#x}");
+        assert!(!fixed_test_claims_key(vk, 0, plain), "{vk:#x}");
         assert!(fixed_boundary_key(vk, plain), "{vk:#x}");
     }
     assert!(is_caret_key(VK_PRIOR.0 as u32));
@@ -1691,4 +1693,195 @@ fn a_fixed_layout_claims_the_keys_that_start_or_end_its_word() {
         VK_TAB.0 as u32,
         KeyboardState { alt: true, ..plain }
     ));
+
+    // An unassigned placeholder key (0xE8) is not a boundary: it must not end
+    // the fixed word or clear the candidate card.
+    assert!(!fixed_test_claims_key(0xE8, 0, plain));
+    assert!(!fixed_boundary_key(0xE8, plain));
+    assert!(is_unassigned_key(0xE8));
+    assert!(!is_unassigned_key(b'A' as u32));
+
+    // A plain Ctrl chord is the application's, including Ctrl+Backspace,
+    // Ctrl+A/C/V/X/Z and every other Ctrl shortcut. Claiming one here and then
+    // answering FALSE in OnKeyDown is what swallowed the key with no edit.
+    for vk in [
+        VK_BACK.0 as u32,
+        b'A' as u32,
+        b'C' as u32,
+        b'V' as u32,
+        b'X' as u32,
+        b'Z' as u32,
+        0x09,
+        0x25,
+        0x27,
+    ] {
+        assert!(!fixed_test_claims_key(vk, 0x0002, plain), "Ctrl+{vk:#x}");
+        assert!(
+            !fixed_test_claims_key(vk, 0x0002 | 0x0001, plain),
+            "Ctrl+Shift+{vk:#x}"
+        );
+    }
+    // Ctrl+Alt is AltGr, which a layout maps to text and must still claim.
+    assert!(fixed_test_claims_key(b'A' as u32, 0x0002 | 0x0004, plain));
+    assert!(fixed_test_claims_key(b'C' as u32, 0x0002 | 0x0004, plain));
+}
+
+#[test]
+fn test_ctrl_backspace_is_passthrough_in_fixed_layouts() {
+    let ctrl = KeyboardState {
+        ctrl: true,
+        ..KeyboardState::default()
+    };
+    let altgr = KeyboardState {
+        ctrl: true,
+        alt: true,
+        ..KeyboardState::default()
+    };
+    let win_ctrl = KeyboardState {
+        ctrl: true,
+        win: true,
+        ..KeyboardState::default()
+    };
+    // Plain Ctrl is a shortcut; AltGr and Win+Ctrl are not plain Ctrl chords.
+    assert!(is_plain_ctrl_chord(ctrl));
+    assert!(!is_plain_ctrl_chord(altgr));
+    assert!(!is_plain_ctrl_chord(win_ctrl));
+    assert!(!is_plain_ctrl_chord(KeyboardState::default()));
+
+    // Ctrl+Backspace must never be claimed by the fixed-layout test phase and
+    // must never be claimed by the down phase; the host performs its native
+    // delete-word and no `\x7f` character is synthesized.
+    let back = VK_BACK.0 as u32;
+    assert!(!fixed_test_claims_key(back, 0x0002, ctrl));
+    assert!(!fixed_test_claims_key(back, 0x0002 | 0x0001, ctrl));
+    // The fixed-layout down phase returns on the plain-Ctrl check before
+    // `shortcut_allowed` is consulted; `shortcut_allowed` itself keeps
+    // permitting Ctrl+Backspace only for the phonetic composition cancel.
+    assert!(shortcut_allowed(back, 0x0002));
+    // The engine itself ignores a plain-Ctrl event: no edit, no box glyph.
+    for vk in [
+        back,
+        b'A' as u32,
+        b'C' as u32,
+        b'V' as u32,
+        b'X' as u32,
+        b'Z' as u32,
+    ] {
+        assert!(!fixed_test_claims_key(vk, 0x0002, ctrl), "{vk:#x}");
+    }
+}
+
+#[test]
+fn test_ctrl_a_c_v_passthrough() {
+    let plain = KeyboardState::default();
+    let ctrl = KeyboardState {
+        ctrl: true,
+        ..plain
+    };
+    for vk in [
+        b'A' as u32,
+        b'C' as u32,
+        b'V' as u32,
+        b'X' as u32,
+        b'Z' as u32,
+    ] {
+        assert!(is_plain_ctrl_chord(ctrl), "Ctrl+{vk:#x}");
+        assert!(
+            !fixed_test_claims_key(vk, 0x0002, ctrl),
+            "Ctrl+{vk:#x} must pass through the test phase"
+        );
+        assert!(
+            !shortcut_allowed(vk, 0x0002),
+            "Ctrl+{vk:#x} must pass through the down phase"
+        );
+        // AltGr (Ctrl+Alt) is still layout text, not a plain Ctrl chord.
+        let altgr = KeyboardState {
+            ctrl: true,
+            alt: true,
+            ..plain
+        };
+        assert!(!is_plain_ctrl_chord(altgr));
+    }
+}
+
+#[test]
+fn test_fixed_layout_suggestions_in_both_unicode_and_ansi() {
+    // The core engine must offer fixed-layout dictionary suggestions for a
+    // typed Bengali prefix in BOTH output modes, and the session must return
+    // the list in both as well.
+    use avro_core::dispatch::KeyboardMode;
+    use avro_core::{KeyEvent, OutputMode, Phase, Session, SuggestionOptions};
+    let document = include_str!("../../../../tests/fixtures/studio/bijoy-layout.json");
+    for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+        let layout = avro_core::layout::load_json(document.as_bytes()).expect("Bijoy layout");
+        let mut session = Session::new(layout).expect("fixed layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session.set_mode(mode);
+        // `Shift+KeyF` is `অ`, a following bare `KeyF` composes it into `আ`,
+        // and `KeyM` is `ম`, so the three keys spell `আম` in Bijoy.
+        for (vk, shift) in [
+            (b'F' as u32, true),
+            (b'F' as u32, false),
+            (b'M' as u32, false),
+        ] {
+            let event = KeyEvent {
+                vk,
+                ch: None,
+                modifiers: avro_core::Modifiers {
+                    shift,
+                    ..avro_core::Modifiers::default()
+                },
+                phase: Phase::Down,
+            };
+            let _ = session.key(event);
+        }
+        let list = session
+            .suggestion(&SuggestionOptions::default())
+            .expect("fixed suggestions in both output modes");
+        let texts: Vec<String> = list.texts().map(str::to_owned).collect();
+        assert!(
+            list.candidates().len() > 1,
+            "{mode:?}: expected several suggestions, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|word| word == "আমার"),
+            "{mode:?}: `আমার` must be offered, got {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn test_no_stray_backspaces_during_normal_typing() {
+    // In Unicode mode, fixed-layout typing is append-only: every key of
+    // `বাংলা` (and `আম`) must arrive as an insertion with `erase == 0`, so web
+    // inputs never see the hook synthesize backspaces mid-word.
+    use avro_core::dispatch::KeyboardMode;
+    use avro_core::{KeyEvent, Modifiers, OutputMode, Phase, Session};
+    let document = include_str!("../../../../tests/fixtures/studio/bijoy-layout.json");
+    let layout = avro_core::layout::load_json(document.as_bytes()).expect("Bijoy layout");
+    let mut session = Session::new(layout).expect("fixed layout opens");
+    session.set_keyboard_mode(KeyboardMode::Bangla);
+    session.set_mode(OutputMode::Unicode);
+    let mut text = String::new();
+    for (vk, shift) in [
+        (b'H' as u32, false),
+        (b'F' as u32, false),
+        (b'Q' as u32, true),
+        (b'V' as u32, true),
+        (b'F' as u32, false),
+    ] {
+        let event = KeyEvent {
+            vk,
+            ch: None,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            phase: Phase::Down,
+        };
+        let edit = session.key(event);
+        assert_eq!(edit.erase, 0, "normal Unicode typing must not erase");
+        text.push_str(&edit.insert);
+    }
+    assert_eq!(text, "বাংলা");
 }

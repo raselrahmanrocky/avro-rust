@@ -97,6 +97,7 @@ pub(crate) const Z_PHALA: &str = "\u{09CD}\u{09AF}";
 pub(crate) const VK_BACK: u32 = 0x08;
 pub(crate) const VK_TAB: u32 = 0x09;
 pub(crate) const VK_RETURN: u32 = 0x0D;
+pub(crate) const VK_ESCAPE: u32 = 0x1B;
 pub(crate) const VK_SPACE: u32 = 0x20;
 
 /// The user settings both engines read.

@@ -82,6 +82,18 @@ pub fn is_modified_shortcut(modifiers: Modifiers) -> bool {
     modifiers.ctrl || modifiers.alt || modifiers.win
 }
 
+/// Whether the held modifiers make a plain Ctrl chord: Ctrl without Alt (AltGr
+/// is Ctrl+Alt) and without the Windows key.
+///
+/// Such a chord is an application shortcut (`Ctrl+A`, `Ctrl+C`, `Ctrl+V`,
+/// `Ctrl+Backspace`, …). The hook must pass it through untouched: never route
+/// it to layout conversion, never swallow it and never inject a character
+/// event for it.
+#[must_use]
+pub fn is_plain_ctrl_chord(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && !modifiers.alt && !modifiers.win
+}
+
 /// Whether `vk` is claimed by a configured global hotkey.
 ///
 /// `binding` is a hotkey string in the settings format (`F9`, `CTRL+ALT+L`);

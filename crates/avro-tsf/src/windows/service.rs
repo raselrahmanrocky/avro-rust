@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{
+    AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering as AtomicOrdering,
+};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,7 +44,7 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo,
+    GetGUIThreadInfo, SetForegroundWindow,
 };
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement, w};
 
@@ -132,11 +134,56 @@ pub(crate) fn fixed_boundary_key(vk: u32, keyboard: KeyboardState) -> bool {
 }
 
 /// Whether the fixed-layout test phase claims a key.
-pub(crate) fn fixed_test_claims_key(vk: u32, modifiers: u32, keyboard: KeyboardState) -> bool {
+///
+/// Boundary and navigation keys are never claimed here. If the test phase
+/// claims a key that `OnKeyDown` later refuses, TSF eats the key with no edit
+/// behind it, which is what froze arrows, Tab and Space in fixed layouts.
+pub(crate) fn fixed_test_claims_key(vk: u32, modifiers: u32, _keyboard: KeyboardState) -> bool {
     if modifiers & 0x0006 == 0x0006 && vk == u32::from(b'B') {
         return false;
     }
-    fixed_boundary_key(vk, keyboard) || shortcut_allowed(vk, modifiers)
+    // Ctrl is not AltGr. Every Ctrl chord that is not an application shortcut
+    // (`Ctrl+Backspace`) is the only exception `shortcut_allowed` keeps, and a
+    // fixed layout must not claim it in the test phase: `OnKeyDown` only erases
+    // the engine's word when one is in progress and otherwise hands the key
+    // back, and claiming a key the down phase then refuses is what eats it.
+    if modifiers & 0x0002 != 0 && modifiers & 0x0004 == 0 {
+        return false;
+    }
+    shortcut_allowed(vk, modifiers)
+}
+
+/// Whether a virtual key is unassigned and must never end a fixed-layout word.
+///
+/// Windows can deliver placeholder key events (for example `0xE8`) with no
+/// real key behind them. They are not text, navigation or a shortcut, so the
+/// fixed shell passes them through without clearing the word or the card.
+pub(crate) fn is_unassigned_key(vk: u32) -> bool {
+    matches!(vk, 0x00 | 0xE8)
+}
+
+/// Whether a key event is a plain Ctrl shortcut: Ctrl held, Alt (AltGr's other
+/// half) not held, and the Windows key not held.
+///
+/// Such a chord belongs to the host application (`Ctrl+A`, `Ctrl+C`, `Ctrl+V`,
+/// `Ctrl+Backspace`, …). TSF must never route it to layout conversion, inject a
+/// character for it, or claim it.
+pub(crate) fn is_plain_ctrl_chord(keyboard: KeyboardState) -> bool {
+    keyboard.ctrl && !keyboard.alt && !keyboard.win
+}
+
+/// Whether the key is a modifier that must never end a fixed-layout word.
+fn is_modifier_key(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x10 // Shift
+            | 0x11 // Control
+            | 0x12 // Alt
+            | 0x14 // Caps Lock
+            | 0x5B // Left Windows
+            | 0x5C // Right Windows
+            | 0xA0..=0xA5 // left/right Shift, Control, Alt
+    )
 }
 
 /// The keys a layout maps to text, which are the keys an IME may claim.
@@ -1871,6 +1918,31 @@ impl EventSink {
             .is_some_and(|context| context.suggestion.is_some())
     }
 
+    /// Ends the fixed-layout word in memory when a key that belongs to the
+    /// host arrives. The document keeps the typed word; the engine and the
+    /// candidate card forget it.
+    fn dismiss_fixed_for_key(&self, id: usize, vk: u32, keyboard: KeyboardState) {
+        let mut state = lock(&self.state);
+        if let Some(context) = state.contexts.get_mut(&id) {
+            let event = key::event(vk, None, keyboard, Phase::Down);
+            let _ = context.session.key(event);
+            // Modified shortcuts can be ignored by the engine; make sure the
+            // fixed word still cannot leak into the next typing run.
+            if context
+                .session
+                .fixed_word()
+                .is_some_and(|word| !word.is_empty())
+            {
+                context.session.reset();
+            }
+            context.pending_punctuation = None;
+            context.suggestion = None;
+            context.suggestion_moved = false;
+            context.previewed = None;
+        }
+        state.candidates.hide_for(id);
+    }
+
     /// The row the user explicitly moved to, which Space commits.
     ///
     /// Without an arrow move the tables still decide the word, so a fresh
@@ -1958,7 +2030,12 @@ impl EventSink {
                 }
                 suggestion.selected_text().map(str::to_owned)
             };
-            let keys = context_state.session.keys().map(str::to_owned);
+            let keys = context_state.session.keys().map(str::to_owned).or_else(|| {
+                context_state
+                    .session
+                    .fixed_word()
+                    .filter(|word| !word.is_empty())
+            });
             (selected, keys)
         };
         let Some(text) = selected else {
@@ -2057,7 +2134,16 @@ impl EventSink {
             let context = state.contexts.get(&id);
             let tables = state.store.tables();
             let suggestion = context.and_then(|context| {
-                if context.composition_units == 0 {
+                // The phonetic engine keeps its list in the composition. A fixed
+                // layout has no composition: its typed Bengali word lives in
+                // the engine buffer, so the list is built while that is non-empty.
+                if context.composition_units == 0
+                    && (context.session.is_phonetic()
+                        || context
+                            .session
+                            .fixed_word()
+                            .is_none_or(|word| word.is_empty()))
+                {
                     return None;
                 }
                 context.session.suggestion(&SuggestionOptions {
@@ -2068,8 +2154,8 @@ impl EventSink {
                     include_emoji: true,
                     // The raw keys are offered as the second row so a user who
                     // meant English can pick exactly what they typed (R-D40).
-                    // `Session::suggestion` answers `None` for a fixed layout,
-                    // so a Probhat or Jatiya session never asks for this.
+                    // A fixed layout ignores this: its first row is the typed
+                    // Bengali word.
                     include_english: true,
                     autocorrect: Some(tables.autocorrect()),
                     picks: Some(tables.picks()),
@@ -2175,6 +2261,16 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
+        if vk == VK_BACK.0 as u32 && take_one(&INJECTED_BACKSPACES) {
+            INJECTED_PASS_PENDING.store(true, AtomicOrdering::SeqCst);
+            return Ok(FALSE);
+        }
+        INJECTED_PASS_PENDING.store(false, AtomicOrdering::SeqCst);
+        if vk == VK_RETURN.0 as u32 && take_one(&INJECTED_RETURNS) {
+            INJECTED_RETURN_PASS.store(true, AtomicOrdering::SeqCst);
+            return Ok(FALSE);
+        }
+        INJECTED_RETURN_PASS.store(false, AtomicOrdering::SeqCst);
         if let Some(answer) = replay_answer(&self.state, vk) {
             return Ok(answer);
         }
@@ -2208,9 +2304,76 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         };
 
         if !candidate.is_phonetic() {
+            if is_modifier_key(vk) || is_unassigned_key(vk) {
+                return Ok(FALSE);
+            }
+            // A plain Ctrl chord (Ctrl held, Alt NOT held -- AltGr is Ctrl+Alt)
+            // is a Windows/application shortcut: Ctrl+A/C/V/X/Z, Ctrl+Backspace
+            // and the rest belong to the host. Never route one to layout
+            // conversion or character composition, and never claim it, or TSF
+            // eats the key with no edit behind it. Ctrl+Backspace also forgets
+            // the fixed word and hides the card so the next key starts fresh;
+            // the key itself still reaches the host and deletes natively.
+            if is_plain_ctrl_chord(keyboard) {
+                self.dismiss_fixed_for_key(id, vk, keyboard);
+                return Ok(FALSE);
+            }
+            let list_shown = self.list_shown(id);
+            let plain = !keyboard.ctrl && !keyboard.alt && !keyboard.win;
+            // While the card is showing, these keys belong to the candidate
+            // list and must be claimed so OnKeyDown can run.
+            if list_shown
+                && plain
+                && matches!(
+                    vk,
+                    v if v == VK_UP.0 as u32
+                        || v == VK_DOWN.0 as u32
+                        || v == VK_NEXT.0 as u32
+                        || v == VK_PRIOR.0 as u32
+                )
+            {
+                return Ok(TRUE);
+            }
+            if list_shown && plain && vk == VK_RETURN.0 as u32 {
+                return Ok(TRUE);
+            }
+            if list_shown
+                && plain
+                && vk == VK_SPACE.0 as u32
+                && self.highlighted_space_word(id).is_some()
+            {
+                return Ok(TRUE);
+            }
+            if vk == VK_SPACE.0 as u32 {
+                // The fixed word is already in the document. Space ends it in
+                // memory and the host inserts the space itself.
+                self.dismiss_fixed_for_key(id, vk, keyboard);
+                return Ok(FALSE);
+            }
+            if vk == VK_RETURN.0 as u32 {
+                self.dismiss_fixed_for_key(id, vk, keyboard);
+                return Ok(FALSE);
+            }
+            if vk == VK_BACK.0 as u32 {
+                if candidate.fixed_word().is_none_or(|word| word.is_empty()) {
+                    return Ok(FALSE);
+                }
+                return Ok(TRUE);
+            }
+            if fixed_boundary_key(vk, keyboard) || vk == VK_ESCAPE.0 as u32 {
+                // Caret movement, Tab, Delete, Home/End, Escape and their
+                // modified forms belong to the host. End the word and pass
+                // them through instead of claiming and dropping them.
+                self.dismiss_fixed_for_key(id, vk, keyboard);
+                return Ok(FALSE);
+            }
             let modifiers =
                 modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
-            return Ok(BOOL::from(fixed_test_claims_key(vk, modifiers, keyboard)));
+            let claimed = fixed_test_claims_key(vk, modifiers, keyboard);
+            if !claimed {
+                self.dismiss_fixed_for_key(id, vk, keyboard);
+            }
+            return Ok(BOOL::from(claimed));
         }
 
         // No word in progress and no list: `Enter` sends, `Space` types a space.
@@ -2306,6 +2469,23 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
+        if vk == VK_BACK.0 as u32 {
+            if INJECTED_PASS_PENDING.swap(false, AtomicOrdering::SeqCst) {
+                return Ok(FALSE);
+            }
+            if take_one(&INJECTED_BACKSPACES) {
+                return Ok(FALSE);
+            }
+        }
+        if vk == VK_RETURN.0 as u32 {
+            if INJECTED_RETURN_PASS.swap(false, AtomicOrdering::SeqCst) {
+                return Ok(FALSE);
+            }
+            if take_one(&INJECTED_RETURNS) {
+                return Ok(FALSE);
+            }
+        }
+        remember_document_foreground();
         if let Some(answer) = replay_answer(&self.state, vk) {
             return Ok(answer);
         }
@@ -2386,13 +2566,60 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
 
         let list_shown = self.list_shown(id);
         if !candidate.is_phonetic() {
-            // A fixed layout has no candidate list. Drop any list left over
-            // from a phonetic layout before typing straight into the document.
-            clear_context_candidates(&self.state, id);
-            if fixed_boundary_key(vk, keyboard) {
-                let event = key::event(vk, None, keyboard, Phase::Down);
-                let _ = candidate.key(event);
-                store_context_session(&self.state, id, candidate, None);
+            // A plain Ctrl chord is a Windows/application shortcut. Pass it
+            // through untouched: never translate it, never inject it, never
+            // claim it. Only Ctrl+Backspace forgets the fixed word and card;
+            // the host still performs its native delete-word.
+            if is_plain_ctrl_chord(keyboard) {
+                if !is_modifier_key(vk) && !is_unassigned_key(vk) {
+                    self.dismiss_fixed_for_key(id, vk, keyboard);
+                }
+                return Ok(FALSE);
+            }
+            // A fixed layout's candidate card is a helper, not a composition:
+            // the typed word is already in the document. The arrow keys move
+            // the highlight without rewriting the document (the fixed engine
+            // still holds the typed word), and Space, Enter, a number or a
+            // click commit the chosen row by replacing that word in place.
+            if list_shown && !keyboard.ctrl && !keyboard.alt && !keyboard.win {
+                if vk == VK_UP.0 as u32 {
+                    self.move_in_list(&context, id, tid, -1);
+                    return Ok(TRUE);
+                }
+                if vk == VK_DOWN.0 as u32 {
+                    self.move_in_list(&context, id, tid, 1);
+                    return Ok(TRUE);
+                }
+                if vk == VK_NEXT.0 as u32 || vk == VK_PRIOR.0 as u32 {
+                    let delta = if vk == VK_NEXT.0 as u32 { 1 } else { -1 };
+                    let index = lock(&self.state).candidates.page(delta);
+                    if let Some(index) = index {
+                        self.select_row(&context, id, tid, index);
+                    }
+                    return Ok(TRUE);
+                }
+                if vk == VK_RETURN.0 as u32 && self.commit_candidate(&context, id, tid) {
+                    // The replacement is injected before the newline, so the
+                    // host must not process this Enter ahead of that queue.
+                    let _ = inject_virtual_key(VK_RETURN);
+                    return Ok(TRUE);
+                }
+                if vk == VK_SPACE.0 as u32 && self.highlighted_space_word(id).is_some() {
+                    return Ok(BOOL::from(
+                        self.commit_candidate_row(&context, id, tid, None, " "),
+                    ));
+                }
+                if let Some(slot) = crate::key::candidate_index(vk, keyboard) {
+                    let row = lock(&self.state).candidates.global_for_slot(slot);
+                    if let Some(row) = row
+                        && self.commit_candidate_row(&context, id, tid, Some(row), "")
+                    {
+                        return Ok(TRUE);
+                    }
+                }
+            }
+            if fixed_boundary_key(vk, keyboard) || vk == VK_ESCAPE.0 as u32 {
+                self.dismiss_fixed_for_key(id, vk, keyboard);
                 return Ok(FALSE);
             }
             // A fixed layout types straight into the document: its edits are
@@ -2433,10 +2660,10 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                     // in the Latin run, even with the Bengali language tag.
                     // Apply any fixed-layout erase first, then deliver the
                     // symbol as a key event so Word keeps it in the complex run.
-                    if edit.erase > 0 {
+                    if edit.erase > 0 && !plan.pass_to_host {
                         plan.insert.clear();
                         plan.pass_to_host = false;
-                        if !request_plan(&self.state, &context, tid, plan) {
+                        if !inject_fixed_edit(edit.erase, "") {
                             return Ok(TRUE);
                         }
                     }
@@ -2458,12 +2685,24 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             let pass_to_host = plan.pass_to_host;
             if edit.is_noop() && !plan.replaces_text() {
                 store_context_session(&self.state, id, candidate, None);
+                // Space and Enter reset the fixed word buffer, so this hides
+                // the card; a word that is still in progress keeps it up to date.
+                self.refresh_candidates(&context, id, tid);
                 return Ok(BOOL::from(!pass_to_host));
+            }
+            if plan.erase > 0 && !pass_to_host {
+                if !inject_fixed_edit(plan.erase, &plan.insert) {
+                    return Ok(TRUE);
+                }
+                store_context_session(&self.state, id, candidate, None);
+                self.refresh_candidates(&context, id, tid);
+                return Ok(TRUE);
             }
             if !request_plan(&self.state, &context, tid, plan) {
                 return Ok(if symbol_key { TRUE } else { FALSE });
             }
             store_context_session(&self.state, id, candidate, None);
+            self.refresh_candidates(&context, id, tid);
             return Ok(BOOL::from(!pass_to_host));
         }
         // The same filter the test phase uses. Without it `OnKeyDown` would run
@@ -3553,6 +3792,100 @@ fn send_key(vk: u32, keyboard: KeyboardState) {
 /// a replayed keystroke as a fresh global hotkey.
 const INJECTED_TAG: usize = 0x4F52_5641;
 
+/// Backspaces queued by a fixed-layout replacement and still to pass the key sink.
+static INJECTED_BACKSPACES: AtomicUsize = AtomicUsize::new(0);
+static INJECTED_PASS_PENDING: AtomicBool = AtomicBool::new(false);
+static INJECTED_RETURNS: AtomicUsize = AtomicUsize::new(0);
+static INJECTED_RETURN_PASS: AtomicBool = AtomicBool::new(false);
+/// Top-level window that was handling the fixed word before a popup click.
+static DOCUMENT_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+
+fn take_one(counter: &AtomicUsize) -> bool {
+    let mut current = counter.load(AtomicOrdering::SeqCst);
+    loop {
+        if current == 0 {
+            return false;
+        }
+        match counter.compare_exchange(
+            current,
+            current - 1,
+            AtomicOrdering::SeqCst,
+            AtomicOrdering::SeqCst,
+        ) {
+            Ok(_) => return true,
+            Err(next) => current = next,
+        }
+    }
+}
+
+fn remember_document_foreground() {
+    let foreground = unsafe { GetForegroundWindow() };
+    if !foreground.0.is_null() {
+        DOCUMENT_FOREGROUND.store(foreground.0 as isize, AtomicOrdering::SeqCst);
+    }
+}
+
+fn restore_document_foreground() {
+    let raw = DOCUMENT_FOREGROUND.load(AtomicOrdering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut std::ffi::c_void);
+    // SAFETY: the handle was a foreground window observed on this desktop.
+    unsafe {
+        if GetForegroundWindow() != hwnd {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// Replaces already typed fixed-layout text through the host's own input path.
+/// Windows 11 Notepad's TSF range does not shift, so erasing cannot go through
+/// a TSF edit session there. The backspaces are tagged and pass the key sink.
+fn inject_fixed_edit(erase: u32, insert: &str) -> bool {
+    let mut inputs = Vec::new();
+    for _ in 0..erase {
+        inputs.push(key_input(VK_BACK.0, 0));
+        inputs.push(key_input(VK_BACK.0, KEYEVENTF_KEYUP.0));
+    }
+    for ch in insert.chars() {
+        let mut buffer = [0u16; 2];
+        for unit in ch.encode_utf16(&mut buffer) {
+            inputs.push(unicode_input(*unit, KEYEVENTF_UNICODE.0));
+            inputs.push(unicode_input(
+                *unit,
+                KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0,
+            ));
+        }
+    }
+    if inputs.is_empty() {
+        return true;
+    }
+    restore_document_foreground();
+    INJECTED_BACKSPACES.fetch_add(erase as usize, AtomicOrdering::SeqCst);
+    // SAFETY: the slice owns every input and the size is the struct's.
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    if sent == 0 {
+        INJECTED_BACKSPACES.fetch_sub(erase as usize, AtomicOrdering::SeqCst);
+        return false;
+    }
+    true
+}
+
+fn inject_virtual_key(vk: VIRTUAL_KEY) -> bool {
+    restore_document_foreground();
+    let inputs = [key_input(vk.0, 0), key_input(vk.0, KEYEVENTF_KEYUP.0)];
+    if vk == VK_RETURN {
+        INJECTED_RETURNS.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+    // SAFETY: the array owns both inputs and the size is the struct's.
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent == 0 && vk == VK_RETURN {
+        INJECTED_RETURNS.fetch_sub(1, AtomicOrdering::SeqCst);
+    }
+    sent == 2
+}
+
 /// Whether `text` is a neutral ASCII symbol that Word only keeps in the
 /// complex-script run when it arrives as a key event.
 pub(crate) fn is_neutral_ascii_symbol(text: &str) -> bool {
@@ -3681,17 +4014,6 @@ pub(super) fn chosen_space_word(
     highlighted.or(table)
 }
 
-/// Drops one context's candidate state and hides its card.
-fn clear_context_candidates(state: &Arc<Mutex<State>>, id: usize) {
-    let mut state = lock(state);
-    if let Some(context) = state.contexts.get_mut(&id) {
-        context.suggestion = None;
-        context.suggestion_moved = false;
-        context.previewed = None;
-    }
-    state.candidates.hide_for(id);
-}
-
 /// Drops every candidate list and hides the popup.
 fn clear_candidates(state: &Arc<Mutex<State>>) {
     let mut state = lock(state);
@@ -3720,30 +4042,45 @@ fn commit_candidate_text(
     context: &ITfContext,
     suffix: &str,
 ) -> bool {
-    let (erase, session, open) = {
+    let (erase, insert, fixed, open) = {
         let state = lock(state);
         let Some(context_state) = state.contexts.get(&id) else {
             return false;
         };
-        let shown = displayed_word(context_state);
-        (
-            committed_word_units(shown.as_deref(), context_state.composition_units),
-            context_state.session.clone(),
-            context_state.composition.is_some(),
-        )
+        let session = context_state.session.clone();
+        if !session.is_phonetic() {
+            // A fixed layout typed its word straight into the document, so the
+            // row replaces the rendered word the engine holds rather than a
+            // composition. With no word there is nothing to replace.
+            let Some(prefix) = session.fixed_word().filter(|word| !word.is_empty()) else {
+                return false;
+            };
+            let erase = units(&rendered(&session, &prefix));
+            let mut insert = rendered(&session, &text);
+            insert.push_str(suffix);
+            (erase, insert, true, false)
+        } else {
+            let shown = displayed_word(context_state);
+            let erase = committed_word_units(shown.as_deref(), context_state.composition_units);
+            let mut insert = rendered(&session, &text);
+            insert.push_str(suffix);
+            (erase, insert, false, context_state.composition.is_some())
+        }
     };
     // Without an open composition there is nothing for the row to replace; a
     // plan that still erased would reach into text the user already committed.
-    if erase == 0 || !open {
+    if erase == 0 || (!fixed && !open) {
         return false;
     }
-    // A Bijoy session stores its words as Bijoy bytes, so the chosen row is
-    // rendered before it reaches the document, exactly like a preview is.
-    let mut insert = rendered(&session, &text);
-    insert.push_str(suffix);
-    let plan = commit_plan(erase, insert);
-    let applied = request_plan(state, context, tid, plan.clone())
-        || request_plan_queued(state, context, tid, plan);
+    let applied = if fixed {
+        inject_fixed_edit(erase, &insert)
+    } else {
+        // A Bijoy session stores its words as Bijoy bytes, so the chosen row is
+        // rendered before it reaches the document, exactly like a preview is.
+        let plan = commit_plan(erase, insert);
+        request_plan(state, context, tid, plan.clone())
+            || request_plan_queued(state, context, tid, plan)
+    };
     if !applied {
         let mut state = lock(state);
         state.reset_context(id);
@@ -3784,7 +4121,12 @@ pub(crate) fn click_candidate(service: &Weak<Mutex<State>>, id: usize, index: us
         }
         suggestion.select(index);
         let text = suggestion.candidates()[index].text().to_owned();
-        let keys = context_state.session.keys().map(str::to_owned);
+        let keys = context_state.session.keys().map(str::to_owned).or_else(|| {
+            context_state
+                .session
+                .fixed_word()
+                .filter(|word| !word.is_empty())
+        });
         (text, keys, tid, context_state.context.0.clone())
     };
     if commit_candidate_text(&state, id, text.clone(), tid, &context, "") {

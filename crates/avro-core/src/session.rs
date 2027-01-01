@@ -222,12 +222,24 @@ impl Session {
 
     /// The keys typed since the word began, when the active engine keeps
     /// them. Only the phonetic engine does: a fixed layout types straight
-    /// from its table and has no buffer to show.
+    /// from its table and has no key buffer to show.
     #[must_use]
     pub fn keys(&self) -> Option<&str> {
         match &self.engine {
             ActiveEngine::Phonetic(engine) => Some(engine.keys()),
             ActiveEngine::Modern(_) | ActiveEngine::Old(_) | ActiveEngine::StudioFixed(_) => None,
+        }
+    }
+
+    /// The Bengali word a fixed layout has typed so far, or `None` for the
+    /// phonetic engine (which exposes its roman keys through [`keys`](Self::keys)).
+    #[must_use]
+    pub fn fixed_word(&self) -> Option<String> {
+        match &self.engine {
+            ActiveEngine::Modern(engine) => Some(engine.buffer().to_owned()),
+            ActiveEngine::Old(engine) => Some(engine.buffer().to_owned()),
+            ActiveEngine::StudioFixed(engine) => Some(engine.buffer()),
+            ActiveEngine::Phonetic(_) => None,
         }
     }
 
@@ -277,8 +289,10 @@ impl Session {
 
     /// The candidate list for the word being typed.
     ///
-    /// Only the phonetic engine has one: a fixed layout types what its layout
-    /// says, so there is nothing to choose between and the answer is `None`.
+    /// A phonetic session offers its transliteration and dictionary words. A
+    /// fixed session offers the Bengali word it has typed so far followed by the
+    /// fixed-layout dictionary words that start with it; before the first
+    /// character there is nothing to suggest and the answer is `None`.
     ///
     /// The session's own [`LearnedWords`] are filled into the options, so a word
     /// the user has committed for these keys outranks a word nobody has chosen
@@ -329,8 +343,26 @@ impl Session {
                 }
                 Some(engine.suggestion(&options))
             }
-            ActiveEngine::Modern(_) | ActiveEngine::Old(_) | ActiveEngine::StudioFixed(_) => None,
+            ActiveEngine::Modern(engine) => self.fixed_suggestion(engine.buffer(), options),
+            ActiveEngine::Old(engine) => self.fixed_suggestion(engine.buffer(), options),
+            ActiveEngine::StudioFixed(engine) => self.fixed_suggestion(&engine.buffer(), options),
         }
+    }
+
+    /// Builds the candidate list for a fixed layout's typed word.
+    fn fixed_suggestion(
+        &self,
+        prefix: &str,
+        options: &crate::SuggestionOptions<'_>,
+    ) -> Option<crate::Suggestion> {
+        if prefix.is_empty() {
+            return None;
+        }
+        let mut options = options.clone();
+        options.learned = Some(&self.learned);
+        options.include_english = false;
+        options.autocorrect = None;
+        Some(crate::suggestion::suggest_fixed(prefix, &options))
     }
 
     /// The words the user has committed for prefixes.
@@ -351,11 +383,12 @@ impl Session {
     /// Answers whether the store changed: an empty buffer or an empty word is
     /// not a choice.
     pub fn learn(&mut self, word: &str) -> bool {
-        let Some(keys) = self
+        let keys = self
             .keys()
             .filter(|keys| !keys.is_empty())
             .map(str::to_owned)
-        else {
+            .or_else(|| self.fixed_word().filter(|word| !word.is_empty()));
+        let Some(keys) = keys else {
             return false;
         };
         self.learned.record(&keys, word)
@@ -711,21 +744,25 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_layout_offers_no_candidate_list_at_all() {
-        // The other half of R-D40: a Probhat, Jatiya, Avro Easy or Bornona
-        // session types straight from its table, so there is no list to put the
-        // raw ASCII in and it never becomes a candidate.
+    fn a_fixed_layout_suggests_words_for_the_typed_bengali_prefix() {
+        // A fixed layout types Bengali script, so the first row is the typed
+        // word itself and dictionary words starting with it follow. The raw
+        // roman keys are not relevant and are never added.
         let mut session = Session::new(layout()).expect("fixed layout");
         session.set_keyboard_mode(KeyboardMode::Bangla);
+        assert!(session.suggestion(&SuggestionOptions::default()).is_none());
         let _ = session.key(down(VK_J));
         let options = SuggestionOptions {
             include_english: true,
             ..SuggestionOptions::default()
         };
-        assert!(
-            session.suggestion(&options).is_none(),
-            "a fixed layout has no candidate window"
-        );
+        let list = session
+            .suggestion(&options)
+            .expect("a fixed layout suggests after a character");
+        assert_eq!(list.candidates()[0].text(), "ক");
+        assert_eq!(list.candidates()[0].text(), list.phonetic());
+        assert!(list.len() > 1);
+        assert!(!list.texts().any(|text| text == "j"));
     }
 
     #[test]
@@ -862,21 +899,17 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_layout_learns_but_has_no_list_to_rank() {
-        // `learn` still records, because the word may have been typed through a
-        // phonetic session that the user then switched away from; the fixed
-        // layout answers no list either way.
+    fn a_fixed_layout_learns_and_ranks_its_own_word() {
         let mut session = Session::new(layout()).expect("fixed layout");
         session.set_keyboard_mode(KeyboardMode::Bangla);
         session.key(down(VK_J));
-        assert!(!session.learn("ক"), "a fixed layout keeps no key buffer");
-        assert!(session.learn_for("j", "ক"));
-        assert_eq!(session.learned_words().count("j", "ক"), 1);
-        let options = SuggestionOptions {
-            learned: Some(session.learned_words()),
-            ..SuggestionOptions::default()
-        };
-        assert!(session.suggestion(&options).is_none());
+        assert!(session.learn("কথা"), "the typed Bengali word is the key");
+        assert_eq!(session.learned_words().count("ক", "কথা"), 1);
+        assert!(session.learn_for("ক", "কথা"));
+        let options = SuggestionOptions::default();
+        let list = session.suggestion(&options).expect("fixed suggestions");
+        assert_eq!(list.candidates()[0].text(), "ক");
+        assert!(list.texts().any(|text| text == "কথা"));
     }
 
     #[test]

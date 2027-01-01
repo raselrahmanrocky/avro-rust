@@ -49,8 +49,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW,
     GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
     GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetForegroundWindow, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -215,6 +215,7 @@ pub fn candidate_host_clicked(index: usize) {
         return;
     };
     if runtime.suggestion.is_some() {
+        runtime.restore_document_focus();
         let _ = runtime.commit_candidate(Some(index), "");
     }
 }
@@ -335,7 +336,14 @@ impl Runtime {
 
     fn finish_composition_and_hide(&mut self) {
         let had_composition = self.session.is_composing() || self.suggestion.is_some();
-        self.session.finish_word();
+        if self.session.is_phonetic() {
+            self.session.finish_word();
+        } else {
+            // A fixed layout keeps a word buffer for reordering even though it
+            // writes straight to the document. Focus loss, a mode switch or a
+            // shortcut must drop that buffer or the next key rewrites old text.
+            self.session.reset();
+        }
         self.displayed.clear();
         self.clear_candidates();
         if had_composition {
@@ -352,7 +360,11 @@ impl Runtime {
         }
         suggestion.select(next);
         self.suggestion_moved = true;
-        self.preview_selected();
+        // A fixed layout already wrote its word to the document; moving the
+        // highlight only moves the card until Space, Enter or a click commits.
+        if self.session.is_phonetic() {
+            self.preview_selected();
+        }
         if let Some(host) = candidate_host() {
             host.set_selected(next);
         }
@@ -382,6 +394,24 @@ impl Runtime {
         self.session.adopt_preview(&text);
     }
 
+    /// Returns foreground to the document that was being typed in before the
+    /// popup click commits. A synthetic click can activate the layered popup
+    /// even though it asks for `MA_NOACTIVATE`; without this the injected
+    /// replacement lands in the popup and the document keeps the old word.
+    fn restore_document_focus(&self) {
+        if self.last_hwnd == 0 {
+            return;
+        }
+        // SAFETY: `last_hwnd` is a window handle observed from
+        // `GetForegroundWindow`; a stale handle fails harmlessly.
+        let target = HWND(self.last_hwnd as *mut c_void);
+        if unsafe { GetForegroundWindow() } != target {
+            // SAFETY: no pointers; the process owns the foreground popup, so
+            // Windows permits it to restore its own previous foreground window.
+            let _ = unsafe { SetForegroundWindow(target) };
+        }
+    }
+
     fn commit_candidate(&mut self, index: Option<usize>, suffix: &str) -> bool {
         let Some(suggestion) = self.suggestion.as_mut() else {
             return false;
@@ -395,7 +425,11 @@ impl Runtime {
         let Some(text) = suggestion.selected_text().map(str::to_owned) else {
             return false;
         };
-        let keys = self.session.keys().map(str::to_owned);
+        let keys = self
+            .session
+            .keys()
+            .map(str::to_owned)
+            .or_else(|| self.session.fixed_word().filter(|word| !word.is_empty()));
         let mut insert = rendered_word(&self.session, &text);
         insert.push_str(suffix);
         if insert != self.displayed {
@@ -420,14 +454,25 @@ impl Runtime {
         true
     }
 
+    /// Drops the fixed-layout word buffer and candidate card after a plain
+    /// Ctrl chord (`Ctrl+Backspace`). The document keeps the text the user
+    /// already typed; only the engine's reorder buffer and the card forget it,
+    /// so the next typed key starts a fresh word.
+    fn reset_fixed_word(&mut self) {
+        if !self.session.is_phonetic() {
+            self.session.reset();
+        }
+        self.displayed.clear();
+        self.clear_candidates();
+    }
+
     fn refresh_candidates(&mut self, config: &AvroConfig) {
         // A real typing key reached the candidate path. The host uses this
         // allocation-free heartbeat to re-arm its 400 ms pause trimmer; it does
         // not queue a UI event per key.
         notify_candidate_activity();
         if !config.phonetic.show_suggestion_window
-            || !self.session.is_phonetic()
-            || !self.session.is_composing()
+            || (self.session.is_phonetic() && !self.session.is_composing())
         {
             self.clear_candidates();
             return;
@@ -542,6 +587,13 @@ impl Runtime {
         if hook_key.should_ignore() {
             return HookOutcome::Pass;
         }
+        // A placeholder key (`0xE8`) has no key behind it: it is not text, a
+        // caret move or a shortcut, so it must leave the word, the document and
+        // the candidate card exactly as they were. Checked before the desktop
+        // probe so the answer never depends on what is focused.
+        if is_unassigned_key(hook_key.vk) {
+            return HookOutcome::Pass;
+        }
         // The desktop and its shell surfaces own no editable document. Letting
         // the hook translate a key there starts a composition with no caret
         // and leaves a candidate card at the screen origin.
@@ -570,14 +622,52 @@ impl Runtime {
         let Some((bytes, state)) = read_keyboard() else {
             return HookOutcome::Pass;
         };
+        self.handle_with_keyboard(hook_key, &bytes, state)
+    }
+
+    /// Processes a key-down with an already-read keyboard snapshot.
+    ///
+    /// Split from [`handle`](Self::handle) so tests can drive the exact
+    /// modifier and shortcut decisions without a live keyboard.
+    fn handle_with_keyboard(
+        &mut self,
+        hook_key: HookKey,
+        bytes: &[u8; 256],
+        state: KeyboardState,
+    ) -> HookOutcome {
         let modifiers: Modifiers = state.into();
         let config = self.store.config();
         let plain = !modifiers.ctrl && !modifiers.alt && !modifiers.win;
 
+        // A plain Ctrl chord (Ctrl held, Alt NOT held -- AltGr is Ctrl+Alt) is a
+        // Windows/application shortcut: Ctrl+A/C/V/X/Z, Ctrl+Backspace and the
+        // rest belong to the host. The hook must never translate one into text
+        // or swallow it. Only Ctrl+Backspace also ends the fixed word state so
+        // the next key starts a fresh word instead of rewriting old text; the
+        // key itself still reaches the host so MS Word/Notepad delete the
+        // previous word natively.
+        if arbitration::is_plain_ctrl_chord(modifiers) {
+            if self.session.is_phonetic() {
+                // The phonetic engine commits its open composition on a
+                // modified shortcut, then the key goes to the host as before.
+                self.finish_composition_and_hide();
+            } else {
+                // A fixed layout typed its word straight into the document.
+                // Ending the word state and card keeps the next key from
+                // rewriting text the host has already accepted; the shortcut
+                // itself passes through untouched.
+                self.reset_fixed_word();
+            }
+            return HookOutcome::Pass;
+        }
+
         // Hotkeys and shell shortcuts are never translated, regardless of the
         // backend mode: the Top Bar owns configured hotkeys through its hook.
+        // AltGr arrives as Ctrl+Alt and is layout text, not a shortcut; only a
+        // configured Ctrl+Alt hotkey (Ctrl+Alt+V/B) stays with the shell.
+        let altgr = modifiers.ctrl && modifiers.alt && !modifiers.win;
         if arbitration::global_hotkey_claims(&config, hook_key.vk, &modifiers)
-            || arbitration::is_modified_shortcut(modifiers)
+            || (arbitration::is_modified_shortcut(modifiers) && !altgr)
         {
             self.finish_composition_and_hide();
             return HookOutcome::Pass;
@@ -606,9 +696,15 @@ impl Runtime {
             && hook_key.vk == candidates::VK_ESCAPE
             && (self.suggestion.is_some() || self.session.is_composing())
         {
+            let phonetic = self.session.is_phonetic();
             self.session.reset();
             self.displayed.clear();
             self.clear_candidates();
+            if !phonetic {
+                // In a fixed layout Escape closes the card and cancels the
+                // word state, but the key still belongs to the host.
+                return HookOutcome::Pass;
+            }
             self.swallow_up = Some(hook_key.vk);
             return HookOutcome::Swallow;
         }
@@ -619,21 +715,56 @@ impl Runtime {
             }
         }
 
-        let produced = produced_char(hook_key.vk, hook_key.scan, &bytes);
+        // Fixed layouts write straight to the document. Navigation and control
+        // keys must never be swallowed there: end the word in memory and let
+        // the host perform the caret move, Tab, Delete or Escape itself.
+        if !self.session.is_phonetic() && is_fixed_passthrough_key(hook_key.vk) {
+            let event = key::event(hook_key, None, modifiers);
+            let _ = self.session.key(event);
+            if self
+                .session
+                .fixed_word()
+                .is_some_and(|word| !word.is_empty())
+            {
+                self.session.reset();
+            }
+            self.displayed.clear();
+            self.clear_candidates();
+            return HookOutcome::Pass;
+        }
+
+        let produced = produced_char(hook_key.vk, hook_key.scan, bytes);
         let event = key::event(hook_key, produced, modifiers);
         let was_composing = self.session.is_composing();
+        let was_fixed_word = !self.session.is_phonetic()
+            && self
+                .session
+                .fixed_word()
+                .is_some_and(|word| !word.is_empty());
         let edit = self.session.key(event);
         let hook_plan = plan(&edit);
         if self.session.is_composing() {
             candidates::apply_display_edit(&mut self.displayed, &edit);
+        } else if !self.session.is_phonetic() {
+            // A fixed layout writes straight to the document, so the displayed
+            // word is the engine buffer after the edit rather than a composition.
+            self.displayed = self
+                .session
+                .fixed_word()
+                .filter(|word| !word.is_empty())
+                .map(|word| rendered_word(&self.session, &word))
+                .unwrap_or_default();
         } else {
             self.displayed.clear();
         }
         if hook_plan.replaces_text() {
             inject(&hook_plan.commands());
         }
-        if self.session.is_composing() {
+        if self.session.is_composing() || !self.session.is_phonetic() {
             self.refresh_candidates(&config);
+            if was_fixed_word && self.session.fixed_word().is_none_or(|word| word.is_empty()) {
+                notify_word_committed();
+            }
         } else {
             self.clear_candidates();
             if was_composing {
@@ -949,6 +1080,24 @@ fn is_modifier_key(vk: u32) -> bool {
             | 0x5B // Left Windows
             | 0x5C // Right Windows
             | 0xA0..=0xA5 // left/right Shift, Control, Alt
+    )
+}
+
+/// Whether a virtual key is unassigned and must not disturb a fixed word.
+fn is_unassigned_key(vk: u32) -> bool {
+    matches!(vk, 0x00 | 0xE8)
+}
+
+/// Whether a fixed-layout host key must pass through without becoming text.
+fn is_fixed_passthrough_key(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x09 // Tab
+            | 0x1B // Escape
+            | 0x21
+            ..=0x28 // PageUp, PageDown, End, Home, arrows
+            | 0x2D // Insert
+            | 0x2E // Delete
     )
 }
 
@@ -1495,6 +1644,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
+    static HOST_LOCK: StdMutex<()> = StdMutex::new(());
+
     #[derive(Default)]
     struct Recorded {
         shows: Vec<CandidateCard>,
@@ -1534,8 +1685,180 @@ mod tests {
         }
     }
 
+    fn fixed_session() -> Session {
+        let document = avro_config::shipped_layout_document("jatiya-modern")
+            .expect("the studio Jatiya layout is shipped");
+        let layout = avro_core::layout::load_json(document.as_bytes())
+            .expect("the studio Jatiya layout parses");
+        let mut session = Session::new(layout).expect("the fixed layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session
+    }
+
+    fn bijoy_fixed_session() -> Session {
+        let document = include_str!("../../../tests/fixtures/studio/bijoy-layout.json");
+        let layout = avro_core::layout::load_json(document.as_bytes())
+            .expect("the studio Bijoy layout parses");
+        let mut session = Session::new(layout).expect("the fixed layout opens");
+        session.set_keyboard_mode(KeyboardMode::Bangla);
+        session
+    }
+
+    fn ctrl_state() -> KeyboardState {
+        KeyboardState {
+            ctrl: true,
+            ..KeyboardState::default()
+        }
+    }
+
+    /// A runtime whose session is a fixed layout in the requested output mode,
+    /// with a recording candidate host installed.
+    fn typed_fixed_runtime(session: Session) -> (Runtime, Arc<StdMutex<Recorded>>) {
+        let store = Arc::new(HookStore::default());
+        store.reload_with(None);
+        let mut runtime = Runtime::new(store);
+        runtime.session = session;
+        let recorded = Arc::new(StdMutex::new(Recorded::default()));
+        // SAFETY of the test harness: every test taking HOST_LOCK owns the slot.
+        set_candidate_host(Arc::new(FakeHost(Arc::clone(&recorded))));
+        (runtime, recorded)
+    }
+
+    /// Types one physical key straight into the runtime's engine and refreshes
+    /// the candidate card, without going through `SendInput` (a unit test must
+    /// never type into the focused desktop window).
+    fn type_fixed(runtime: &mut Runtime, vk: u32, shift: bool) {
+        let key = HookKey {
+            vk,
+            scan: 0,
+            flags: 0,
+            extra_info: 0,
+        };
+        let state = KeyboardState {
+            shift,
+            ..KeyboardState::default()
+        };
+        let event = key::event(key, None, state.into());
+        let _ = runtime.session.key(event);
+        runtime.displayed = runtime
+            .session
+            .fixed_word()
+            .filter(|word| !word.is_empty())
+            .map(|word| rendered_word(&runtime.session, &word))
+            .unwrap_or_default();
+        let config = runtime.store.config();
+        runtime.refresh_candidates(&config);
+    }
+
+    #[test]
+    fn fixed_layout_typing_shows_candidates_and_unassigned_key_keeps_them() {
+        let _host = HOST_LOCK.lock().unwrap();
+        let store = Arc::new(HookStore::default());
+        store.reload_with(None);
+        let mut runtime = Runtime::new(store);
+        runtime.session = bijoy_fixed_session();
+        let recorded = Arc::new(StdMutex::new(Recorded::default()));
+        set_candidate_host(Arc::new(FakeHost(Arc::clone(&recorded))));
+        let config = runtime.store.config();
+
+        for (vk, shift) in [
+            (b'H' as u32, false),
+            (b'F' as u32, false),
+            (b'Q' as u32, true),
+            (b'V' as u32, true),
+        ] {
+            let key = HookKey {
+                vk,
+                scan: 0,
+                flags: 0,
+                extra_info: 0,
+            };
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::default()
+            };
+            let event = key::event(key, None, modifiers);
+            let _ = runtime.session.key(event);
+            runtime.displayed = runtime
+                .session
+                .fixed_word()
+                .filter(|word| !word.is_empty())
+                .map(|word| rendered_word(&runtime.session, &word))
+                .unwrap_or_default();
+            runtime.refresh_candidates(&config);
+        }
+
+        assert_eq!(runtime.session.fixed_word().as_deref(), Some("বাংল"));
+        let shows = recorded.lock().unwrap().shows.clone();
+        assert_eq!(shows.len(), 4, "one candidate card per typed key");
+        let last = shows.last().expect("last card");
+        assert!(last.items.len() > 1, "বাংল has several candidates");
+        assert!(runtime.suggestion.is_some());
+        let hides_before = recorded.lock().unwrap().hides;
+        let unassigned = HookKey {
+            vk: 0xE8,
+            scan: 0,
+            flags: 0,
+            extra_info: 0,
+        };
+        assert_eq!(runtime.handle(unassigned), HookOutcome::Pass);
+        assert_eq!(runtime.session.fixed_word().as_deref(), Some("বাংল"));
+        assert!(runtime.suggestion.is_some());
+        assert_eq!(recorded.lock().unwrap().hides, hides_before);
+    }
+
+    #[test]
+    fn test_fixed_layout_arrow_keys_pass_through_the_hook() {
+        for vk in [0x25, 0x27, 0x26, 0x28, 0x09, 0x1B, 0x2E, 0x24, 0x23] {
+            assert!(is_fixed_passthrough_key(vk), "{vk:#x}");
+        }
+        for vk in [b'A' as u32, 0x20, 0x0D, 0x08] {
+            assert!(!is_fixed_passthrough_key(vk), "{vk:#x}");
+        }
+        for vk in [0x25, 0x27, 0x26, 0x28, 0x09] {
+            let mut session = fixed_session();
+            let typed = session.key(avro_core::KeyEvent::key(
+                b'J' as u32,
+                avro_core::Phase::Down,
+            ));
+            assert_eq!(typed.insert, "\u{0995}");
+            let edit = session.key(avro_core::KeyEvent::key(vk, avro_core::Phase::Down));
+            let hook_plan = plan(&edit);
+            assert!(
+                hook_plan.pass_to_host,
+                "fixed key {vk:#x} must reach the host"
+            );
+            assert!(hook_plan.commands().is_empty());
+            assert!(session.fixed_word().is_none_or(|word| word.is_empty()));
+        }
+    }
+
+    #[test]
+    fn test_fixed_layout_space_and_backspace_have_edits() {
+        let mut session = fixed_session();
+        let _ = session.key(avro_core::KeyEvent::key(
+            b'J' as u32,
+            avro_core::Phase::Down,
+        ));
+        let space = session.key(avro_core::KeyEvent::key(0x20, avro_core::Phase::Down));
+        let space_plan = plan(&space);
+        assert!(space_plan.pass_to_host, "Space reaches the host");
+        assert!(!space_plan.replaces_text(), "the host inserts the space");
+
+        let _ = session.key(avro_core::KeyEvent::key(
+            b'J' as u32,
+            avro_core::Phase::Down,
+        ));
+        let backspace = session.key(avro_core::KeyEvent::key(0x08, avro_core::Phase::Down));
+        let backspace_plan = plan(&backspace);
+        assert_eq!(backspace_plan.backspaces, 1);
+        assert!(backspace_plan.units.is_empty());
+        assert!(!backspace_plan.pass_to_host);
+    }
+
     #[test]
     fn typing_a_phonetic_word_refreshes_and_commits_the_first_row() {
+        let _host = HOST_LOCK.lock().unwrap();
         let store = Arc::new(HookStore::default());
         store.reload_with(None);
         let mut runtime = Runtime::new(store);
@@ -1571,6 +1894,196 @@ mod tests {
         assert!(runtime.suggestion.is_none());
         assert!(!runtime.session.is_composing());
         assert_eq!(recorded.lock().unwrap().hides, hides_before + 1);
+    }
+
+    #[test]
+    fn test_ctrl_backspace_is_passthrough_in_fixed_layouts() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+            let mut session = bijoy_fixed_session();
+            session.set_mode(mode);
+            let (mut runtime, recorded) = typed_fixed_runtime(session);
+            // Type `বাংলা` first so a fixed word and candidate card exist.
+            for (vk, shift) in [
+                (b'H' as u32, false),
+                (b'F' as u32, false),
+                (b'Q' as u32, true),
+                (b'V' as u32, true),
+            ] {
+                type_fixed(&mut runtime, vk, shift);
+            }
+            assert!(runtime.suggestion.is_some(), "{mode:?} card is up");
+            let shows_before = recorded.lock().unwrap().shows.len();
+            assert!(shows_before >= 4);
+
+            let key = HookKey {
+                vk: VK_BACK.0 as u32,
+                scan: 0,
+                flags: 0,
+                extra_info: 0,
+            };
+            assert_eq!(
+                runtime.handle_with_keyboard(key, &[0u8; 256], ctrl_state()),
+                HookOutcome::Pass,
+                "{mode:?}: Ctrl+Backspace must pass through to the host"
+            );
+            // The fixed word and the card were forgotten; nothing was injected.
+            assert!(
+                runtime
+                    .session
+                    .fixed_word()
+                    .is_none_or(|word| word.is_empty()),
+                "{mode:?}: Ctrl+Backspace ends the fixed word"
+            );
+            assert!(runtime.suggestion.is_none());
+            assert!(runtime.displayed.is_empty());
+            assert_eq!(
+                runtime.swallow_up, None,
+                "{mode:?}: the key-up must not be swallowed either"
+            );
+        }
+    }
+
+    #[test]
+    fn test_ctrl_a_c_v_passthrough() {
+        assert!(arbitration::is_plain_ctrl_chord(Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        }));
+        // AltGr is Ctrl+Alt, not a plain Ctrl shortcut.
+        assert!(!arbitration::is_plain_ctrl_chord(Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::default()
+        }));
+        // Win+Ctrl is a shell chord, not a plain Ctrl one.
+        assert!(!arbitration::is_plain_ctrl_chord(Modifiers {
+            ctrl: true,
+            win: true,
+            ..Modifiers::default()
+        }));
+
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for vk in [
+            b'A' as u32,
+            b'C' as u32,
+            b'V' as u32,
+            b'X' as u32,
+            b'Z' as u32,
+        ] {
+            let mut session = bijoy_fixed_session();
+            session.set_mode(OutputMode::Unicode);
+            let (mut runtime, _recorded) = typed_fixed_runtime(session);
+            // Start a fixed word so a broken implementation would try to
+            // translate or swallow the chord.
+            type_fixed(&mut runtime, b'H' as u32, false);
+            let key = HookKey {
+                vk,
+                scan: 0,
+                flags: 0,
+                extra_info: 0,
+            };
+            assert_eq!(
+                runtime.handle_with_keyboard(key, &[0u8; 256], ctrl_state()),
+                HookOutcome::Pass,
+                "Ctrl+{vk:#x} must be passed through natively"
+            );
+            assert!(runtime.suggestion.is_none());
+            assert!(runtime.displayed.is_empty());
+            assert_eq!(runtime.swallow_up, None);
+        }
+    }
+
+    #[test]
+    fn test_fixed_layout_suggestions_in_both_unicode_and_ansi() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+            let mut session = bijoy_fixed_session();
+            session.set_mode(mode);
+            let (mut runtime, recorded) = typed_fixed_runtime(session);
+            // Type `আম`: in the Bijoy studio keymap `Shift+KeyF` is `অ`, a
+            // following bare `KeyF` composes it into `আ`, and `KeyM` is `ম`.
+            // The candidate card must open in both output modes.
+            type_fixed(&mut runtime, b'F' as u32, true);
+            type_fixed(&mut runtime, b'F' as u32, false);
+            type_fixed(&mut runtime, b'M' as u32, false);
+            let shows = recorded.lock().unwrap().shows.clone();
+            assert!(
+                shows.len() >= 2,
+                "{mode:?}: one card per typed key, got {}",
+                shows.len()
+            );
+            let last = shows.last().expect("last card");
+            assert!(
+                last.items.len() > 1,
+                "{mode:?}: `আম` must offer several suggestions, got {:?}",
+                last.items
+            );
+            assert!(
+                last.items.iter().any(|word| word == "আমার"),
+                "{mode:?}: `আমার` must be among the suggestions, got {:?}",
+                last.items
+            );
+            assert!(runtime.suggestion.is_some(), "{mode:?}: card is showing");
+        }
+    }
+
+    #[test]
+    fn test_no_stray_backspaces_during_normal_typing() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+            let mut session = bijoy_fixed_session();
+            session.set_mode(mode);
+            let (mut runtime, _recorded) = typed_fixed_runtime(session);
+            // `বাংলা` in Bijoy: `KeyH`, `KeyF`, `Shift+KeyQ`, `Shift+KeyV`,
+            // `KeyF`. In Unicode none of these should erase anything; the
+            // document is built by appending only.
+            let mut document = String::new();
+            for (vk, shift) in [
+                (b'H' as u32, false),
+                (b'F' as u32, false),
+                (b'Q' as u32, true),
+                (b'V' as u32, true),
+                (b'F' as u32, false),
+            ] {
+                // Drive the engine directly so the test can assert on the
+                // edit: the hook's own effects are not visible here.
+                let key = HookKey {
+                    vk,
+                    scan: 0,
+                    flags: 0,
+                    extra_info: 0,
+                };
+                let modifiers = Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                };
+                let event = key::event(key, None, modifiers);
+                let edit = runtime.session.key(event);
+                if mode == OutputMode::Unicode {
+                    assert_eq!(
+                        edit.erase, 0,
+                        "Unicode fixed typing must not erase on {vk:#x}"
+                    );
+                }
+                let units: Vec<u16> = document.encode_utf16().collect();
+                let keep = units.len().saturating_sub(edit.erase as usize);
+                let mut text = String::from_utf16(&units[..keep]).expect("valid prefix");
+                text.push_str(&edit.insert);
+                document = text;
+            }
+            if mode == OutputMode::Unicode {
+                assert_eq!(document, "বাংলা");
+            }
+        }
     }
 
     #[test]

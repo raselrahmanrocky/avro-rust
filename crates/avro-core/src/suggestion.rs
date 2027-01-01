@@ -258,6 +258,80 @@ pub fn suggest(keys: &str, options: &SuggestionOptions<'_>) -> Suggestion {
     suggest_with_phonetic(keys, crate::phonetic::translate(keys), options)
 }
 
+/// Builds the candidate list for a fixed layout word `prefix`.
+///
+/// A fixed layout has already typed `prefix` into the document in Bengali
+/// script, so the first row is that word itself and the dictionary words that
+/// start with it follow, ranked by the fixed-layout word list. As in the
+/// phonetic list, Space commits the first row unless the user moves the
+/// highlight, so typing continues to mean exactly what the user typed.
+///
+/// ```
+/// let list = avro_core::suggestion::suggest_fixed("আম", &Default::default());
+/// assert_eq!(list.candidates()[0].text(), "আম");
+/// assert!(list.texts().any(|text| text == "আমার"));
+/// ```
+#[must_use]
+pub fn suggest_fixed(prefix: &str, options: &SuggestionOptions<'_>) -> Suggestion {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    if prefix.is_empty() {
+        return Suggestion {
+            phonetic: String::new(),
+            candidates,
+            selected: 0,
+        };
+    }
+
+    let words: Vec<String> = if options.include_dictionary {
+        crate::dict::suggest_fixed(prefix)
+    } else {
+        Vec::new()
+    };
+    for (order, word) in words.into_iter().enumerate() {
+        let rank = u16::try_from(order).unwrap_or(u16::MAX);
+        push(&mut candidates, &word, Origin::Dictionary, rank);
+    }
+
+    if options.include_emoji {
+        add_emoji(&mut candidates, prefix);
+    }
+
+    let learned = options.learned.and_then(|store| store.words_for(prefix));
+    if let Some(words) = learned {
+        for (word, count) in words {
+            match candidates
+                .iter_mut()
+                .find(|candidate| candidate.text == *word)
+            {
+                Some(candidate) => candidate.learned = *count,
+                None => {
+                    push(&mut candidates, word, Origin::Dictionary, u16::MAX);
+                    if let Some(added) = candidates.last_mut() {
+                        added.learned = *count;
+                    }
+                }
+            }
+        }
+    }
+
+    candidates.sort();
+
+    let mut pinned: Vec<(&str, Origin)> = Vec::with_capacity(2);
+    pinned.push((prefix, Origin::Phonetic));
+    let picked = options.picks.and_then(|table| table.get(prefix));
+    if let Some(word) = picked {
+        pinned.push((word.as_str(), Origin::Dictionary));
+    }
+    pin(&mut candidates, &pinned);
+    candidates.truncate(options.limit.clamp(1, MAX_CANDIDATES));
+
+    Suggestion {
+        phonetic: prefix.to_owned(),
+        candidates,
+        selected: 0,
+    }
+}
+
 /// Builds the candidate list around `phonetic`, which the active layout has
 /// already translated from `keys`.
 pub(crate) fn suggest_with_phonetic(
@@ -919,6 +993,30 @@ mod tests {
         };
         let with_store = suggest("bhalo", &options);
         assert_eq!(plain, with_store);
+    }
+
+    #[test]
+    fn a_fixed_layout_word_leads_its_dictionary_suggestions() {
+        let list = suggest_fixed("আম", &SuggestionOptions::default());
+        assert_eq!(list.candidates()[0].text(), "আম");
+        assert_eq!(list.selected(), 0);
+        assert!(list.texts().any(|text| text == "আমার"), "{list:?}");
+        assert!(
+            list.candidates()[1..]
+                .iter()
+                .all(|candidate| candidate.text().starts_with("আম"))
+                || list
+                    .candidates()
+                    .iter()
+                    .any(|candidate| candidate.origin() == Origin::Emoji),
+            "{list:?}"
+        );
+    }
+
+    #[test]
+    fn a_fixed_layout_word_has_no_list_before_the_first_character() {
+        let list = suggest_fixed("", &SuggestionOptions::default());
+        assert!(list.is_empty());
     }
 
     #[test]

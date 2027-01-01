@@ -12,7 +12,8 @@ use avro_layout::{Layout, LayoutError, LayoutId, TypingStyle};
 use regex::Regex;
 
 use crate::typing::{
-    AnsiMapping, TypingSettings, VK_BACK, VK_RETURN, VK_SPACE, VK_TAB, diff, hasanta_vowel,
+    AnsiMapping, TypingSettings, VK_BACK, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, diff,
+    hasanta_vowel,
 };
 use crate::{Edit, Engine, KeyEvent, OutputMode, Phase};
 
@@ -1078,17 +1079,12 @@ impl StudioFixedEngine {
                 self.handle_backspace();
                 self.emit(self.simulator_text())
             }
-            VK_SPACE | VK_RETURN | VK_TAB => {
-                let has_text = !self.simulator_text().is_empty();
+            // Space, Enter, Tab and Escape end the fixed-layout word in memory.
+            // They never swallow the key: the host owns the delimiter or the
+            // navigation action and inserts or performs it itself.
+            VK_SPACE | VK_RETURN | VK_TAB | VK_ESCAPE => {
                 self.clear_state();
-                if has_text {
-                    Edit {
-                        commit: true,
-                        ..Edit::noop()
-                    }
-                } else {
-                    Edit::noop()
-                }
+                Edit::noop()
             }
             _ => {
                 if is_caret_moving_key(event.vk) {
@@ -1368,6 +1364,11 @@ fn is_caret_moving_key(vk: u32) -> bool {
         vk,
         0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x2D | 0x2E
     )
+}
+
+#[cfg(test)]
+fn fixed_key(vk: u32) -> KeyEvent {
+    KeyEvent::key(vk, Phase::Down)
 }
 
 #[cfg(test)]
@@ -1690,6 +1691,130 @@ mod tests {
     }
 
     #[test]
+    fn test_fixed_layout_arrow_keys_passthrough() {
+        let layout = layout("jatiya");
+        let consonant = avro_layout::studio::studio_vk("KeyJ").expect("KeyJ");
+        for vk in [0x25, 0x27, 0x26, 0x28] {
+            let mut engine = StudioFixedEngine::new(layout.clone());
+            let typed = engine.key(fixed_key(consonant));
+            assert_eq!(typed.insert, "\u{0995}");
+            let edit = engine.key(fixed_key(vk));
+            assert!(!edit.swallow, "arrow key {vk:#x} must not be swallowed");
+            assert!(edit.is_noop(), "arrow key {vk:#x} must not edit text");
+            assert!(
+                engine.buffer().is_empty(),
+                "the word ended at the caret move"
+            );
+        }
+    }
+
+    #[test]
+    fn test_fixed_layout_space_commits_and_emits_space() {
+        let mut session = bangla_session("jatiya");
+        let mut document = String::new();
+        press(&mut session, &mut document, "KeyJ");
+        assert_eq!(document, "\u{0995}");
+        let edit = session.key(fixed_key(VK_SPACE));
+        assert!(
+            !edit.swallow,
+            "Space must reach the host and insert a space"
+        );
+        assert!(edit.is_noop(), "the host types the space itself");
+        apply_edit(&mut document, &edit);
+        document.push(' ');
+        assert_eq!(document, "\u{0995} ");
+        assert!(
+            session.fixed_word().is_none_or(|word| word.is_empty()),
+            "Space ends the fixed word"
+        );
+    }
+
+    #[test]
+    fn test_fixed_layout_backspace_erases_character() {
+        let mut session = bangla_session("jatiya");
+        let mut document = String::new();
+        press(&mut session, &mut document, "KeyJ");
+        assert_eq!(document, "\u{0995}");
+        let edit = session.key(fixed_key(VK_BACK));
+        assert!(edit.swallow, "the engine replaces the text it typed");
+        assert_eq!(edit.erase, 1);
+        assert!(edit.insert.is_empty());
+        apply_edit(&mut document, &edit);
+        assert!(document.is_empty(), "Backspace removes the typed character");
+    }
+
+    #[test]
+    fn test_fixed_layout_suggestions_in_both_unicode_and_ansi() {
+        // `Shift+KeyF`, `KeyF`, `KeyM` spell `আম` in the studio keymap. The
+        // candidate list must be built for the typed Bengali prefix in BOTH
+        // Unicode and ANSI output modes.
+        for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+            let mut session = bangla_session("bijoy-layout");
+            session.set_mode(mode);
+            let mut document = String::new();
+            for token in ["Shift+KeyF", "KeyF", "KeyM"] {
+                press(&mut session, &mut document, token);
+            }
+            assert_eq!(session.fixed_word().as_deref(), Some("আম"), "{mode:?}");
+            let list = session
+                .suggestion(&crate::SuggestionOptions::default())
+                .expect("fixed suggestions in both modes");
+            let texts: Vec<String> = list.texts().map(str::to_owned).collect();
+            assert!(list.candidates().len() > 1, "{mode:?}: {texts:?}");
+            assert!(
+                texts.iter().any(|word| word == "আমার"),
+                "{mode:?}: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_no_stray_backspaces_during_normal_typing() {
+        // Normal fixed-layout typing of `বাংলা` is append-only: every key emits
+        // an insertion with `erase == 0`, so the shell never injects a
+        // synthetic backspace mid-word (which browsers mishandle).
+        for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+            let mut session = bangla_session("bijoy-layout");
+            session.set_mode(mode);
+            let mut document = String::new();
+            for token in ["KeyH", "KeyF", "Shift+KeyQ", "Shift+KeyV", "KeyF"] {
+                let vk = avro_layout::studio::studio_vk(token.trim_start_matches("Shift+"))
+                    .expect("studio key");
+                let shift = token.starts_with("Shift+");
+                let event = KeyEvent {
+                    vk,
+                    ch: None,
+                    modifiers: Modifiers {
+                        shift,
+                        ..Modifiers::default()
+                    },
+                    phase: Phase::Down,
+                };
+                let edit = session.key(event);
+                assert_eq!(edit.erase, 0, "{mode:?}: {token} must not erase mid-word");
+                apply_edit(&mut document, &edit);
+            }
+            match mode {
+                OutputMode::Unicode => assert_eq!(document, "বাংলা"),
+                // ANSI output is the Bijoy-encoded glyph stream for the same word.
+                OutputMode::Ansi => assert_eq!(document, "evsjv"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_fixed_layout_tab_passthrough() {
+        let mut engine = StudioFixedEngine::new(layout("jatiya"));
+        let consonant = avro_layout::studio::studio_vk("KeyJ").expect("KeyJ");
+        let typed = engine.key(fixed_key(consonant));
+        assert_eq!(typed.insert, "\u{0995}");
+        let edit = engine.key(fixed_key(VK_TAB));
+        assert!(!edit.swallow, "Tab must reach the host");
+        assert!(edit.is_noop(), "Tab must not edit text");
+        assert!(engine.buffer().is_empty(), "Tab ends the fixed word");
+    }
+
+    #[test]
     fn a_studio_fixed_session_has_no_candidates_and_no_preview() {
         let mut session = bangla_session("borno");
         let vk = avro_layout::studio::studio_vk("KeyJ").expect("KeyJ");
@@ -1699,10 +1824,10 @@ mod tests {
         assert!(!session.is_composing());
         assert!(session.keys().is_none());
         assert!(session.preview().is_none());
-        assert!(
-            session
-                .suggestion(&crate::SuggestionOptions::default())
-                .is_none()
-        );
+        let list = session
+            .suggestion(&crate::SuggestionOptions::default())
+            .expect("a fixed layout suggests words for its typed prefix");
+        assert_eq!(list.candidates()[0].text(), "\u{0995}");
+        assert!(list.len() > 1);
     }
 }
