@@ -71,6 +71,7 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
         &options.hotkey_layout_switcher,
     )));
     settings.set_auto_change_input_locale(options.auto_change_input_locale);
+    settings.set_tsf_service_registered(crate::tsf_lifecycle::text_service_installed());
     settings.set_show_preview_window(options.show_preview_window);
     settings.set_phonetic_suggestion_mode(options.phonetic_suggestion_mode);
     settings.set_use_tab_to_browse(options.use_tab_to_browse);

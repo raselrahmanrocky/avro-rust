@@ -708,7 +708,7 @@ export global Settings {
         "General",
         "Interface",
         "Global Hotkeys",
-        "Locale/Language",
+        "Input Engine",
         "Avro Phonetic",
         "Fixed Layouts",
         "Global output",
@@ -718,7 +718,7 @@ export global Settings {
         "General Settings...",
         "Interface Settings...",
         "Global Hotkeys Settings...",
-        "Locale/Language Settings...",
+        "Input Engine Settings...",
         "Avro Phonetic Settings...",
         "Fixed Layouts Settings...",
         "Global output Settings...",
@@ -747,6 +747,7 @@ export global Settings {
 
     // Locale/Language (1)
     in-out property <bool> auto-change-input-locale: false;
+    in-out property <bool> tsf-service-registered: false;
 
     // Enabled language-bar profile (1)
     in-out property <bool> enable-profile-bangla: true;
@@ -1138,30 +1139,6 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
-
-                            FluentGroupBox {
-                                title: "Input engine";
-
-                                FluentComboBox {
-                                    model: [
-                                        "Auto: TSF with Low-Level Hook fallback",
-                                        "Windows TSF only",
-                                        "Low-Level Hook only",
-                                    ];
-                                    current-index <=> Settings.input-backend-mode;
-                                }
-
-                                Text {
-                                    text: Settings.input-backend-mode == 1
-                                        ? "Active backend: Windows TSF only"
-                                        : (Settings.input-backend-mode == 2
-                                            ? "Active backend: Low-Level Hook only"
-                                            : "Active backend: Auto (Windows TSF with Low-Level Hook fallback)");
-                                    font-size: 12px;
-                                    color: AppTheme.text-secondary;
-                                    wrap: word-wrap;
-                                }
-                            }
                         }
 
                         // =====================================================
@@ -1424,7 +1401,39 @@ export component SettingsWindow inherits Window {
                         if Settings.active-tab == 3: VerticalLayout {
                             spacing: 12px;
 
-                            Bold {
+                            FluentGroupBox {
+                                title: "Input engine";
+
+                                FluentComboBox {
+                                    model: [
+                                        "Auto: TSF with Low-Level Hook fallback",
+                                        "Windows TSF only",
+                                        "Low-Level Hook only",
+                                    ];
+                                    current-index <=> Settings.input-backend-mode;
+                                }
+
+                                Text {
+                                    text: Settings.input-backend-mode == 1
+                                        ? "Active backend: Windows TSF only"
+                                        : (Settings.input-backend-mode == 2
+                                        ? "Active backend: Low-Level Hook only"
+                                        : "Active backend: Auto (Windows TSF with Low-Level Hook fallback)");
+                                    font-size: 12px;
+                                    color: AppTheme.text-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            if Settings.input-backend-mode == 1: Muted {
+                                text: "TSF natively manages Windows Language Bar integration.";
+                            }
+
+                            if Settings.input-backend-mode == 0: Muted {
+                                text: "TSF takes priority; the legacy locale hack is inactive while TSF is attached to the foreground window.";
+                            }
+
+                            if Settings.input-backend-mode == 2: Bold {
                                 text: "Warning: This is a legacy configuration and known to cause problem with latest editions of Windows. Change this only if you are sure about your action.";
                                 wrap: word-wrap;
                             }
@@ -1432,6 +1441,7 @@ export component SettingsWindow inherits Window {
                             FluentCheck {
                                 text: "Automatically change \"Input Locale\" (Input Language) with Keyboard Mode";
                                 checked <=> Settings.auto-change-input-locale;
+                                enabled: Settings.input-backend-mode == 2;
                             }
 
                             FluentGroupBox {
@@ -1453,7 +1463,9 @@ export component SettingsWindow inherits Window {
                                 alignment: end;
 
                                 FluentButton {
-                                    text: "Install Locale";
+                                    text: Settings.tsf-service-registered
+                                        ? "TSF Service is Registered and Active"
+                                        : "Install / Register TSF Service";
                                     badge: "🛡";
                                     min-height: 26px;
                                     max-height: 26px;

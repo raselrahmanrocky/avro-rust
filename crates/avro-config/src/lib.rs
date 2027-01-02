@@ -72,14 +72,52 @@ pub enum StartupUiMode {
 /// Which Windows input backend drives typing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum InputBackendMode {
+pub enum InputEnginePreference {
     /// TSF when it is available and focused, low-level hook otherwise.
     #[default]
-    AutoTsfWithHookFallback,
+    #[serde(alias = "auto_tsf_with_hook_fallback")]
+    Auto,
     /// Only the Windows TSF text service.
-    ForceTsf,
+    #[serde(alias = "force_tsf")]
+    TsfOnly,
     /// Only the low-level keyboard hook.
-    ForceLowLevelHook,
+    #[serde(alias = "force_low_level_hook")]
+    HookOnly,
+}
+
+/// Backwards-compatible alias for the legacy name.
+pub type InputBackendMode = InputEnginePreference;
+
+#[allow(non_upper_case_globals)]
+impl InputEnginePreference {
+    /// Backwards-compatible alias for [`InputEnginePreference::Auto`].
+    pub const AutoTsfWithHookFallback: Self = Self::Auto;
+    /// Backwards-compatible alias for [`InputEnginePreference::TsfOnly`].
+    pub const ForceTsf: Self = Self::TsfOnly;
+    /// Backwards-compatible alias for [`InputEnginePreference::HookOnly`].
+    pub const ForceLowLevelHook: Self = Self::HookOnly;
+}
+
+/// Unified Windows input-engine and integration configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IntegrationConfig {
+    /// Preferred input engine.
+    pub engine_preference: InputEnginePreference,
+    /// Legacy locale switching, only relevant in hook-only mode.
+    pub auto_change_locale_legacy: bool,
+    /// Whether the single Bangla profile is registered.
+    pub single_bangla_profile: bool,
+}
+
+impl Default for IntegrationConfig {
+    fn default() -> Self {
+        Self {
+            engine_preference: InputEnginePreference::Auto,
+            auto_change_locale_legacy: false,
+            single_bangla_profile: true,
+        }
+    }
 }
 
 /// How committed text is encoded.
@@ -562,6 +600,9 @@ pub struct AvroConfig {
     pub config_version: u64,
     /// The `General` page.
     pub general: GeneralConfig,
+    /// Unified Windows input-engine and integration settings.
+    #[serde(default)]
+    pub integration: IntegrationConfig,
     /// The `Interface` page.
     pub interface: InterfaceConfig,
     /// The `Global Hotkeys` page.
@@ -583,6 +624,7 @@ impl Default for AvroConfig {
         Self {
             config_version: CONFIG_VERSION,
             general: GeneralConfig::default(),
+            integration: IntegrationConfig::default(),
             interface: InterfaceConfig::default(),
             hotkeys: HotkeyConfig::default(),
             locale: LocaleConfig::default(),
@@ -1087,6 +1129,7 @@ impl AvroConfig {
             ..self.output.clone()
         };
         self.general = mapped.general;
+        self.integration = mapped.integration;
         self.interface = interface;
         self.hotkeys = hotkeys;
         self.locale = locale;
@@ -1109,7 +1152,15 @@ impl AvroConfig {
             // A profile written before the label existed only carried an index
             // into a list that no longer exists; the serde default ("Default")
             // applies, and the selection matches whatever files are discovered.
-            let parsed: Self = serde_json::from_value(config.clone())?;
+            let mut parsed: Self = serde_json::from_value(config.clone())?;
+            if config.get("integration").is_none() {
+                parsed.integration.engine_preference = parsed.general.input_backend_mode;
+                parsed.integration.auto_change_locale_legacy =
+                    parsed.locale.auto_change_input_locale;
+                parsed.integration.single_bangla_profile = parsed.enabled_profiles.phonetic
+                    || parsed.enabled_profiles.fixed
+                    || parsed.enabled_profiles.ansi;
+            }
             return Ok(parsed);
         }
         let dialog = root.get("dialog").unwrap_or(&Value::Null);
@@ -1144,6 +1195,7 @@ impl AvroConfig {
             _ => DEFAULT_ANSI_ENCODING.to_owned(),
         };
         let ansi_encoding = canonical_ansi_encoding(&ansi_encoding);
+        let enabled_profiles = enabled_profiles_from_dialog(dialog, defaults.enabled_profiles);
         Self {
             config_version: CONFIG_VERSION,
             general: GeneralConfig {
@@ -1174,10 +1226,24 @@ impl AvroConfig {
                     _ => CloseAction::AskBoth,
                 },
                 input_backend_mode: match index("input_backend_mode", 0) {
-                    1 => InputBackendMode::ForceTsf,
-                    2 => InputBackendMode::ForceLowLevelHook,
-                    _ => InputBackendMode::AutoTsfWithHookFallback,
+                    1 => InputEnginePreference::TsfOnly,
+                    2 => InputEnginePreference::HookOnly,
+                    _ => InputEnginePreference::Auto,
                 },
+            },
+            integration: IntegrationConfig {
+                engine_preference: match index("input_backend_mode", 0) {
+                    1 => InputEnginePreference::TsfOnly,
+                    2 => InputEnginePreference::HookOnly,
+                    _ => InputEnginePreference::Auto,
+                },
+                auto_change_locale_legacy: boolean(
+                    "auto_change_input_locale",
+                    defaults.locale.auto_change_input_locale,
+                ),
+                single_bangla_profile: enabled_profiles.phonetic
+                    || enabled_profiles.fixed
+                    || enabled_profiles.ansi,
             },
             interface: InterfaceConfig {
                 theme: match index("selected_theme_idx", 0) {
@@ -1359,9 +1425,9 @@ impl AvroConfig {
         dialog.insert(
             "input_backend_mode".into(),
             json!(match self.general.input_backend_mode {
-                InputBackendMode::AutoTsfWithHookFallback => 0,
-                InputBackendMode::ForceTsf => 1,
-                InputBackendMode::ForceLowLevelHook => 2,
+                InputEnginePreference::Auto => 0,
+                InputEnginePreference::TsfOnly => 1,
+                InputEnginePreference::HookOnly => 2,
             }),
         );
         dialog.insert(
@@ -1676,6 +1742,7 @@ mod tests {
         // Every dialog field survives a changed config too.
         let mut changed = config;
         changed.general.input_backend_mode = InputBackendMode::ForceTsf;
+        changed.integration.engine_preference = InputBackendMode::ForceTsf;
         changed.general.startup_ui_mode = StartupUiMode::TopBar;
         changed.general.top_bar_close_action = CloseAction::CloseApp;
         changed.interface.theme = InterfaceTheme::Light;
