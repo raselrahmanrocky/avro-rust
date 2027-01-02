@@ -198,6 +198,14 @@ pub mod splash;
 #[cfg(all(windows, feature = "topbar"))]
 pub mod hook_candidates;
 
+/// Backend routing lifecycle: the single owner of the low-level hook thread
+/// and the TSF profile reconciliation that follows the engine preference.
+///
+/// It is behind `windows` and `topbar` because only the Top Bar host decides
+/// which input backends run.
+#[cfg(all(windows, feature = "topbar"))]
+pub mod input_engine;
+
 /// Per-window keyboard mode memory when "Keyboard Mode Switching" is per
 /// application window.
 pub mod window_mode;

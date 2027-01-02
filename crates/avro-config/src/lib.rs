@@ -96,6 +96,49 @@ impl InputEnginePreference {
     pub const ForceTsf: Self = Self::TsfOnly;
     /// Backwards-compatible alias for [`InputEnginePreference::HookOnly`].
     pub const ForceLowLevelHook: Self = Self::HookOnly;
+
+    /// The index of this preference in the dialog's `input_backend_mode`
+    /// choice: `0` Auto, `1` TSF only, `2` hook only.
+    #[must_use]
+    pub const fn dialog_index(self) -> i32 {
+        match self {
+            Self::Auto => 0,
+            Self::TsfOnly => 1,
+            Self::HookOnly => 2,
+        }
+    }
+
+    /// Reads the preference a dialog's `input_backend_mode` index selects.
+    ///
+    /// Unknown indices fall back to [`InputEnginePreference::Auto`], so a value
+    /// written by a newer shell cannot make an older one pick the wrong engine.
+    #[must_use]
+    pub const fn from_dialog_index(index: i32) -> Self {
+        match index {
+            1 => Self::TsfOnly,
+            2 => Self::HookOnly,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Whether this preference installs the low-level keyboard hook.
+    ///
+    /// `TsfOnly` must never install it; `Auto` installs it as the fallback and
+    /// `HookOnly` as the only engine.
+    #[must_use]
+    pub const fn hooks_enabled(self) -> bool {
+        !matches!(self, Self::TsfOnly)
+    }
+
+    /// Whether this preference enables Avro's TSF language profile.
+    ///
+    /// `HookOnly` leaves the native US keyboard in place and must not enable or
+    /// register any Avro profile. `Auto` follows the enabled-profiles set and
+    /// `TsfOnly` force-enables the profile.
+    #[must_use]
+    pub const fn tsf_enabled(self) -> bool {
+        !matches!(self, Self::HookOnly)
+    }
 }
 
 /// Unified Windows input-engine and integration configuration.
@@ -1210,6 +1253,9 @@ impl AvroConfig {
         };
         let ansi_encoding = canonical_ansi_encoding(&ansi_encoding);
         let enabled_profiles = enabled_profiles_from_dialog(dialog, defaults.enabled_profiles);
+        let input_backend_mode = InputEnginePreference::from_dialog_index(
+            i32::try_from(index("input_backend_mode", 0)).unwrap_or(0),
+        );
         Self {
             config_version: CONFIG_VERSION,
             general: GeneralConfig {
@@ -1239,18 +1285,10 @@ impl AvroConfig {
                     1 => CloseAction::CloseApp,
                     _ => CloseAction::AskBoth,
                 },
-                input_backend_mode: match index("input_backend_mode", 0) {
-                    1 => InputEnginePreference::TsfOnly,
-                    2 => InputEnginePreference::HookOnly,
-                    _ => InputEnginePreference::Auto,
-                },
+                input_backend_mode,
             },
             integration: IntegrationConfig {
-                engine_preference: match index("input_backend_mode", 0) {
-                    1 => InputEnginePreference::TsfOnly,
-                    2 => InputEnginePreference::HookOnly,
-                    _ => InputEnginePreference::Auto,
-                },
+                engine_preference: input_backend_mode,
                 auto_change_locale_legacy: boolean(
                     "auto_change_input_locale",
                     defaults.locale.auto_change_input_locale,
@@ -1450,11 +1488,7 @@ impl AvroConfig {
         );
         dialog.insert(
             "input_backend_mode".into(),
-            json!(match self.general.input_backend_mode {
-                InputEnginePreference::Auto => 0,
-                InputEnginePreference::TsfOnly => 1,
-                InputEnginePreference::HookOnly => 2,
-            }),
+            json!(self.general.input_backend_mode.dialog_index()),
         );
         dialog.insert(
             "selected_theme_idx".into(),
@@ -1805,6 +1839,29 @@ mod tests {
         changed.output.ctrl_alt_b_ansi = true;
         let back = AvroConfig::from_dialog_value(&changed.to_dialog_value());
         assert_eq!(back, changed);
+    }
+
+    #[test]
+    fn input_engine_preference_helpers_map_the_dialog_index_and_backends() {
+        for (preference, index, hooks, tsf) in [
+            (InputEnginePreference::Auto, 0, true, true),
+            (InputEnginePreference::TsfOnly, 1, false, true),
+            (InputEnginePreference::HookOnly, 2, true, false),
+        ] {
+            assert_eq!(preference.dialog_index(), index);
+            assert_eq!(InputEnginePreference::from_dialog_index(index), preference);
+            assert_eq!(preference.hooks_enabled(), hooks, "{preference:?}");
+            assert_eq!(preference.tsf_enabled(), tsf, "{preference:?}");
+        }
+        // An index written by a newer shell falls back to Auto.
+        for unknown in [-1, 3, 99] {
+            assert_eq!(
+                InputEnginePreference::from_dialog_index(unknown),
+                InputEnginePreference::Auto
+            );
+        }
+        assert_eq!(InputEnginePreference::HookOnly.dialog_index(), 2);
+        assert_eq!(InputEnginePreference::Auto.dialog_index(), 0);
     }
 
     #[test]

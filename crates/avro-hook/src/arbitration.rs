@@ -4,7 +4,11 @@
 //! service runs inside the focused application, while the low-level hook runs
 //! before the key is dispatched. Exactly one of them may translate a key.
 //! [`decide`] is the pure function that picks the owner from the configured
-//! [`InputBackendMode`] and a small observation of the foreground.
+//! [`InputBackendMode`] and a small observation of the foreground. A Windows
+//! hook can only yield to TSF safely when an Avro TSF context is really active
+//! there: the class is registered, the config enables the Avro profile, the
+//! foreground process has the TSF DLL loaded, and the focused thread is on the
+//! Bengali (`bn-BD`) layout that hosts the profile.
 //!
 //! Global hotkeys are the other owner: the Top Bar registers them with
 //! `RegisterHotKey`, so the hook must pass those keys through untouched even
@@ -12,6 +16,10 @@
 
 use avro_config::{AvroConfig, InputBackendMode};
 use avro_core::Modifiers;
+
+/// Language id of Bengali (Bangladesh): the language the Avro TSF profile is
+/// registered under.
+pub const LANGID_BANGLA: u16 = 0x0845;
 
 /// What the hook knows about the focused window at the moment of a key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +31,59 @@ pub struct Environment {
     pub tsf_focused: bool,
     /// The low-level hook is installed and able to inject input.
     pub hook_available: bool,
+}
+
+/// What the hook observed about the focused window, before the config and the
+/// arbitration rules are applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Foreground {
+    /// The Avro TSF COM class is registered for the current user.
+    pub tsf_registered: bool,
+    /// The foreground process has the Avro TSF DLL loaded.
+    pub tsf_loaded: bool,
+    /// The focused thread's keyboard layout is Bengali (`bn-BD`).
+    pub bangla_layout: bool,
+}
+
+/// Whether a keyboard layout handle belongs to Bengali (Bangladesh).
+///
+/// A Windows keyboard layout handle carries its language id in the low word;
+/// the high word is the device handle. Avro's TSF profile exists only under
+/// `bn-BD` (`0x0845`), so Auto arbitration yields on a `bn-BD` layout and never
+/// on the native US layout.
+#[must_use]
+pub fn layout_is_bangla(hkl: isize) -> bool {
+    (hkl as usize & 0xFFFF) as u16 == LANGID_BANGLA
+}
+
+/// Whether the configuration enables the Avro TSF language profile.
+///
+/// The single Bangla TSF profile is registered while any of the legacy profile
+/// switches (`phonetic`, `fixed`, `ansi`) is on. `HookOnly` never enables a
+/// profile, so Auto must keep handling keys even on a `bn-BD` layout. `Auto`
+/// and `TsfOnly` follow the enabled-profile set.
+#[must_use]
+pub fn tsf_profile_enabled(config: &AvroConfig) -> bool {
+    let profiles = config.enabled_profiles;
+    (profiles.phonetic || profiles.fixed || profiles.ansi)
+        && config.general.input_backend_mode != InputBackendMode::HookOnly
+}
+
+/// Builds the arbitration [`Environment`] from the loaded config and a
+/// foreground observation.
+///
+/// Auto yields to TSF only when every Avro TSF condition holds: the class is
+/// registered, the config enables the Avro profile, the foreground process has
+/// the TSF DLL loaded, and the focused thread is on the `bn-BD` layout. Any
+/// other foreground falls back to the hook. The caller asks only while the hook
+/// is installed, so `hook_available` is always true here.
+#[must_use]
+pub fn environment_from(config: &AvroConfig, foreground: Foreground) -> Environment {
+    Environment {
+        tsf_supported: foreground.tsf_registered && tsf_profile_enabled(config),
+        tsf_focused: foreground.tsf_loaded && foreground.bangla_layout,
+        hook_available: true,
+    }
 }
 
 /// Who owns the key.
@@ -459,5 +520,145 @@ mod tests {
             0x42,
             &modifiers(true, true, false, false)
         ));
+    }
+
+    #[test]
+    fn a_layout_is_bangla_only_when_its_low_word_is_bengali() {
+        // The `bn-BD` substitute layout: the high word is the device handle and
+        // the low word is the language id `0x0845`.
+        assert!(layout_is_bangla(0x0409_0845));
+        assert!(layout_is_bangla(0x0000_0845));
+        // Native US, a swapped word order and "no layout" all fall back to the
+        // hook.
+        assert!(!layout_is_bangla(0x0409_0409));
+        assert!(!layout_is_bangla(0x0845_0409));
+        assert!(!layout_is_bangla(0));
+    }
+
+    #[test]
+    fn the_tsf_profile_is_enabled_by_any_profile_unless_hook_only() {
+        let mut config = AvroConfig::default();
+        assert!(tsf_profile_enabled(&config));
+
+        // Any one enabled profile keeps the single Bangla profile alive.
+        for keep in ["phonetic", "fixed", "ansi"] {
+            let mut config = AvroConfig::default();
+            config.enabled_profiles.phonetic = keep == "phonetic";
+            config.enabled_profiles.fixed = keep == "fixed";
+            config.enabled_profiles.ansi = keep == "ansi";
+            assert!(tsf_profile_enabled(&config), "{keep} alone enables TSF");
+        }
+
+        // No enabled profile means no Avro TSF context to yield to.
+        config.enabled_profiles.phonetic = false;
+        config.enabled_profiles.fixed = false;
+        config.enabled_profiles.ansi = false;
+        assert!(!tsf_profile_enabled(&config));
+
+        // HookOnly never enables a profile, whatever the profile switches say.
+        let mut hook_only = AvroConfig::default();
+        hook_only.general.input_backend_mode = InputBackendMode::HookOnly;
+        assert!(!tsf_profile_enabled(&hook_only));
+
+        // Auto and TsfOnly follow the enabled-profile set.
+        let mut auto = AvroConfig::default();
+        auto.general.input_backend_mode = InputBackendMode::Auto;
+        auto.enabled_profiles.phonetic = false;
+        auto.enabled_profiles.fixed = false;
+        auto.enabled_profiles.ansi = true;
+        assert!(tsf_profile_enabled(&auto));
+        auto.general.input_backend_mode = InputBackendMode::TsfOnly;
+        assert!(tsf_profile_enabled(&auto));
+    }
+
+    #[test]
+    fn auto_yields_only_when_every_tsf_condition_holds() {
+        let config = AvroConfig::default();
+        for registered in [false, true] {
+            for loaded in [false, true] {
+                for bangla in [false, true] {
+                    let foreground = Foreground {
+                        tsf_registered: registered,
+                        tsf_loaded: loaded,
+                        bangla_layout: bangla,
+                    };
+                    let environment = environment_from(&config, foreground);
+                    let expected = if registered && loaded && bangla {
+                        Decision::YieldToTsf
+                    } else {
+                        Decision::HandleInHook
+                    };
+                    assert_eq!(
+                        decide(InputBackendMode::Auto, &environment),
+                        expected,
+                        "registered={registered} loaded={loaded} bangla={bangla}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_profile_or_hook_only_keeps_keys_in_the_hook() {
+        let active = Foreground {
+            tsf_registered: true,
+            tsf_loaded: true,
+            bangla_layout: true,
+        };
+
+        // TSF is fully active in the foreground but the user disabled every
+        // Avro profile: Auto must handle in the hook.
+        let mut config = AvroConfig::default();
+        config.enabled_profiles.phonetic = false;
+        config.enabled_profiles.fixed = false;
+        config.enabled_profiles.ansi = false;
+        let environment = environment_from(&config, active);
+        assert_eq!(
+            decide(InputBackendMode::Auto, &environment),
+            Decision::HandleInHook
+        );
+
+        // HookOnly ignores an otherwise valid TSF context.
+        let mut hook_only = AvroConfig::default();
+        hook_only.general.input_backend_mode = InputBackendMode::HookOnly;
+        let environment = environment_from(&hook_only, active);
+        assert_eq!(
+            decide(InputBackendMode::HookOnly, &environment),
+            Decision::HandleInHook
+        );
+
+        // TsfOnly always yields, even with nothing registered.
+        let environment = environment_from(&AvroConfig::default(), Foreground::default());
+        assert_eq!(
+            decide(InputBackendMode::TsfOnly, &environment),
+            Decision::YieldToTsf
+        );
+    }
+
+    #[test]
+    fn ansi_output_is_not_forced_to_the_hook() {
+        // ANSI output is served by TSF as well; the hook must follow the
+        // configured engine preference instead of forcing HookOnly for ANSI.
+        let mut config = AvroConfig::default();
+        config.output.output_mode = avro_config::OutputMode::Ansi;
+        let active = Foreground {
+            tsf_registered: true,
+            tsf_loaded: true,
+            bangla_layout: true,
+        };
+        assert!(tsf_profile_enabled(&config));
+        let environment = environment_from(&config, active);
+        assert_eq!(
+            decide(InputBackendMode::Auto, &environment),
+            Decision::YieldToTsf
+        );
+        assert_eq!(
+            decide(InputBackendMode::TsfOnly, &environment),
+            Decision::YieldToTsf
+        );
+        assert_eq!(
+            decide(InputBackendMode::HookOnly, &environment),
+            Decision::HandleInHook
+        );
     }
 }

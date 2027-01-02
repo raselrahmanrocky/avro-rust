@@ -4,8 +4,8 @@
 //! pure decisions it uses: the shipped National (Jatiya) studio layout through
 //! `avro_core::Session`, the plans from `avro_tsf::plan` and
 //! `avro_tsf::fixed_tsf`, and a small stand-in for a TSF context that tracks
-//! the open composition, the committed document text and the keys replayed to
-//! the host.
+//! the open composition, the committed document text and the keys handed back
+//! to the host.
 //!
 //! The settings are read from a real `settings.json` through `Store`, so the
 //! inline-composition, prediction and auto-commit switches are exercised from
@@ -90,8 +90,8 @@ fn plain() -> KeyboardState {
 ///
 /// `composition` is what `ITfComposition` holds while active (`None` outside a
 /// composition), `committed` is the text that has left the composition, and
-/// `host_keys` records the keys the shell replayed to the host after ending a
-/// composition.
+/// `host_keys` records the keys the shell handed back to the host after ending
+/// a composition (no synthesized input is involved).
 struct FixedTsf {
     session: Session,
     options: FixedTsfOptions,
@@ -158,8 +158,7 @@ impl FixedTsf {
 
     /// Whether this session uses the TSF inline composition pipeline.
     fn inline(&self) -> bool {
-        self.options
-            .inline_active(self.session.mode() == OutputMode::Unicode)
+        self.options.inline_active()
     }
 
     /// The active `ITfComposition`'s text, or `None` when no composition is
@@ -267,7 +266,7 @@ impl FixedTsf {
 
         if self.composition_units > 0 {
             // Space finalizes the word: auto-commit writes the space itself,
-            // otherwise the host's own space is replayed after the composition.
+            // otherwise the host applies its own space after the composition.
             if vk == VK_SPACE {
                 match fixed_tsf::space_action(
                     self.options.auto_commit_on_space,
@@ -295,7 +294,7 @@ impl FixedTsf {
                 return true;
             }
             if vk == VK_RETURN {
-                // Enter finishes the word and is replayed to the host.
+                // Enter finishes the word and is handed back to the host.
                 self.apply(&fixed_tsf::end_plan());
                 self.session.reset();
                 self.host_key(vk);
@@ -531,7 +530,7 @@ fn test_fixed_layout_tsf_space_finalizes_composition() {
     );
 
     // With auto-commit off, the composition still ends, but the host inserts
-    // its own replayed space.
+    // its own space.
     let mut manual = FixedTsf::new("space-manual", true, true, false);
     manual.type_aam();
     assert!(manual.press(VK_SPACE, plain()));
@@ -543,7 +542,7 @@ fn test_fixed_layout_tsf_space_finalizes_composition() {
     assert_eq!(
         manual.host_keys(),
         &[VK_SPACE],
-        "the host's own space is replayed after the composition ends"
+        "the host's own space is applied after the composition ends"
     );
 }
 

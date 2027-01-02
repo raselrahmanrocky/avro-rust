@@ -34,8 +34,11 @@ pub enum KeyboardLayout {
 #[serde(rename_all = "snake_case")]
 pub enum WindowsProfileKind {
     /// The single Avro Bengali profile, `Avro Keyboard - Bangla`.
+    ///
+    /// It serves Unicode and ANSI output: the profile stays active in ANSI so
+    /// the TSF service can emit the legacy bytes itself.
     AvroBangla,
-    /// The native US keyboard layout, used for English and ANSI output.
+    /// The native US keyboard layout, used for English output.
     SystemEnglish,
 }
 
@@ -78,27 +81,42 @@ pub enum IpcMessage {
 }
 
 /// The Windows profile matching an engine state.
+///
+/// Both Bengali output modes use the Avro Bangla profile: TSF handles ANSI
+/// itself instead of handing those keys to the low-level hook through the
+/// native US keyboard. English remains on the native US layout.
 #[must_use]
 pub fn resolve_target_profile(
     output_mode: OutputMode,
     _keyboard_layout: KeyboardLayout,
 ) -> WindowsProfileKind {
     match output_mode {
-        OutputMode::English | OutputMode::Ansi => WindowsProfileKind::SystemEnglish,
-        OutputMode::Unicode => WindowsProfileKind::AvroBangla,
+        OutputMode::Unicode | OutputMode::Ansi => WindowsProfileKind::AvroBangla,
+        OutputMode::English => WindowsProfileKind::SystemEnglish,
     }
 }
 
 /// Applies a Windows profile activation to the engine state, keeping the
 /// layout family because the single Bangla profile does not encode it.
+///
+/// Activating the Avro Bangla profile preserves the current Bengali output
+/// mode: ANSI stays ANSI so selecting the profile does not silently reset it
+/// to Unicode, while a current English state becomes Unicode. Activating the
+/// native US keyboard always means English.
 #[must_use]
 pub fn apply_activated_profile(
-    _current_output: OutputMode,
+    current_output: OutputMode,
     current_layout: KeyboardLayout,
     activated: WindowsProfileKind,
 ) -> (OutputMode, KeyboardLayout) {
     match activated {
-        WindowsProfileKind::AvroBangla => (OutputMode::Unicode, current_layout),
+        WindowsProfileKind::AvroBangla => {
+            let output_mode = match current_output {
+                OutputMode::Ansi => OutputMode::Ansi,
+                OutputMode::Unicode | OutputMode::English => OutputMode::Unicode,
+            };
+            (output_mode, current_layout)
+        }
         WindowsProfileKind::SystemEnglish => (OutputMode::English, current_layout),
     }
 }
@@ -167,9 +185,10 @@ mod tests {
                 resolve_target_profile(OutputMode::Unicode, layout),
                 WindowsProfileKind::AvroBangla
             );
+            // ANSI is served by the TSF text service, not by the hook.
             assert_eq!(
                 resolve_target_profile(OutputMode::Ansi, layout),
-                WindowsProfileKind::SystemEnglish
+                WindowsProfileKind::AvroBangla
             );
             assert_eq!(
                 resolve_target_profile(OutputMode::English, layout),
@@ -193,9 +212,52 @@ mod tests {
                 apply_activated_profile(
                     OutputMode::Unicode,
                     layout,
+                    WindowsProfileKind::AvroBangla
+                ),
+                (OutputMode::Unicode, layout)
+            );
+            // Activating the Avro profile keeps an active ANSI mode instead of
+            // resetting it to Unicode.
+            assert_eq!(
+                apply_activated_profile(OutputMode::Ansi, layout, WindowsProfileKind::AvroBangla),
+                (OutputMode::Ansi, layout)
+            );
+            assert_eq!(
+                apply_activated_profile(
+                    OutputMode::Unicode,
+                    layout,
                     WindowsProfileKind::SystemEnglish
                 ),
                 (OutputMode::English, layout)
+            );
+            assert_eq!(
+                apply_activated_profile(
+                    OutputMode::Ansi,
+                    layout,
+                    WindowsProfileKind::SystemEnglish
+                ),
+                (OutputMode::English, layout)
+            );
+            // English on the native US keyboard already.
+            assert_eq!(
+                apply_activated_profile(
+                    OutputMode::English,
+                    layout,
+                    WindowsProfileKind::SystemEnglish
+                ),
+                (OutputMode::English, layout)
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_round_trips_through_the_bangla_profile_without_a_mode_reset() {
+        for layout in [KeyboardLayout::Phonetic, KeyboardLayout::Fixed] {
+            let target = resolve_target_profile(OutputMode::Ansi, layout);
+            assert_eq!(target, WindowsProfileKind::AvroBangla);
+            assert_eq!(
+                apply_activated_profile(OutputMode::Ansi, layout, target),
+                (OutputMode::Ansi, layout)
             );
         }
     }

@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{
-    AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering as AtomicOrdering,
-};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -19,10 +17,9 @@ use windows::Win32::Foundation::{E_FAIL, FALSE, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0,
-    INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
-    ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN,
-    VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -44,7 +41,7 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, SetForegroundWindow,
+    GetGUIThreadInfo,
 };
 use windows::core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement, w};
 
@@ -319,8 +316,6 @@ pub(crate) struct State {
     /// Used to verify that Avro is still the active profile before a key is
     /// claimed. Windows can switch the profile without deactivating the TIP.
     profile_manager: Option<Apartment<ITfInputProcessorProfileMgr>>,
-    /// The key this shell took from the host and still owes it.
-    replay: Option<Replay>,
     /// The category-manager atom of the composition attribute, registered at
     /// activation. Hosts render a composition range from this value; without
     /// it an open word has no preedit style of its own.
@@ -493,7 +488,6 @@ pub(crate) fn empty_state_for_tests() -> Arc<Mutex<State>> {
         bangla_mode: true,
         thread_mgr: None,
         profile_manager: None,
-        replay: None,
         display_atom: None,
         candidates: candidates::SuggestionWindow::new(),
         store: Arc::new(store::Store::default()),
@@ -1141,7 +1135,6 @@ impl TextService {
                 bangla_mode: avro_ipc::keyboard_mode_or_bangla(),
                 thread_mgr: None,
                 profile_manager: None,
-                replay: None,
                 display_atom: None,
                 candidates: candidates::SuggestionWindow::new(),
                 store: Arc::new(store::Store::default()),
@@ -2155,10 +2148,10 @@ impl EventSink {
             }
             if vk == VK_RETURN.0 as u32 && self.commit_candidate(context, id, tid) {
                 // Enter still sends the message or starts the next line. The
-                // candidate commit ended the composition synchronously, and the
-                // key is replayed once the host has processed that end.
-                arm_replay(&self.state, vk, keyboard);
-                return Ok(TRUE);
+                // candidate commit ended the composition synchronously, so the
+                // key is handed straight back to the host; it acts on the caret
+                // at the end of the committed word in the same key event.
+                return Ok(FALSE);
             }
             if vk == VK_SPACE.0 as u32
                 && auto_commit_on_space
@@ -2180,21 +2173,15 @@ impl EventSink {
 
         if composition > 0 {
             // Navigation, Tab, Enter and plain-Ctrl shortcuts finish the word
-            // before the host sees them. The test phase already committed the
-            // ones it claimed and replays them after the composition ends.
+            // before the host sees them. The composition is ended inside this
+            // synchronous TSF edit session, and the key itself is returned to
+            // the host by answering FALSE, so the host applies it to committed
+            // text without any synthesized input.
             if let Some(boundary) = key::composition_boundary(vk, keyboard) {
                 match boundary {
                     key::CompositionBoundary::CommitAndPass => {
-                        commit_fixed_composition(
-                            &self.state,
-                            context,
-                            id,
-                            tid,
-                            session,
-                            vk,
-                            keyboard,
-                        );
-                        return Ok(TRUE);
+                        commit_fixed_composition(&self.state, context, id, tid, session);
+                        return Ok(FALSE);
                     }
                     key::CompositionBoundary::Cancel => {
                         cancel_composition(&self.state, context, id, tid, session, composition);
@@ -2215,16 +2202,8 @@ impl EventSink {
                         return Ok(TRUE);
                     }
                     fixed_tsf::SpaceAction::EndAndPass => {
-                        commit_fixed_composition(
-                            &self.state,
-                            context,
-                            id,
-                            tid,
-                            session,
-                            vk,
-                            keyboard,
-                        );
-                        return Ok(TRUE);
+                        commit_fixed_composition(&self.state, context, id, tid, session);
+                        return Ok(FALSE);
                     }
                 }
             }
@@ -2396,13 +2375,8 @@ impl EventSink {
             store_context_session(&self.state, id, session, None);
             self.clear_candidates();
             if !text.is_empty() {
-                if is_neutral_ascii_symbol(&text) {
-                    if !send_unicode_text(&text) {
-                        let _ = request_plan(&self.state, context, tid, transient_plan(text));
-                    }
-                } else {
-                    let _ = request_plan(&self.state, context, tid, transient_plan(text));
-                }
+                // Pure TSF insertion: no synthesized keyboard events.
+                let _ = request_plan(&self.state, context, tid, transient_plan(text));
             }
             return Ok(TRUE);
         }
@@ -2578,25 +2552,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
-        if vk == VK_BACK.0 as u32 && take_one(&INJECTED_BACKSPACES) {
-            INJECTED_PASS_PENDING.store(true, AtomicOrdering::SeqCst);
-            return Ok(FALSE);
-        }
-        INJECTED_PASS_PENDING.store(false, AtomicOrdering::SeqCst);
-        if vk == VK_RETURN.0 as u32 && take_one(&INJECTED_RETURNS) {
-            INJECTED_RETURN_PASS.store(true, AtomicOrdering::SeqCst);
-            return Ok(FALSE);
-        }
-        INJECTED_RETURN_PASS.store(false, AtomicOrdering::SeqCst);
-        if let Some(answer) = replay_answer(&self.state, vk) {
-            return Ok(answer);
-        }
         self.reload_config_if_changed();
         let Some(context) = context.cloned() else {
             return Ok(FALSE);
         };
 
-        let (id, tid, candidate, composition, fixed_tsf) = {
+        let (id, candidate, composition, fixed_tsf) = {
             let state = lock(&self.state);
             if !state.active
                 || !avro_profile_is_active(&state)
@@ -2614,35 +2575,23 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             };
             (
                 id,
-                state.tid,
                 context_state.session.clone(),
                 context_state.composition_units,
                 state.store.fixed_tsf_options(),
             )
         };
-        let fixed_inline =
-            fixed_tsf.inline_active(candidate.mode() == avro_core::OutputMode::Unicode);
+        let fixed_inline = fixed_tsf.inline_active();
 
         if !candidate.is_phonetic() {
             // While a fixed-layout composition is open the test phase follows
-            // the composition contract: boundaries are claimed and committed
-            // here (or cancelled in OnKeyDown), Space/Backspace are ours, and
-            // navigation keys stay with the host.
+            // the composition contract: boundaries are claimed here so
+            // `OnKeyDown` can commit or cancel them in a synchronous TSF edit
+            // session, Space/Backspace are ours, and navigation keys stay with
+            // the host.
             if fixed_inline && composition > 0 {
                 if let Some(boundary) = key::composition_boundary(vk, keyboard) {
                     match boundary {
-                        key::CompositionBoundary::CommitAndPass => {
-                            commit_fixed_composition(
-                                &self.state,
-                                &context,
-                                id,
-                                tid,
-                                candidate,
-                                vk,
-                                keyboard,
-                            );
-                            return Ok(TRUE);
-                        }
+                        key::CompositionBoundary::CommitAndPass => return Ok(TRUE),
                         key::CompositionBoundary::Cancel => return Ok(TRUE),
                     }
                 }
@@ -2670,16 +2619,17 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                     return Ok(TRUE);
                 }
                 if vk == VK_ESCAPE.0 as u32 || fixed_boundary_key(vk, keyboard) {
-                    // Escape is finalized by `escape_answer` in OnKeyDown; a
-                    // caret key or Tab-with-modifier ends the word there and
-                    // still belongs to the host.
-                    return Ok(FALSE);
+                    // Claim the key so `OnKeyDown` finalizes the composition:
+                    // Escape cancels it, and a caret key ends it before the
+                    // key is handed back to the host.
+                    return Ok(TRUE);
                 }
                 if is_plain_ctrl_chord(keyboard) {
                     // Plain Ctrl shortcuts other than the ones
                     // `composition_boundary` names finish the word in OnKeyDown
-                    // and still reach the application.
-                    return Ok(FALSE);
+                    // and still reach the application. Claim the key so the down
+                    // callback runs and ends the composition first.
+                    return Ok(TRUE);
                 }
                 let modifiers =
                     modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
@@ -2781,12 +2731,11 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         if composition > 0 {
             match key::composition_boundary(vk, keyboard) {
                 Some(key::CompositionBoundary::CommitAndPass) => {
-                    // Commit in the test phase and take the key. The host
-                    // still has its insertion point at the composition start
-                    // while this event runs, so the key cannot be passed on
-                    // now: it is sent back once the host has processed the
-                    // end of the composition.
-                    commit_composition(&self.state, &context, id, tid, candidate, vk, keyboard);
+                    // Claim the key so `OnKeyDown` runs and ends the
+                    // composition in a synchronous TSF edit session. The down
+                    // callback answers FALSE afterwards, handing the key itself
+                    // to the host once the composition is committed; nothing is
+                    // synthesized here.
                     return Ok(TRUE);
                 }
                 Some(key::CompositionBoundary::Cancel) => {
@@ -2850,26 +2799,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
         let vk = wparam.0 as u32;
-        if vk == VK_BACK.0 as u32 {
-            if INJECTED_PASS_PENDING.swap(false, AtomicOrdering::SeqCst) {
-                return Ok(FALSE);
-            }
-            if take_one(&INJECTED_BACKSPACES) {
-                return Ok(FALSE);
-            }
-        }
-        if vk == VK_RETURN.0 as u32 {
-            if INJECTED_RETURN_PASS.swap(false, AtomicOrdering::SeqCst) {
-                return Ok(FALSE);
-            }
-            if take_one(&INJECTED_RETURNS) {
-                return Ok(FALSE);
-            }
-        }
-        remember_document_foreground();
-        if let Some(answer) = replay_answer(&self.state, vk) {
-            return Ok(answer);
-        }
         self.reload_config_if_changed();
         let scan = (lparam.0 as u32 >> 16) & 0xff;
         let Some((mut bytes, mut keyboard)) = read_keyboard() else {
@@ -2970,7 +2899,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             // `ITfComposition`, the card anchors to it, and the same plans the
             // phonetic path uses start, update, commit and clear the preedit.
             // Disabled (or in ANSI mode) the direct fixed path below still runs.
-            if fixed_tsf.inline_active(candidate.mode() == avro_core::OutputMode::Unicode) {
+            if fixed_tsf.inline_active() {
                 return self.fixed_inline_key(
                     &context,
                     id,
@@ -3018,10 +2947,10 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                     return Ok(TRUE);
                 }
                 if vk == VK_RETURN.0 as u32 && self.commit_candidate(&context, id, tid) {
-                    // The replacement is injected before the newline, so the
-                    // host must not process this Enter ahead of that queue.
-                    let _ = inject_virtual_key(VK_RETURN);
-                    return Ok(TRUE);
+                    // The candidate replacement ended the composition in this
+                    // synchronous edit session; Enter now belongs to the host,
+                    // which sends the message or starts the next line.
+                    return Ok(FALSE);
                 }
                 if vk == VK_SPACE.0 as u32 && self.highlighted_space_word(id).is_some() {
                     return Ok(BOOL::from(
@@ -3069,30 +2998,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             let mut plan = plan::plan_fixed(&edit);
             if symbol_key {
                 plan.pass_to_host = false;
-                let symbol_text = if edit.insert.is_empty() {
-                    character.map(|ch| ch.to_string())
-                } else {
-                    Some(edit.insert.clone())
-                };
-                if let Some(text) = symbol_text.filter(|text| is_neutral_ascii_symbol(text)) {
-                    // Word puts neutral ASCII symbols inserted through SetText
-                    // in the Latin run, even with the Bengali language tag.
-                    // Apply any fixed-layout erase first, then deliver the
-                    // symbol as a key event so Word keeps it in the complex run.
-                    if edit.erase > 0 && !plan.pass_to_host {
-                        plan.insert.clear();
-                        plan.pass_to_host = false;
-                        if !inject_fixed_edit(edit.erase, "") {
-                            return Ok(TRUE);
-                        }
-                    }
-                    store_context_session(&self.state, id, candidate, None);
-                    self.clear_candidates();
-                    if !send_unicode_text(&text) {
-                        let _ = request_plan(&self.state, &context, tid, transient_plan(text));
-                    }
-                    return Ok(TRUE);
-                }
                 if edit.is_noop() {
                     let Some(text) = character.map(|ch| ch.to_string()) else {
                         store_context_session(&self.state, id, candidate, None);
@@ -3108,14 +3013,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 // the card; a word that is still in progress keeps it up to date.
                 self.refresh_candidates(&context, id, tid);
                 return Ok(BOOL::from(!pass_to_host));
-            }
-            if plan.erase > 0 && !pass_to_host {
-                if !inject_fixed_edit(plan.erase, &plan.insert) {
-                    return Ok(TRUE);
-                }
-                store_context_session(&self.state, id, candidate, None);
-                self.refresh_candidates(&context, id, tid);
-                return Ok(TRUE);
             }
             if !request_plan(&self.state, &context, tid, plan) {
                 return Ok(if symbol_key { TRUE } else { FALSE });
@@ -3154,15 +3051,14 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             if vk == VK_RETURN.0 as u32 {
                 // Enter chooses the row the list is showing, but it is still
                 // the host's key: a chat window has to send the message and
-                // an editor has to start the next line. The composition ends
-                // inside this callback, so the key is handed back once the
-                // host has processed that end, the same way the boundary
-                // path does it.
+                // an editor has to start the next line. The candidate commit
+                // ends the composition inside this synchronous edit session,
+                // and the key is then passed directly to the host by answering
+                // FALSE; nothing is synthesized.
                 if !self.commit_candidate(&context, id, tid) {
                     return Ok(FALSE);
                 }
-                arm_replay(&self.state, vk, keyboard);
-                return Ok(TRUE);
+                return Ok(FALSE);
             }
             if vk == VK_SPACE.0 as u32 && self.highlighted_space_word(id).is_some() {
                 // Space commits the row the user moved to, exactly as a click
@@ -3198,13 +3094,12 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
 
             match boundary {
                 key::CompositionBoundary::CommitAndPass => {
-                    // The test callback normally commits the composition and
-                    // takes the key, so this branch only runs when the host
-                    // called OnKeyDown on its own. Commit here as well, take
-                    // the key, and let the sender hand it to the host after
-                    // the composition end has been processed.
+                    // End the composition in a synchronous edit session and
+                    // hand the key itself to the host by answering FALSE. The
+                    // host applies it to the caret at the end of the committed
+                    // text without any synthesized input.
                     commit_composition(&self.state, &context, id, tid, candidate, vk, keyboard);
-                    return Ok(TRUE);
+                    return Ok(FALSE);
                 }
                 key::CompositionBoundary::Cancel => {
                     // The visible composition goes away, the engine forgets
@@ -3248,35 +3143,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         let event = key::event(vk, character, keyboard, Phase::Down);
         let starts_pending = key::starts_pending_punctuation(vk, character, keyboard);
 
-        if symbol_key
-            && key::ends_phonetic_composition(vk, keyboard)
-            && composition > 0
-            && pending_punctuation.is_none()
-            && starts_pending.is_none()
-        {
-            let mut sampler = candidate.clone();
-            let edit = sampler.key(event);
-            let text = if edit.insert.is_empty() {
-                character.map(|ch| ch.to_string())
-            } else {
-                Some(edit.insert)
-            };
-            if let Some(text) = text.filter(|text| is_neutral_ascii_symbol(text)) {
-                if !request_plan(&self.state, &context, tid, end_plan()) {
-                    let mut state = lock(&self.state);
-                    state.reset_context(id);
-                    return Ok(TRUE);
-                }
-                candidate.finish_word();
-                store_context_session(&self.state, id, candidate, None);
-                self.clear_candidates();
-                if !send_unicode_text(&text) {
-                    let _ = request_plan(&self.state, &context, tid, transient_plan(text));
-                }
-                return Ok(TRUE);
-            }
-        }
-
         // A standalone punctuation or symbol outside an active word is a
         // transient insertion, not a composition: SetText writes the
         // character, the edit session stamps the Bengali language property,
@@ -3296,14 +3162,6 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             let Some(text) = text else {
                 return Ok(TRUE);
             };
-            if is_neutral_ascii_symbol(&text) {
-                store_context_session(&self.state, id, candidate, None);
-                self.clear_candidates();
-                if !send_unicode_text(&text) {
-                    let _ = request_plan(&self.state, &context, tid, transient_plan(text));
-                }
-                return Ok(TRUE);
-            }
             if !request_plan(&self.state, &context, tid, transient_plan(text)) {
                 return Ok(TRUE);
             }
@@ -4018,15 +3876,27 @@ fn tag_language(context: &ITfContext, ec: u32, range: &ITfRange) {
     let _ = unsafe { property.SetValue(ec, range, &value) };
 }
 
+/// Tags a range with the Bengali language id unless the session emits ANSI.
+///
+/// ANSI output consists of Latin bytes that the user's chosen ANSI font draws
+/// as Bengali glyphs. Tagging those bytes as Bengali would make rich editors
+/// select a Unicode Bengali font instead and break the legacy mapping, so the
+/// host's language stays untouched in ANSI mode.
+fn tag_output_language(context: &ITfContext, ec: u32, range: &ITfRange, ansi: bool) {
+    if !ansi {
+        tag_language(context, ec, range);
+    }
+}
+
 /// Tags the composition's text as Bengali and ends the composition.
 ///
 /// The range outlives the composition as committed document text, so it has to
 /// carry the Bengali language property before the host turns it into ordinary
 /// content.
-fn finish_composition(context: &ITfContext, ec: u32, composition: &ITfComposition) {
+fn finish_composition(context: &ITfContext, ec: u32, composition: &ITfComposition, ansi: bool) {
     // SAFETY: the composition belongs to this context and edit cookie.
     if let Ok(range) = unsafe { composition.GetRange() } {
-        tag_language(context, ec, &range);
+        tag_output_language(context, ec, &range, ansi);
     }
     unmark_composition(context, ec, composition);
     // SAFETY: the cookie is the edit session's and the composition was started
@@ -4053,15 +3923,10 @@ fn unmark_composition(context: &ITfContext, ec: u32, composition: &ITfCompositio
 /// The engine sees the boundary key first, so its word state follows the same
 /// rule as the host is about to apply: a space finalises the word, a caret
 /// key drops it, and a Ctrl shortcut forgets it. The TSF edit session then
-/// ends the composition and leaves the caret after the text that stays in the
-/// document.
-///
-/// The edit session is synchronous, so the composition is closed before this
-/// function returns. The host has not processed the end of the composition
-/// yet, though: RichEdit keeps its insertion point at the composition start
-/// until it does, so a key handed over in this same cycle would paste, tab or
-/// delete in front of the committed word. The key is therefore taken here and
-/// sent back once the host is done with this event.
+/// ends the composition, tags the committed range and leaves the caret after
+/// the text that stays in the document. The caller answers FALSE to the key
+/// sink, so the host applies the boundary key itself to the committed text;
+/// no synthesized input is involved.
 fn commit_composition(
     state: &Arc<Mutex<State>>,
     context: &ITfContext,
@@ -4088,7 +3953,6 @@ fn commit_composition(
                 let _ = session.key(event);
                 store_context_session(state, id, session, None);
                 clear_candidates(state);
-                arm_replay(state, vk, keyboard);
                 return true;
             }
         }
@@ -4103,27 +3967,22 @@ fn commit_composition(
     }
     store_context_session(state, id, session, None);
     clear_candidates(state);
-    arm_replay(state, vk, keyboard);
     true
 }
 
-/// Ends a fixed-layout inline composition at a boundary key and replays the key
-/// once the host has processed the end.
+/// Ends a fixed-layout inline composition at a boundary key.
 ///
 /// The fixed engine forgets its word at the boundary, while the composition's
 /// visible text stays in the document as committed text. The key that asked for
-/// the boundary (Enter, Tab, a Ctrl shortcut, ...) still belongs to the host, so
-/// it is armed for replay exactly like the phonetic path: the host keeps its
-/// insertion point at the composition start until it processes the end, and a
-/// key delivered before that would land in front of the committed word.
+/// the boundary (Enter, Tab, a Ctrl shortcut, ...) still belongs to the host;
+/// the caller answers FALSE to the key sink so the host applies it to the
+/// committed text, with no synthesized input.
 fn commit_fixed_composition(
     state: &Arc<Mutex<State>>,
     context: &ITfContext,
     id: usize,
     tid: u32,
     mut session: Session,
-    vk: u32,
-    keyboard: KeyboardState,
 ) -> bool {
     session.reset();
     if !request_plan(state, context, tid, fixed_tsf::end_plan()) {
@@ -4133,267 +3992,15 @@ fn commit_fixed_composition(
     }
     store_context_session(state, id, session, None);
     clear_candidates(state);
-    arm_replay(state, vk, keyboard);
     true
 }
 
-/// How long the shell waits before it sends a key back to the host.
-///
-/// The host finishes the key event that ended the composition first; only then
-/// does it move its caret to the end of the committed text. The copy has to
-/// arrive after that bookkeeping and still while the user holds the modifiers.
-const REPLAY_DELAY: Duration = Duration::from_millis(45);
-
-/// A key that arrives sooner than this after a commit is the original key
-/// event, which the shell has to keep; a later one is the copy it sent back.
-const REPLAY_SETTLE: Duration = Duration::from_millis(20);
-
-/// A key the shell committed a composition for and now owes the host.
-struct Replay {
-    vk: u32,
-    keyboard: KeyboardState,
-    at: Instant,
-    /// The window that had the focus when the key was taken.
-    window: usize,
-}
-
-/// Remembers the key for the background sender.
-fn arm_replay(state: &Arc<Mutex<State>>, vk: u32, keyboard: KeyboardState) {
-    // SAFETY: the call takes no arguments and cannot fail.
-    let window = unsafe { GetForegroundWindow() };
-    let at = Instant::now();
-    {
-        let mut state = lock(state);
-        state.replay = Some(Replay {
-            vk,
-            keyboard,
-            at,
-            window: window.0 as usize,
-        });
-    }
-    let state = Arc::clone(state);
-    std::thread::spawn(move || {
-        std::thread::sleep(REPLAY_DELAY);
-        let pending = {
-            let state = lock(&state);
-            match state.replay.as_ref() {
-                Some(replay) if replay.vk == vk && replay.at == at && state.active => {
-                    Some((replay.keyboard, replay.window))
-                }
-                _ => None,
-            }
-        };
-        let Some((keyboard, window)) = pending else {
-            return;
-        };
-        // SAFETY: the call takes no arguments and cannot fail.
-        let foreground = unsafe { GetForegroundWindow() };
-        if foreground.0 as usize != window {
-            // The user moved on; the key belongs to the window that asked for
-            // it and would otherwise land in the wrong document.
-            return;
-        }
-        send_key(vk, keyboard);
-    });
-}
-
-/// Answers the key sink for a key that came back from the sender.
-///
-/// The original event is still arriving right after the commit, so the answer
-/// depends on time: the immediate one is kept, the delayed copy is passed to
-/// the host and clears the record.
-fn replay_answer(state: &Arc<Mutex<State>>, vk: u32) -> Option<BOOL> {
-    let mut state = lock(state);
-    let replay = state.replay.as_ref()?;
-    if replay.vk != vk {
-        return None;
-    }
-    if replay.at.elapsed() < REPLAY_SETTLE {
-        return Some(TRUE);
-    }
-    state.replay = None;
-    Some(FALSE)
-}
-
-/// Sends one key with the modifiers it was pressed with.
-fn send_key(vk: u32, keyboard: KeyboardState) {
-    let mut inputs = Vec::with_capacity(6);
-    let mut pressed = Vec::new();
-    for (modifier, wanted) in [(VK_SHIFT.0, keyboard.shift), (VK_CONTROL.0, keyboard.ctrl)] {
-        // A modifier the user has already released is pressed for the duration
-        // of the key so the host sees the same shortcut. One that is still
-        // held is left alone: pressing it again would unbalance its state.
-        // SAFETY: reads one virtual key's state.
-        if wanted && unsafe { GetAsyncKeyState(i32::from(modifier)) } >= 0 {
-            pressed.push(modifier);
-            inputs.push(key_input(modifier, 0));
-        }
-    }
-    inputs.push(key_input(vk as u16, 0));
-    inputs.push(key_input(vk as u16, KEYEVENTF_KEYUP.0));
-    for modifier in pressed {
-        inputs.push(key_input(modifier, KEYEVENTF_KEYUP.0));
-    }
-    // SAFETY: the slice owns every input and the size is the struct's.
-    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-}
-
-/// Marks keys this service injects so Avro's own keyboard hook does not treat
-/// a replayed keystroke as a fresh global hotkey.
-const INJECTED_TAG: usize = 0x4F52_5641;
-
-/// Backspaces queued by a fixed-layout replacement and still to pass the key sink.
-static INJECTED_BACKSPACES: AtomicUsize = AtomicUsize::new(0);
-static INJECTED_PASS_PENDING: AtomicBool = AtomicBool::new(false);
-static INJECTED_RETURNS: AtomicUsize = AtomicUsize::new(0);
-static INJECTED_RETURN_PASS: AtomicBool = AtomicBool::new(false);
-/// Top-level window that was handling the fixed word before a popup click.
-static DOCUMENT_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
-
-fn take_one(counter: &AtomicUsize) -> bool {
-    let mut current = counter.load(AtomicOrdering::SeqCst);
-    loop {
-        if current == 0 {
-            return false;
-        }
-        match counter.compare_exchange(
-            current,
-            current - 1,
-            AtomicOrdering::SeqCst,
-            AtomicOrdering::SeqCst,
-        ) {
-            Ok(_) => return true,
-            Err(next) => current = next,
-        }
-    }
-}
-
-fn remember_document_foreground() {
-    let foreground = unsafe { GetForegroundWindow() };
-    if !foreground.0.is_null() {
-        DOCUMENT_FOREGROUND.store(foreground.0 as isize, AtomicOrdering::SeqCst);
-    }
-}
-
-fn restore_document_foreground() {
-    let raw = DOCUMENT_FOREGROUND.load(AtomicOrdering::SeqCst);
-    if raw == 0 {
-        return;
-    }
-    let hwnd = HWND(raw as *mut std::ffi::c_void);
-    // SAFETY: the handle was a foreground window observed on this desktop.
-    unsafe {
-        if GetForegroundWindow() != hwnd {
-            let _ = SetForegroundWindow(hwnd);
-        }
-    }
-}
-
-/// Replaces already typed fixed-layout text through the host's own input path.
-/// Windows 11 Notepad's TSF range does not shift, so erasing cannot go through
-/// a TSF edit session there. The backspaces are tagged and pass the key sink.
-fn inject_fixed_edit(erase: u32, insert: &str) -> bool {
-    let mut inputs = Vec::new();
-    for _ in 0..erase {
-        inputs.push(key_input(VK_BACK.0, 0));
-        inputs.push(key_input(VK_BACK.0, KEYEVENTF_KEYUP.0));
-    }
-    for ch in insert.chars() {
-        let mut buffer = [0u16; 2];
-        for unit in ch.encode_utf16(&mut buffer) {
-            inputs.push(unicode_input(*unit, KEYEVENTF_UNICODE.0));
-            inputs.push(unicode_input(
-                *unit,
-                KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0,
-            ));
-        }
-    }
-    if inputs.is_empty() {
-        return true;
-    }
-    restore_document_foreground();
-    INJECTED_BACKSPACES.fetch_add(erase as usize, AtomicOrdering::SeqCst);
-    // SAFETY: the slice owns every input and the size is the struct's.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
-    if sent == 0 {
-        INJECTED_BACKSPACES.fetch_sub(erase as usize, AtomicOrdering::SeqCst);
-        return false;
-    }
-    true
-}
-
-fn inject_virtual_key(vk: VIRTUAL_KEY) -> bool {
-    restore_document_foreground();
-    let inputs = [key_input(vk.0, 0), key_input(vk.0, KEYEVENTF_KEYUP.0)];
-    if vk == VK_RETURN {
-        INJECTED_RETURNS.fetch_add(1, AtomicOrdering::SeqCst);
-    }
-    // SAFETY: the array owns both inputs and the size is the struct's.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent == 0 && vk == VK_RETURN {
-        INJECTED_RETURNS.fetch_sub(1, AtomicOrdering::SeqCst);
-    }
-    sent == 2
-}
-
-/// Whether `text` is a neutral ASCII symbol that Word only keeps in the
-/// complex-script run when it arrives as a key event.
-pub(crate) fn is_neutral_ascii_symbol(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|ch| ch.is_ascii_punctuation())
-}
-
-/// Injects Unicode text as synthetic key events and answers whether every
-/// event was accepted.
-fn send_unicode_text(text: &str) -> bool {
-    let mut inputs = Vec::new();
-    for ch in text.chars() {
-        let mut buffer = [0u16; 2];
-        for unit in ch.encode_utf16(&mut buffer) {
-            inputs.push(unicode_input(*unit, KEYEVENTF_UNICODE.0));
-            inputs.push(unicode_input(
-                *unit,
-                KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0,
-            ));
-        }
-    }
-    if inputs.is_empty() {
-        return false;
-    }
-    let expected = inputs.len();
-    // SAFETY: the slice owns every input and the size is the struct's.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
-    sent == expected
-}
-
-fn unicode_input(unit: u16, flags: u32) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
-                wScan: unit,
-                dwFlags: KEYBD_EVENT_FLAGS(flags),
-                time: 0,
-                dwExtraInfo: INJECTED_TAG,
-            },
-        },
-    }
-}
-
-fn key_input(vk: u16, flags: u32) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
-                dwFlags: KEYBD_EVENT_FLAGS(flags),
-                time: 0,
-                dwExtraInfo: INJECTED_TAG,
-            },
-        },
-    }
-}
+// The TSF shell never synthesizes keyboard input. Boundary keys that the host
+// must act on (`Enter`, `Tab`, caret movement, Ctrl shortcuts) are committed in
+// their own synchronous TSF edit session and then passed back to the host by
+// returning `FALSE` from `OnKeyDown`; the host applies them to the caret after
+// the committed composition. `Space` is written by the shell in the same edit
+// as the word so it can never land in front of the committed text.
 
 /// Removes the visible composition and forgets the word in progress.
 ///
@@ -4492,7 +4099,7 @@ fn commit_candidate_text(
     context: &ITfContext,
     suffix: &str,
 ) -> bool {
-    let (erase, insert, inject, fixed, open) = {
+    let (erase, insert, fixed, open) = {
         let state = lock(state);
         let Some(context_state) = state.contexts.get(&id) else {
             return false;
@@ -4509,7 +4116,7 @@ fn commit_candidate_text(
                 let erase = committed_word_units(shown.as_deref(), context_state.composition_units);
                 let mut insert = rendered(&session, &text);
                 insert.push_str(suffix);
-                (erase, insert, false, true, true)
+                (erase, insert, true, true)
             } else {
                 let Some(prefix) = session.fixed_word().filter(|word| !word.is_empty()) else {
                     return false;
@@ -4517,20 +4124,14 @@ fn commit_candidate_text(
                 let erase = units(&rendered(&session, &prefix));
                 let mut insert = rendered(&session, &text);
                 insert.push_str(suffix);
-                (erase, insert, true, true, false)
+                (erase, insert, true, false)
             }
         } else {
             let shown = displayed_word(context_state);
             let erase = committed_word_units(shown.as_deref(), context_state.composition_units);
             let mut insert = rendered(&session, &text);
             insert.push_str(suffix);
-            (
-                erase,
-                insert,
-                false,
-                false,
-                context_state.composition.is_some(),
-            )
+            (erase, insert, false, context_state.composition.is_some())
         }
     };
     // Without an open composition there is nothing for the row to replace; a
@@ -4538,15 +4139,13 @@ fn commit_candidate_text(
     if erase == 0 || (!fixed && !open) {
         return false;
     }
-    let applied = if inject {
-        inject_fixed_edit(erase, &insert)
-    } else {
-        // A Bijoy session stores its words as Bijoy bytes, so the chosen row is
-        // rendered before it reaches the document, exactly like a preview is.
-        let plan = commit_plan(erase, insert);
-        request_plan(state, context, tid, plan.clone())
-            || request_plan_queued(state, context, tid, plan)
-    };
+    // A Bijoy session stores its words as Bijoy bytes, so the chosen row is
+    // rendered before it reaches the document, exactly like a preview is. The
+    // replacement is a native TSF range edit in every mode: either inside the
+    // open composition or over the selection range the fixed layout wrote into.
+    let plan = commit_plan(erase, insert);
+    let applied = request_plan(state, context, tid, plan.clone())
+        || request_plan_queued(state, context, tid, plan);
     if !applied {
         let mut state = lock(state);
         state.reset_context(id);
@@ -4766,6 +4365,12 @@ fn apply_plan(
         .ok_or_else(|| Error::from(E_FAIL))?;
     let mut range_after_composition = None;
     let text: Vec<u16> = plan.insert.encode_utf16().collect();
+    // ANSI output is legacy 8-bit text displayed through the user's chosen
+    // ANSI font. It must not carry the Bengali language property, or Word and
+    // other rich editors switch the run to a Unicode Bengali face and the
+    // legacy glyphs turn into Latin letters. It also does not need the
+    // complex-script run anchoring Unicode punctuation uses.
+    let ansi = context_state.session.mode() == avro_core::OutputMode::Ansi;
     let open_composition = context_state.composition.is_some();
     let range = if matches!(
         plan.composition,
@@ -4788,7 +4393,9 @@ fn apply_plan(
         let anchored_range =
             unsafe { insertion.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &text)? };
         let mut prefix = String::new();
-        if let Some(anchor) = context_state.format_anchor.take() {
+        if let Some(anchor) = context_state.format_anchor.take()
+            && !ansi
+        {
             let anchor_units = units(&anchor);
             if anchor_units > 0 {
                 let mut shifted = 0i32;
@@ -4822,7 +4429,7 @@ fn apply_plan(
         // back to the nearest non-ASCII context so the symbol stays in the
         // same complex-script composition and run. The range is only
         // rewritten with the text it already contains plus the new symbol.
-        if (plan.anchor || plan.insert.is_ascii()) && prefix.is_ascii() {
+        if !ansi && (plan.anchor || plan.insert.is_ascii()) && prefix.is_ascii() {
             const ASCII_ANCHOR_LIMIT: usize = 48;
             let mut scan_units = 0usize;
             let mut actual = range_text(&anchored_range, ec);
@@ -4891,7 +4498,7 @@ fn apply_plan(
         let mut composed_text = prefix.clone();
         composed_text.push_str(&plan.insert);
         let composed: Vec<u16> = composed_text.encode_utf16().collect();
-        tag_language(context, ec, &composition_range);
+        tag_output_language(context, ec, &composition_range, ansi);
         if let Err(error) = set_range_text(&composition_range, ec, &composed) {
             // End the empty composition in this edit session. The query-only
             // insertion did not change the document, so a failed SetText leaves
@@ -4900,7 +4507,7 @@ fn apply_plan(
             let _ = unsafe { composition.EndComposition(ec) };
             return Err(error);
         }
-        tag_language(context, ec, &composition_range);
+        tag_output_language(context, ec, &composition_range, ansi);
         // The caret belongs after the text the composition now holds. The
         // range the query-only insertion returned is the point *before* that
         // text, so the composition's own range is the one the caret has to be
@@ -4927,7 +4534,7 @@ fn apply_plan(
             context_state.composition_text.clear();
             context_state.composition_prefix.clear();
             if let Some(composition) = context_state.composition.take() {
-                finish_composition(context, ec, &composition);
+                finish_composition(context, ec, &composition, ansi);
             }
             range_after_composition = Some(unsafe { caret.Clone() }?);
             caret
@@ -4960,9 +4567,9 @@ fn apply_plan(
             };
             if next != context_state.composition_text {
                 let replacement: Vec<u16> = next.encode_utf16().collect();
-                tag_language(context, ec, &range);
+                tag_output_language(context, ec, &range, ansi);
                 set_range_text(&range, ec, &replacement)?;
-                tag_language(context, ec, &range);
+                tag_output_language(context, ec, &range, ansi);
                 context_state.composition_text = next;
             }
             if matches!(
@@ -4995,9 +4602,9 @@ fn apply_plan(
                     range.ShiftStart(ec, -(plan.erase as i32), &mut shifted, std::ptr::null())?;
                 }
             }
-            tag_language(context, ec, &range);
+            tag_output_language(context, ec, &range, ansi);
             set_range_text(&range, ec, &text)?;
-            tag_language(context, ec, &range);
+            tag_output_language(context, ec, &range, ansi);
         }
         range
     } else {
@@ -5049,7 +4656,7 @@ fn apply_plan(
             // replace the shifted range. Skipping SetText leaves the visible text
             // in place while the engine and composition length move forward.
             set_range_text(&range, ec, &text)?;
-            tag_language(context, ec, &range);
+            tag_output_language(context, ec, &range, ansi);
         }
         range
     };
@@ -5058,7 +4665,7 @@ fn apply_plan(
         CompositionAction::Start => {}
         CompositionAction::Transient => {
             if let Some(composition) = context_state.composition.take() {
-                finish_composition(context, ec, &composition);
+                finish_composition(context, ec, &composition, ansi);
                 context_state.composition_units = 0;
                 context_state.composition_text.clear();
                 context_state.composition_prefix.clear();
@@ -5073,7 +4680,7 @@ fn apply_plan(
             context_state.composition_prefix.clear();
             context_state.format_anchor = prefix.chars().last().map(|last| last.to_string());
             if let Some(composition) = context_state.composition.take() {
-                finish_composition(context, ec, &composition);
+                finish_composition(context, ec, &composition, ansi);
             }
         }
         CompositionAction::Update => {
@@ -5096,26 +4703,30 @@ fn apply_plan(
                 context_state.composition_text.clear();
                 context_state.composition_prefix.clear();
                 if let Some(composition) = context_state.composition.take() {
-                    finish_composition(context, ec, &composition);
+                    finish_composition(context, ec, &composition, ansi);
                 }
             }
         }
         CompositionAction::End => {
             let ended_text = context_state.composition_text.clone();
-            let boundary_insert = plan.insert.chars().last().is_some_and(|last| {
-                last == ' ' || (last.is_ascii() && !last.is_ascii_alphanumeric())
-            });
-            let anchor = boundary_insert
-                .then(|| format_anchor(&ended_text))
-                .flatten()
-                .or_else(|| {
-                    plan.insert
-                        .is_empty()
-                        .then(|| format_anchor(&ended_text))
-                        .flatten()
+            let anchor = if ansi {
+                None
+            } else {
+                let boundary_insert = plan.insert.chars().last().is_some_and(|last| {
+                    last == ' ' || (last.is_ascii() && !last.is_ascii_alphanumeric())
                 });
+                boundary_insert
+                    .then(|| format_anchor(&ended_text))
+                    .flatten()
+                    .or_else(|| {
+                        plan.insert
+                            .is_empty()
+                            .then(|| format_anchor(&ended_text))
+                            .flatten()
+                    })
+            };
             if let Some(composition) = context_state.composition.take() {
-                finish_composition(context, ec, &composition);
+                finish_composition(context, ec, &composition, ansi);
             }
             context_state.composition_units = 0;
             context_state.composition_text.clear();
@@ -5130,7 +4741,7 @@ fn apply_plan(
                     .as_ref()
                     .ok_or_else(|| Error::from(E_FAIL))?;
                 set_range_text(after, ec, &text)?;
-                tag_language(context, ec, after);
+                tag_output_language(context, ec, after, ansi);
             }
         }
         CompositionAction::Commit => {
@@ -5138,16 +4749,20 @@ fn apply_plan(
             // rewritten with the chosen word and its trailing space before
             // ending, so the host sees one edit with the run formatting intact.
             let ended_text = context_state.composition_text.clone();
-            let boundary_insert = plan.insert.chars().last().is_some_and(|last| {
-                last == ' ' || (last.is_ascii() && !last.is_ascii_alphanumeric())
-            });
-            let anchor = boundary_insert
-                .then(|| format_anchor(&ended_text))
-                .flatten();
+            let anchor = if ansi {
+                None
+            } else {
+                let boundary_insert = plan.insert.chars().last().is_some_and(|last| {
+                    last == ' ' || (last.is_ascii() && !last.is_ascii_alphanumeric())
+                });
+                boundary_insert
+                    .then(|| format_anchor(&ended_text))
+                    .flatten()
+            };
             let mut caret = range_after_composition.take();
             if !open_composition && plan.replaces_text() {
                 set_range_text(&range, ec, &text)?;
-                tag_language(context, ec, &range);
+                tag_output_language(context, ec, &range, ansi);
                 let end = unsafe { range.Clone() }?;
                 // SAFETY: the clone is this session's own range.
                 unsafe { end.Collapse(ec, TF_ANCHOR_END)? };
@@ -5158,7 +4773,7 @@ fn apply_plan(
             context_state.composition_prefix.clear();
             context_state.format_anchor = if open_composition { anchor } else { None };
             if let Some(composition) = context_state.composition.take() {
-                finish_composition(context, ec, &composition);
+                finish_composition(context, ec, &composition, ansi);
             }
             range_after_composition = caret;
         }
@@ -5174,7 +4789,7 @@ fn apply_plan(
     if let Some(composition) = context_state.composition.as_ref() {
         // SAFETY: the composition belongs to this context and edit cookie.
         if let Ok(range) = unsafe { composition.GetRange() } {
-            tag_language(context, ec, &range);
+            tag_output_language(context, ec, &range, ansi);
             if let Some(atom) = atom {
                 let _ = mark_composition(context, ec, &range, atom);
             }
@@ -5283,22 +4898,4 @@ fn produced(vk: u32, scan: u32, bytes: &[u8; 256]) -> Option<char> {
     String::from_utf16_lossy(&buffer[..count as usize])
         .chars()
         .next()
-}
-
-#[cfg(test)]
-mod neutral_symbol_tests {
-    use super::is_neutral_ascii_symbol;
-
-    #[test]
-    fn neutral_ascii_symbols_use_typed_key_insertion() {
-        for text in ["@", ";", "?", "..."] {
-            assert!(is_neutral_ascii_symbol(text), "{text} is a neutral symbol");
-        }
-        for text in ["", " ", "\t", "a", "0", "।", "আমি@"] {
-            assert!(
-                !is_neutral_ascii_symbol(text),
-                "{text:?} is not a neutral ASCII symbol"
-            );
-        }
-    }
 }

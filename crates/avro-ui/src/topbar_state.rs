@@ -580,10 +580,12 @@ mod studio_layout_tests {
             state.target_profile(),
             avro_ipc::WindowsProfileKind::AvroBangla
         );
+        // ANSI output is served by the Avro Bangla profile too; the TSF
+        // service emits the legacy bytes itself instead of forcing the hook.
         state.output_unicode = false;
         assert_eq!(
             state.target_profile(),
-            avro_ipc::WindowsProfileKind::SystemEnglish
+            avro_ipc::WindowsProfileKind::AvroBangla
         );
         state.is_bangla = false;
         assert_eq!(
@@ -602,12 +604,14 @@ mod studio_layout_tests {
 
         let (output, layout, changed) =
             state.apply_windows_profile(avro_ipc::WindowsProfileKind::AvroBangla);
-        assert_eq!(output, avro_ipc::OutputMode::Unicode);
+        // Activating the Bangla profile keeps an active ANSI mode instead of
+        // resetting it to Unicode.
+        assert_eq!(output, avro_ipc::OutputMode::Ansi);
         assert_eq!(layout, avro_ipc::KeyboardLayout::Fixed);
         assert!(!changed);
         assert_eq!(state.active_layout, String::from("Probhat"));
         assert!(state.is_bangla);
-        assert!(state.output_unicode);
+        assert!(!state.output_unicode);
 
         let (output, layout, changed) =
             state.apply_windows_profile(avro_ipc::WindowsProfileKind::SystemEnglish);

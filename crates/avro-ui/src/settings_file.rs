@@ -19,7 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use avro_config::{AvroConfig, EnabledProfilesConfig};
+use avro_config::{AvroConfig, EnabledProfilesConfig, InputEnginePreference};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -194,6 +194,18 @@ impl Default for AvroSettingsState {
             enable_ctrl_alt_b_ansi: true,
             ignore_caps_lock: true,
         }
+    }
+}
+
+impl AvroSettingsState {
+    /// The input-engine preference the dialog's numeric choice selects.
+    ///
+    /// The index is mapped by [`InputEnginePreference::from_dialog_index`], so
+    /// the dialog, the shell and the saved typed configuration agree on
+    /// `0` Auto, `1` TSF only and `2` hook only.
+    #[must_use]
+    pub fn engine_preference(&self) -> InputEnginePreference {
+        InputEnginePreference::from_dialog_index(self.input_backend_mode)
     }
 }
 
@@ -1138,6 +1150,24 @@ pub(crate) mod tests {
         assert!(defaults.enable_ctrl_alt_v_unicode);
         assert!(defaults.enable_ctrl_alt_b_ansi);
         assert!(defaults.ignore_caps_lock);
+    }
+
+    #[test]
+    fn the_dialog_index_selects_the_input_engine_preference() {
+        let cases = [
+            (0, InputEnginePreference::Auto),
+            (1, InputEnginePreference::TsfOnly),
+            (2, InputEnginePreference::HookOnly),
+            // An out-of-range value falls back to Auto instead of picking a backend.
+            (99, InputEnginePreference::Auto),
+        ];
+        for (index, expected) in cases {
+            let state = AvroSettingsState {
+                input_backend_mode: index,
+                ..AvroSettingsState::default()
+            };
+            assert_eq!(state.engine_preference(), expected, "index {index}");
+        }
     }
 
     #[test]

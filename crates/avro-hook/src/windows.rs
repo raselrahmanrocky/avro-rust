@@ -8,21 +8,26 @@
 //! original key so the host never sees it twice.
 //!
 //! Arbitration follows [`crate::arbitration::decide`]: in auto mode the hook
-//! yields whenever the focused process has the Avro TSF DLL loaded, and falls
-//! back to the hook for windows where TSF is absent (elevated apps, consoles,
-//! or a system without the TSF registration). Configured global hotkeys and
-//! modified shortcuts are always passed through.
+//! yields only when a valid Avro TSF context is active in the foreground --
+//! the class is registered, the config enables the Avro profile, the focused
+//! process has the TSF DLL loaded, and the focused thread is on the Bengali
+//! (`bn-BD`) layout that hosts the profile. Everything else (elevated apps,
+//! consoles, the native US keyboard) falls back to the hook. The configured
+//! engine preference applies to ANSI output as well; the hook no longer forces
+//! ANSI to HookOnly. Configured global hotkeys, modified shortcuts and
+//! host-only keys (function, media, browser, launch, IME and system keys) are
+//! always passed through untouched.
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use avro_config::{AvroConfig, InputBackendMode};
+use avro_config::AvroConfig;
 use avro_core::dispatch::{KeyboardMode, PHONETIC_LAYOUT_ID};
 use avro_core::layout::{Layout, LayoutId};
 use avro_core::suggestion::MAX_CANDIDATES;
-use avro_core::{Modifiers, OutputMode, Session, Suggestion, SuggestionOptions};
+use avro_core::{Modifiers, Session, Suggestion, SuggestionOptions};
 use smallvec::SmallVec;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -238,6 +243,13 @@ struct Runtime {
     session: Session,
     swallow_up: Option<u32>,
     last_hwnd: isize,
+    /// The configuration version the cached [`last_env`](Runtime::last_env) was
+    /// observed with, so a settings change re-observes the foreground.
+    last_env_version: u64,
+    /// The keyboard layout handle observed with the cached environment. The
+    /// layout can change while the foreground window stays the same
+    /// (`Win+Space`), so it is part of the cache key.
+    last_layout: isize,
     last_env: Environment,
     /// The rendered on-screen word of the composition in progress.
     displayed: String,
@@ -269,6 +281,8 @@ impl Runtime {
             session,
             swallow_up: None,
             last_hwnd: 0,
+            last_env_version: 0,
+            last_layout: 0,
             last_env: Environment {
                 tsf_supported: false,
                 tsf_focused: false,
@@ -293,34 +307,36 @@ impl Runtime {
         }
     }
 
-    fn environment(&mut self) -> Environment {
+    /// The arbitration environment for the focused window under the loaded
+    /// config.
+    ///
+    /// The registry probe and the process module snapshot are cached per
+    /// foreground window and config version. The keyboard layout is cheap to
+    /// read and can change without the foreground window changing, so it is
+    /// part of the cache key too. A focus or layout change ends the word in
+    /// progress before the new owner takes over; a config change was already
+    /// handled by `reload_if_needed`.
+    fn environment(&mut self, config: &AvroConfig) -> Environment {
         // SAFETY: no arguments; returns the foreground window or null.
         let hwnd = unsafe { GetForegroundWindow() };
         let raw = hwnd.0 as isize;
-        let env = if raw == self.last_hwnd && raw != 0 {
-            self.last_env
-        } else {
-            if raw != self.last_hwnd && self.last_hwnd != 0 {
-                self.finish_composition_and_hide();
-            }
-            let env = Environment {
-                tsf_supported: tsf_registered(),
-                tsf_focused: tsf_loaded_in_process(hwnd),
-                hook_available: true,
-            };
-            self.last_hwnd = raw;
-            self.last_env = env;
-            env
-        };
-        // ANSI mode deactivates the TSF profile in favour of the native US
-        // keyboard; the host may still have the DLL loaded, but the hook owns
-        // the keys so they emit the layout's 8-bit ANSI output.
-        if self.session.mode() == OutputMode::Ansi {
-            return Environment {
-                tsf_focused: false,
-                ..env
-            };
+        let layout = window_layout(hwnd).unwrap_or(0);
+        let version = config.config_version;
+        if raw == self.last_hwnd
+            && raw != 0
+            && version == self.last_env_version
+            && layout == self.last_layout
+        {
+            return self.last_env;
         }
+        if self.last_hwnd != 0 && (raw != self.last_hwnd || layout != self.last_layout) {
+            self.finish_composition_and_hide();
+        }
+        let env = observe_environment(hwnd, config);
+        self.last_hwnd = raw;
+        self.last_env_version = version;
+        self.last_layout = layout;
+        self.last_env = env;
         env
     }
 
@@ -430,14 +446,9 @@ impl Runtime {
             .keys()
             .map(str::to_owned)
             .or_else(|| self.session.fixed_word().filter(|word| !word.is_empty()));
-        let mut insert = rendered_word(&self.session, &text);
-        insert.push_str(suffix);
-        if insert != self.displayed {
-            let hook_plan = HookPlan {
-                backspaces: candidates::utf16_units(&self.displayed),
-                units: insert.encode_utf16().collect(),
-                pass_to_host: false,
-            };
+        if let Some(hook_plan) =
+            candidate_commit_plan(&self.session, &self.displayed, &text, suffix)
+        {
             if hook_plan.replaces_text() {
                 inject(&hook_plan.commands());
             }
@@ -471,9 +482,17 @@ impl Runtime {
         // allocation-free heartbeat to re-arm its 400 ms pause trimmer; it does
         // not queue a UI event per key.
         notify_candidate_activity();
-        if !config.phonetic.show_suggestion_window
-            || (self.session.is_phonetic() && !self.session.is_composing())
-        {
+        // Phonetic candidates belong to an open composition and follow the
+        // phonetic suggestion setting. Fixed-layout word prediction follows its
+        // own `fixed_layouts.enable_word_prediction` switch and can open without
+        // a composition, because a fixed layout writes straight to the document
+        // and never composes.
+        let show = if self.session.is_phonetic() {
+            config.phonetic.show_suggestion_window && self.session.is_composing()
+        } else {
+            config.fixed_layouts.enable_word_prediction
+        };
+        if !show {
             self.clear_candidates();
             return;
         }
@@ -673,15 +692,12 @@ impl Runtime {
             return HookOutcome::Pass;
         }
 
-        // ANSI output is served only by the hook: the Bangla TSF profile is
-        // deactivated in favour of the native US keyboard, so even a forced
-        // TSF backend must hand ANSI keys to the hook.
-        let mode = if self.session.mode() == OutputMode::Ansi {
-            InputBackendMode::ForceLowLevelHook
-        } else {
-            config.general.input_backend_mode
-        };
-        let env = self.environment();
+        // The configured engine preference applies to ANSI output too: TSF now
+        // emits ANSI itself, so Auto yields for ANSI when a valid Avro TSF
+        // context is active and TsfOnly never handles in the hook. Only
+        // HookOnly, or the Auto fallback outside a TSF context, translates here.
+        let mode = config.general.input_backend_mode;
+        let env = self.environment(&config);
         if arbitration::decide(mode, &env) != Decision::HandleInHook {
             self.finish_composition_and_hide();
             return HookOutcome::Pass;
@@ -730,6 +746,19 @@ impl Runtime {
             }
             self.displayed.clear();
             self.clear_candidates();
+            return HookOutcome::Pass;
+        }
+
+        // Keys that never type text in Avro -- function keys, browser, media
+        // and launch keys, IME/system keys and the reserved ranges -- belong to
+        // the focused application. End the word in progress first (the
+        // phonetic composition is committed, the fixed word buffer is dropped
+        // and the candidate card hidden), then pass the key to the next hook
+        // untouched. Checked after candidate navigation and Escape so those
+        // keep their meaning, and before the engine so a shortcut key can never
+        // be translated, swallowed or leave stale state behind.
+        if is_host_only_key(hook_key.vk) {
+            self.finish_composition_and_hide();
             return HookOutcome::Pass;
         }
 
@@ -782,6 +811,33 @@ impl Runtime {
 
 fn rendered_word(session: &Session, text: &str) -> String {
     session.render_output(text)
+}
+
+/// The replacement that commits candidate `text` over the word the document
+/// currently shows.
+///
+/// `displayed` is the rendered word on screen (the exact UTF-16 units the hook
+/// typed or previewed, already in the session's output encoding), so the plan
+/// erases all of it and inserts the candidate rendered in the session's output
+/// mode plus the delimiter `suffix`. This is what makes a click or number key
+/// replace the full prefix in both Unicode and ANSI modes. `None` when the
+/// document already shows the committed word.
+fn candidate_commit_plan(
+    session: &Session,
+    displayed: &str,
+    text: &str,
+    suffix: &str,
+) -> Option<HookPlan> {
+    let mut insert = rendered_word(session, text);
+    insert.push_str(suffix);
+    if insert == displayed {
+        return None;
+    }
+    Some(HookPlan {
+        backspaces: candidates::utf16_units(displayed),
+        units: insert.encode_utf16().collect(),
+        pass_to_host: false,
+    })
 }
 
 fn card_theme(config: &AvroConfig) -> CardTheme {
@@ -1098,6 +1154,52 @@ fn is_fixed_passthrough_key(vk: u32) -> bool {
             ..=0x28 // PageUp, PageDown, End, Home, arrows
             | 0x2D // Insert
             | 0x2E // Delete
+    )
+}
+
+/// Whether a virtual key is a host-only key the typing engine must never see.
+///
+/// These keys produce no text in Avro: function keys, browser/media/launch
+/// keys, IME and system-control keys, toggles, mouse buttons and the reserved
+/// gaps in the virtual-key table. They belong to the focused application
+/// (shortcuts, menus, media control), so the hook ends any word in progress and
+/// lets the key continue down the hook chain untouched.
+///
+/// Text, editing, navigation and candidate-navigation keys are deliberately not
+/// in the set, and neither are the modifier keys (Shift, Ctrl, Alt, Windows,
+/// Caps Lock), which [`handle`](Runtime::handle) passes through before any
+/// word processing so chords keep working.
+fn is_host_only_key(vk: u32) -> bool {
+    matches!(
+        vk,
+        // Mouse buttons, Break and Clear: never text.
+        0x01..=0x07 | 0x0C
+            // Undefined gaps in the virtual-key table.
+            | 0x0A | 0x0B | 0x0E | 0x0F
+            // Pause and the IME/mode keys (Hangul, Hanja, Kana, Junja, Final,
+            // Convert, NonConvert, Accept, ModeChange).
+            | 0x13 | 0x15..=0x1A | 0x1C..=0x1F
+            // Select, Print, Execute, PrintScreen and Help.
+            | 0x29..=0x2C | 0x2F
+            // Undefined gap after the digits.
+            | 0x3A..=0x40
+            // Applications (context menu) and Sleep.
+            | 0x5D | 0x5E
+            // F1 through F24.
+            | 0x70..=0x87
+            // Undefined gap after the function keys.
+            | 0x88..=0x8F
+            // Num Lock, Scroll Lock, the OEM Fujitsu keys and the gap after them.
+            | 0x90..=0x9F
+            // Browser, volume, media and application-launch keys.
+            | 0xA6..=0xB9
+            // Reserved/gamepad range, the unused key before VK_OEM_AX and the
+            // reserved E0 key.
+            | 0xC3..=0xDA | 0xE0
+            // ICO help/00, VK_PROCESSKEY, ICO_CLEAR and the Packet key.
+            | 0xE3..=0xE7
+            // OEM/reserved keys and the ATTN..OEM_CLEAR range.
+            | 0xE9..=0xFF
     )
 }
 
@@ -1449,6 +1551,47 @@ fn tsf_registered() -> bool {
     }
 }
 
+/// The keyboard layout handle of the thread that owns `hwnd`.
+///
+/// `None` when the window is null or has no thread, so a failed lookup can
+/// never fall back to the hook process's own layout (`GetKeyboardLayout(0)`).
+fn window_layout(hwnd: HWND) -> Option<isize> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // SAFETY: the process-id out pointer is optional; the return value is the
+    // owning thread id, or zero on failure.
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd, None) };
+    if thread_id == 0 {
+        return None;
+    }
+    // SAFETY: `thread_id` was returned by Windows for a live window, and a null
+    // result is handled by the caller as "no Bangla layout".
+    let layout = unsafe { GetKeyboardLayout(thread_id) };
+    Some(layout.0 as isize)
+}
+
+/// Whether the thread owning `hwnd` is on the Bengali (`bn-BD`) layout that
+/// hosts the Avro TSF profile.
+fn tsf_layout_active(hwnd: HWND) -> bool {
+    window_layout(hwnd).is_some_and(arbitration::layout_is_bangla)
+}
+
+/// Observes the foreground window and builds its arbitration environment.
+///
+/// The registry and process probes are the expensive part; [`Runtime::environment`]
+/// caches the result per foreground window, keyboard layout and config version.
+fn observe_environment(hwnd: HWND, config: &AvroConfig) -> Environment {
+    arbitration::environment_from(
+        config,
+        arbitration::Foreground {
+            tsf_registered: tsf_registered(),
+            tsf_loaded: tsf_loaded_in_process(hwnd),
+            bangla_layout: tsf_layout_active(hwnd),
+        },
+    )
+}
+
 /// Whether the Avro TSF DLL is loaded in the process owning `hwnd`.
 ///
 /// TSF injects the text service into every process that can host it. Checking
@@ -1642,6 +1785,7 @@ fn unicode_input(unit: u16, flags: u32) -> INPUT {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use avro_core::OutputMode;
     use std::sync::Mutex as StdMutex;
 
     static HOST_LOCK: StdMutex<()> = StdMutex::new(());
@@ -1709,6 +1853,28 @@ mod tests {
             ctrl: true,
             ..KeyboardState::default()
         }
+    }
+
+    /// A hook store loaded from a temporary settings file holding `config`.
+    ///
+    /// Returns the store and the folder so the caller can clean it up.
+    fn store_with_config(
+        name: &str,
+        config: serde_json::Value,
+    ) -> (Arc<HookStore>, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("avro-hook-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp folder");
+        let root = serde_json::json!({ "config": config });
+        std::fs::write(
+            dir.join(crate::store::SETTINGS_FILE),
+            serde_json::to_string(&root).expect("settings serialize"),
+        )
+        .expect("settings file");
+        let store = Arc::new(HookStore::default());
+        store.reload_with(Some(dir.clone()));
+        (store, dir)
     }
 
     /// A runtime whose session is a fixed layout in the requested output mode,
@@ -2070,6 +2236,300 @@ mod tests {
                 last.items
             );
             assert!(runtime.suggestion.is_some(), "{mode:?}: card is showing");
+        }
+    }
+
+    #[test]
+    fn fixed_layout_candidates_follow_enable_word_prediction() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+
+        // Prediction on (the default): the card opens while a fixed word is
+        // being typed, even though a fixed layout is never "composing".
+        let (mut runtime, recorded) = typed_fixed_runtime(bijoy_fixed_session());
+        assert!(
+            runtime.store.config().fixed_layouts.enable_word_prediction,
+            "prediction defaults on"
+        );
+        for (vk, shift) in [
+            (b'F' as u32, true),
+            (b'F' as u32, false),
+            (b'M' as u32, false),
+        ] {
+            type_fixed(&mut runtime, vk, shift);
+        }
+        assert_eq!(runtime.session.fixed_word().as_deref(), Some("আম"));
+        assert!(
+            runtime.suggestion.is_some(),
+            "prediction on: the card is up"
+        );
+        assert!(
+            !recorded.lock().unwrap().shows.is_empty(),
+            "prediction on: the host was asked to show a card"
+        );
+
+        // Prediction off: typing still builds the fixed word, but no candidate
+        // card is requested or kept.
+        let (store, dir) = store_with_config(
+            "fixed-prediction-off",
+            serde_json::json!({ "fixed_layouts": { "enable_word_prediction": false } }),
+        );
+        assert!(!store.config().fixed_layouts.enable_word_prediction);
+        let mut runtime = Runtime::new(store);
+        runtime.session = bijoy_fixed_session();
+        let recorded = Arc::new(StdMutex::new(Recorded::default()));
+        set_candidate_host(Arc::new(FakeHost(Arc::clone(&recorded))));
+        for (vk, shift) in [
+            (b'F' as u32, true),
+            (b'F' as u32, false),
+            (b'M' as u32, false),
+        ] {
+            type_fixed(&mut runtime, vk, shift);
+        }
+        assert_eq!(
+            runtime.session.fixed_word().as_deref(),
+            Some("আম"),
+            "prediction off: the fixed word is still typed"
+        );
+        assert!(
+            runtime.suggestion.is_none(),
+            "prediction off: no suggestion is kept"
+        );
+        assert!(
+            recorded.lock().unwrap().shows.is_empty(),
+            "prediction off: the host is never asked to show a card"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phonetic_candidates_follow_show_suggestion_window() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (store, dir) = store_with_config(
+            "phonetic-suggestion-off",
+            serde_json::json!({ "phonetic": { "show_suggestion_window": false } }),
+        );
+        assert!(!store.config().phonetic.show_suggestion_window);
+        let mut runtime = Runtime::new(store);
+        runtime.session.set_keyboard_mode(KeyboardMode::Bangla);
+        let recorded = Arc::new(StdMutex::new(Recorded::default()));
+        set_candidate_host(Arc::new(FakeHost(Arc::clone(&recorded))));
+        let config = runtime.store.config();
+        for ch in "ama".chars() {
+            type_char(&mut runtime, ch);
+            runtime.refresh_candidates(&config);
+        }
+        // The composition still runs; only the popup is suppressed.
+        assert!(
+            runtime.session.is_composing(),
+            "phonetic composition is open"
+        );
+        assert!(runtime.suggestion.is_none(), "no suggestion is kept");
+        assert!(
+            recorded.lock().unwrap().shows.is_empty(),
+            "the host is never asked to show a card"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_only_keys_are_classified() {
+        // Function keys F1 through F24.
+        for vk in 0x70..=0x87 {
+            assert!(is_host_only_key(vk), "F-key {vk:#x}");
+        }
+        // Browser, volume, media and launch keys.
+        for vk in [
+            0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3,
+            0xB4, 0xB5, 0xB6, 0xB7,
+        ] {
+            assert!(is_host_only_key(vk), "media/browser key {vk:#x}");
+        }
+        // IME/process/packet keys and system keys.
+        for vk in [
+            0x03, 0x0C, 0x13, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1C, 0x1D, 0x1E, 0x1F, 0x29,
+            0x2A, 0x2B, 0x2C, 0x2F, 0x5D, 0x5E, 0x90, 0x91, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7,
+        ] {
+            assert!(is_host_only_key(vk), "system key {vk:#x}");
+        }
+        // Text, editing, navigation, modifier and candidate-navigation keys the
+        // engine or the runtime handles stay out of the set.
+        for vk in [
+            0x08, 0x09, 0x0D, 0x1B, 0x20, // Backspace, Tab, Enter, Escape, Space
+            0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, // navigation and arrows
+            0x2D, 0x2E, // Insert, Delete
+            0x30, 0x39, // digits
+            0x41, 0x5A, // letters
+            0x60, 0x69, 0x6A, 0x6B, 0x6D, 0x6E, 0x6F, // numpad and operators
+            0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, // OEM punctuation
+            0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE2, // OEM punctuation and backslash
+            0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0xA0, 0xA5, // modifiers
+        ] {
+            assert!(!is_host_only_key(vk), "engine key {vk:#x}");
+        }
+        // The placeholder key is handled before the key reaches this check and
+        // must not be classified as host-only here.
+        assert!(!is_host_only_key(0xE8));
+    }
+
+    #[test]
+    fn host_only_keys_end_the_word_and_pass_through() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+
+        // Fixed layout: an F-key drops the word buffer and card, passes through
+        // and never swallows its key-up.
+        for vk in [0x70_u32, 0x7B, 0x86, 0xB0, 0xE5] {
+            let (mut runtime, _recorded) = typed_fixed_runtime(bijoy_fixed_session());
+            for (key_vk, shift) in [
+                (b'F' as u32, true),
+                (b'F' as u32, false),
+                (b'M' as u32, false),
+            ] {
+                type_fixed(&mut runtime, key_vk, shift);
+            }
+            assert!(
+                runtime.suggestion.is_some(),
+                "fixed card is up before {vk:#x}"
+            );
+            let key = HookKey {
+                vk,
+                scan: 0,
+                flags: 0,
+                extra_info: 0,
+            };
+            assert_eq!(
+                runtime.handle_with_keyboard(key, &[0u8; 256], KeyboardState::default()),
+                HookOutcome::Pass,
+                "host-only key {vk:#x} must reach the host"
+            );
+            assert!(
+                runtime
+                    .session
+                    .fixed_word()
+                    .is_none_or(|word| word.is_empty()),
+                "host-only key {vk:#x} drops the fixed word buffer"
+            );
+            assert!(
+                runtime.displayed.is_empty(),
+                "{vk:#x}: nothing left on screen"
+            );
+            assert!(runtime.suggestion.is_none(), "{vk:#x}: the card is hidden");
+            assert_eq!(
+                runtime.swallow_up, None,
+                "{vk:#x}: the key-up is not swallowed"
+            );
+        }
+
+        // Phonetic layout: the same class of key commits the open composition,
+        // hides the card and passes through instead of swallowing the key.
+        let store = Arc::new(HookStore::default());
+        store.reload_with(None);
+        let mut runtime = Runtime::new(store);
+        runtime.session.set_keyboard_mode(KeyboardMode::Bangla);
+        let recorded = Arc::new(StdMutex::new(Recorded::default()));
+        set_candidate_host(Arc::new(FakeHost(Arc::clone(&recorded))));
+        let config = runtime.store.config();
+        for ch in "ama".chars() {
+            type_char(&mut runtime, ch);
+            runtime.refresh_candidates(&config);
+        }
+        assert!(
+            runtime.session.is_composing(),
+            "phonetic composition is open"
+        );
+        assert!(runtime.suggestion.is_some(), "phonetic card is up");
+        let key = HookKey {
+            vk: 0x70, // F1
+            scan: 0,
+            flags: 0,
+            extra_info: 0,
+        };
+        assert_eq!(
+            runtime.handle_with_keyboard(key, &[0u8; 256], KeyboardState::default()),
+            HookOutcome::Pass,
+            "F1 must reach the host"
+        );
+        assert!(
+            !runtime.session.is_composing(),
+            "F1 ends the phonetic composition"
+        );
+        assert!(runtime.displayed.is_empty(), "F1 clears the shown preview");
+        assert!(runtime.suggestion.is_none(), "F1 hides the candidate card");
+        assert_eq!(runtime.swallow_up, None, "F1's key-up is not swallowed");
+    }
+
+    #[test]
+    fn a_candidate_commit_replaces_the_whole_prefix_in_unicode_and_ansi() {
+        let _host = HOST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let candidate = "আমার";
+        for mode in [OutputMode::Unicode, OutputMode::Ansi] {
+            let mut session = bijoy_fixed_session();
+            session.set_mode(mode);
+            let (mut runtime, _recorded) = typed_fixed_runtime(session);
+            for (vk, shift) in [
+                (b'F' as u32, true),
+                (b'F' as u32, false),
+                (b'M' as u32, false),
+            ] {
+                type_fixed(&mut runtime, vk, shift);
+            }
+            let prefix = runtime
+                .session
+                .fixed_word()
+                .filter(|word| !word.is_empty())
+                .expect("a fixed word in progress");
+            assert_eq!(prefix, "আম", "{mode:?}");
+            let displayed = runtime.displayed.clone();
+            assert_eq!(
+                displayed,
+                rendered_word(&runtime.session, &prefix),
+                "{mode:?}: what the document shows is the rendered prefix"
+            );
+            assert!(
+                !displayed.is_empty(),
+                "{mode:?}: there is a prefix to erase"
+            );
+
+            let plan = candidate_commit_plan(&runtime.session, &displayed, candidate, "")
+                .expect("committing a different word replaces the document text");
+            assert_eq!(
+                plan.backspaces,
+                candidates::utf16_units(&displayed),
+                "{mode:?}: the eraser covers every unit of the shown prefix"
+            );
+            let expected_insert = rendered_word(&runtime.session, candidate);
+            assert_eq!(
+                plan.units,
+                expected_insert.encode_utf16().collect::<Vec<_>>(),
+                "{mode:?}: the candidate is inserted in the session's output mode"
+            );
+            assert!(!plan.pass_to_host, "{mode:?}: the click is fully handled");
+            if mode == OutputMode::Ansi {
+                assert_ne!(
+                    plan.units,
+                    candidate.encode_utf16().collect::<Vec<_>>(),
+                    "ANSI commits mapped glyphs, not the Unicode word"
+                );
+            } else {
+                assert_eq!(
+                    plan.units,
+                    candidate.encode_utf16().collect::<Vec<_>>(),
+                    "Unicode commits the word unchanged"
+                );
+            }
+
+            // Committing the word already on screen injects nothing.
+            assert!(
+                candidate_commit_plan(&runtime.session, &displayed, &prefix, "").is_none(),
+                "{mode:?}: an unchanged word needs no replacement"
+            );
         }
     }
 

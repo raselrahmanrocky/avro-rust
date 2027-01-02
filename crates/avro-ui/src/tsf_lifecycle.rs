@@ -17,7 +17,7 @@
 //! such as BornoTSF, Lipighor and Keyman are never touched. Obsolete fixed and
 //! ANSI profiles from earlier releases are removed once per process.
 
-use avro_config::EnabledProfilesConfig;
+use avro_config::{EnabledProfilesConfig, InputEnginePreference};
 use avro_ipc::WindowsProfileKind;
 
 use crate::input_dll;
@@ -257,6 +257,26 @@ pub fn reconcile_profiles(config: &EnabledProfilesConfig) -> bool {
     imp::reconcile_profiles(config)
 }
 
+/// Reconciles the TSF profiles the input-engine preference asks for.
+///
+/// This is the profile side of the backend routing:
+///
+/// * [`InputEnginePreference::HookOnly`] disables and unregisters every Avro
+///   profile and switches the session to the native US keyboard, so the hook
+///   is the only typing backend and TSF never competes with it.
+/// * [`InputEnginePreference::TsfOnly`] force-enables the Avro profile
+///   regardless of the enabled-profiles set, because TSF is the only backend.
+/// * [`InputEnginePreference::Auto`] follows the enabled-profiles set so the
+///   TSF profile is present only when the user selected it; the hook is the
+///   fallback where TSF is unavailable.
+#[must_use]
+pub fn reconcile_for_preference(
+    preference: InputEnginePreference,
+    config: &EnabledProfilesConfig,
+) -> bool {
+    imp::reconcile_for_preference(preference, config)
+}
+
 /// Alias for [`reconcile_profiles`].
 #[must_use]
 pub fn sync_registered_profiles(config: &EnabledProfilesConfig) -> bool {
@@ -268,7 +288,7 @@ mod imp {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 
-    use avro_config::EnabledProfilesConfig;
+    use avro_config::{EnabledProfilesConfig, InputEnginePreference};
     use avro_ipc::WindowsProfileKind;
     use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
     use windows::Win32::System::Com::{
@@ -839,11 +859,22 @@ mod imp {
         }
         ok
     }
+
+    pub(super) fn reconcile_for_preference(
+        preference: InputEnginePreference,
+        config: &EnabledProfilesConfig,
+    ) -> bool {
+        match preference {
+            InputEnginePreference::HookOnly => unregister_all_avro_profiles(),
+            InputEnginePreference::TsfOnly => reconcile_profiles(&EnabledProfilesConfig::default()),
+            InputEnginePreference::Auto => reconcile_profiles(config),
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use avro_config::EnabledProfilesConfig;
+    use avro_config::{EnabledProfilesConfig, InputEnginePreference};
 
     use super::AvroProfile;
 
@@ -869,6 +900,17 @@ mod imp {
 
     pub(super) fn reconcile_profiles(_config: &EnabledProfilesConfig) -> bool {
         true
+    }
+
+    pub(super) fn reconcile_for_preference(
+        preference: InputEnginePreference,
+        config: &EnabledProfilesConfig,
+    ) -> bool {
+        match preference {
+            InputEnginePreference::HookOnly => unregister_all_avro_profiles(),
+            InputEnginePreference::TsfOnly => reconcile_profiles(&EnabledProfilesConfig::default()),
+            InputEnginePreference::Auto => reconcile_profiles(config),
+        }
     }
 }
 

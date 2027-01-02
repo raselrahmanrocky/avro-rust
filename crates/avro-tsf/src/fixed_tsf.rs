@@ -51,12 +51,14 @@ impl FixedTsfOptions {
 
     /// Whether the inline composition pipeline is active for this session.
     ///
-    /// Inline composition is a Unicode-mode feature: an ANSI fixed layout
-    /// writes legacy bytes that a TSF composition cannot represent, so it keeps
-    /// its direct path.
+    /// The pipeline works for both output modes. A Unicode session composes
+    /// Bengali text directly; an ANSI session composes the layout's legacy
+    /// bytes as ordinary UTF-16 text, and the shell skips the Bengali language
+    /// property so the host keeps the user's ANSI font instead of switching to
+    /// a Unicode Bengali face.
     #[must_use]
-    pub const fn inline_active(&self, unicode: bool) -> bool {
-        self.inline_composition && unicode
+    pub const fn inline_active(&self) -> bool {
+        self.inline_composition
     }
 }
 
@@ -129,8 +131,8 @@ pub fn punctuation_plan(text: &str, composition: u32) -> RangePlan {
 pub enum SpaceAction {
     /// Commit the word and the space in one edit and consume the key.
     Commit(RangePlan),
-    /// End the composition and let the host insert its own space (the shell
-    /// replays the key after the composition has ended).
+    /// End the composition and let the host insert its own space (the key
+    /// sink answers FALSE so the host applies the key itself).
     EndAndPass,
 }
 
@@ -139,7 +141,7 @@ pub enum SpaceAction {
 /// Space always finalizes the composition. With `auto_commit_on_space` on, the
 /// word and the space are written by the shell in one edit so the host cannot
 /// insert the space in front of the committed word; with it off, the
-/// composition ends and the host's own space is replayed afterwards.
+/// composition ends and the host applies its own space afterwards.
 #[must_use]
 pub fn space_action(auto_commit_on_space: bool, composition: u32) -> SpaceAction {
     if auto_commit_on_space && composition > 0 {
@@ -194,8 +196,7 @@ mod tests {
         assert!(options.inline_composition);
         assert!(options.enable_word_prediction);
         assert!(options.auto_commit_on_space);
-        assert!(options.inline_active(true));
-        assert!(!options.inline_active(false), "ANSI keeps the direct path");
+        assert!(options.inline_active());
         assert_eq!(
             FixedTsfOptions::from_config(&FixedLayoutsConfig::default()),
             options

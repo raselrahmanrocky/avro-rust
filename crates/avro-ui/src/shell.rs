@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use avro_config::InputEnginePreference;
 use slint::ComponentHandle as _;
 
 use crate::settings::{self, SettingsWindow};
@@ -176,12 +177,11 @@ impl Shell {
                 if shell.desktop {
                     crate::system_settings::apply(&options);
                 }
+                // Applies the input-engine preference (TSF reconciliation and
+                // hook start/stop) as well as the bar and dialog state.
                 shell.apply_options_state(&options);
-                if shell.desktop {
-                    let _ = crate::tsf_lifecycle::reconcile_profiles(&options.enabled_profiles);
-                    if options.auto_change_input_locale {
-                        shell.sync_windows_profile_if_available();
-                    }
+                if shell.desktop && options.auto_change_input_locale {
+                    shell.sync_windows_profile_if_available();
                 }
                 if reverted {
                     save(shell.path.as_deref(), &options);
@@ -229,7 +229,14 @@ impl Shell {
         }
     }
 
-    /// Copies options into the shell record and the open dialog, if any.
+    /// Copies options into the shell record and the open dialog, if any, and
+    /// applies the selected input engine.
+    ///
+    /// TSF profile reconciliation and the low-level hook lifecycle follow the
+    /// saved preference here, so every path that changes options (Settings
+    /// Apply/OK, the Tools menu, a hotkey and a per-window restore) routes the
+    /// backends the same way. The backends are only touched on a desktop host;
+    /// the headless test host has no real hook or TSF profiles to manage.
     fn apply_options_state(&self, options: &AvroSettingsState) {
         self.options.replace(options.clone());
         let ui = self.dialog_handle();
@@ -237,14 +244,43 @@ impl Shell {
             settings::apply(ui, options);
         }
         self.bar.apply_options(options);
+        #[cfg(windows)]
+        if self.desktop {
+            let _ =
+                crate::input_engine::apply(options.engine_preference(), &options.enabled_profiles);
+        }
+    }
+
+    /// The Windows profile the bar's mode maps to under the selected input
+    /// engine and enabled-profile set.
+    ///
+    /// Hook-only never targets Avro's TSF profile: it keeps the native US
+    /// keyboard selected so the hook remains the only typing backend and no TSF
+    /// profile is enabled or activated. TSF-only maps the bar's mode through the
+    /// shared profile table because its profile is force-enabled. Auto targets a
+    /// TSF profile only while the user has it enabled; otherwise it falls back
+    /// to the native US keyboard and the hook renders Bangla itself.
+    fn locale_target_profile(&self, options: &AvroSettingsState) -> avro_ipc::WindowsProfileKind {
+        match options.engine_preference() {
+            InputEnginePreference::HookOnly => avro_ipc::WindowsProfileKind::SystemEnglish,
+            InputEnginePreference::TsfOnly => self.bar.target_profile(),
+            InputEnginePreference::Auto => {
+                let target = self.bar.target_profile();
+                if crate::tsf_lifecycle::kind_is_enabled(target, &options.enabled_profiles) {
+                    target
+                } else {
+                    avro_ipc::WindowsProfileKind::SystemEnglish
+                }
+            }
+        }
     }
 
     /// Switches Windows to the profile matching the bar's current state.
     ///
     /// The switch only happens when "Automatically change Input Locale with
-    /// Keyboard Mode" is enabled. If the bar asks for a profile the user
-    /// disabled in Settings, it is enabled for this switch so the explicit Top
-    /// Bar choice still works.
+    /// Keyboard Mode" is enabled. In TSF-only mode the Avro profile is enabled
+    /// for this switch when needed, so the explicit Top Bar choice still works;
+    /// hook-only and an Auto fallback stay on the native US keyboard.
     fn sync_windows_profile(&self) {
         if !self.desktop {
             return;
@@ -253,7 +289,7 @@ impl Shell {
         if !options.auto_change_input_locale {
             return;
         }
-        let profile = self.bar.target_profile();
+        let profile = self.locale_target_profile(&options);
         if let Some(managed) = crate::tsf_lifecycle::AvroProfile::from_kind(profile) {
             if !managed.enabled_in(&options.enabled_profiles) {
                 let _ = crate::tsf_lifecycle::enable_avro_profile(managed);
@@ -263,8 +299,12 @@ impl Shell {
         let _ = crate::locale_sync::switch_windows_profile(profile);
     }
 
-    /// Switches Windows only when automatic locale switching is enabled and
-    /// the target profile is enabled in Settings.
+    /// Switches Windows when automatic locale switching is enabled, honouring
+    /// the enabled-profile set through [`Self::locale_target_profile`].
+    ///
+    /// Unlike [`Self::sync_windows_profile`], this never enables a profile: Auto
+    /// falls back to the native US keyboard when the TSF profile is not enabled,
+    /// so a focus change cannot turn TSF on behind the preference's back.
     fn sync_windows_profile_if_available(&self) {
         if !self.desktop {
             return;
@@ -273,10 +313,7 @@ impl Shell {
         if !options.auto_change_input_locale {
             return;
         }
-        let profile = self.bar.target_profile();
-        if !crate::tsf_lifecycle::kind_is_enabled(profile, &options.enabled_profiles) {
-            return;
-        }
+        let profile = self.locale_target_profile(&options);
         self.bar.note_profile_switch(profile);
         let _ = crate::locale_sync::switch_windows_profile(profile);
     }

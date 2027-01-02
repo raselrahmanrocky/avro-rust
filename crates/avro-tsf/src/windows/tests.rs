@@ -26,9 +26,9 @@ use super::display;
 use super::service::{
     TextService, auto_pick_word, caret_outside, chosen_space_word, commit_and_dismiss, commit_plan,
     committed_word_units, empty_replacement_buffer, empty_state_for_tests, fixed_boundary_key,
-    fixed_test_claims_key, is_caret_key, is_dead_key_position, is_neutral_ascii_symbol,
-    is_plain_ctrl_chord, is_unassigned_key, modifier_bits, preview_replacement, shortcut_allowed,
-    variant_from_flag, variant_from_langid,
+    fixed_test_claims_key, is_caret_key, is_dead_key_position, is_plain_ctrl_chord,
+    is_unassigned_key, modifier_bits, preview_replacement, shortcut_allowed, variant_from_flag,
+    variant_from_langid,
 };
 use super::{CLSID, ClassFactory, DllCanUnloadNow, DllGetClassObject, LANGID};
 use crate::key::{self, KeyboardState};
@@ -310,9 +310,6 @@ struct Sink {
     composition_units: u32,
     /// What the document shows, so a test can check the committed text.
     document: String,
-    /// Text the service delivers as synthetic Unicode key events instead of a
-    /// TSF range edit.
-    injected: String,
     state: KeyboardState,
     pending: Option<key::PendingPunctuation>,
 }
@@ -331,7 +328,6 @@ impl Sink {
             session,
             composition_units: 0,
             document: String::new(),
-            injected: String::new(),
             state: KeyboardState::default(),
             pending: None,
         }
@@ -417,19 +413,17 @@ impl Sink {
             } else {
                 edit.insert
             };
-            if is_neutral_ascii_symbol(&text) {
-                self.inject(&text);
-            } else {
-                let plan = crate::plan::RangePlan {
-                    erase: 0,
-                    insert: text,
-                    composition: crate::plan::CompositionAction::Transient,
-                    pass_to_host: false,
-                    anchor: true,
-                };
-                assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
-                self.apply(&plan);
-            }
+            // Pure TSF insertion: a short transient composition writes the
+            // symbol, so nothing is synthesized as a key event.
+            let plan = crate::plan::RangePlan {
+                erase: 0,
+                insert: text,
+                composition: crate::plan::CompositionAction::Transient,
+                pass_to_host: false,
+                anchor: true,
+            };
+            assert!(!plan.pass_to_host, "a symbol must never reach the host raw");
+            self.apply(&plan);
             self.pending = None;
             return true;
         }
@@ -441,20 +435,7 @@ impl Sink {
         } else {
             sampled.insert
         };
-        if ends && self.composition_units > 0 && is_neutral_ascii_symbol(&symbol_text) {
-            let end = crate::plan::RangePlan {
-                erase: 0,
-                insert: String::new(),
-                composition: crate::plan::CompositionAction::End,
-                pass_to_host: false,
-                anchor: false,
-            };
-            self.apply(&end);
-            self.inject(&symbol_text);
-            self.session.finish_word();
-            self.pending = None;
-            return true;
-        }
+        let _ = symbol_text;
         let edit = self.session.key(event);
         let mut plan = crate::plan::plan(&edit, self.composition_units).expect("a valid plan");
         if ends && self.composition_units > 0 {
@@ -473,18 +454,12 @@ impl Sink {
         true
     }
 
-    /// Models the service's Unicode key event for a neutral ASCII symbol.
-    fn inject(&mut self, text: &str) {
-        self.injected.push_str(text);
-        self.document.push_str(text);
-    }
-
     /// Presses one key the way `OnKeyDown` does, and applies its edit to the
     /// document. Answers whether the sink consumed the key.
     ///
     /// Only the branches these sequences reach are modelled: a word key, the
     /// punctuation boundary, `Space` and `Enter`. Everything else - the
-    /// candidate list, the replay timer - is out of scope here, and the
+    /// candidate list - is out of scope here, and the
     /// question the test asks is the one that broke: does the sink take a key
     /// it has no text for?
     fn press(&mut self, vk: u32) -> bool {
@@ -534,8 +509,8 @@ impl Sink {
             plan.pass_to_host = false;
         }
         if vk == 0x0D {
-            // Committing with `Enter` ends the composition and hands the key
-            // back through the replay timer, so the original is consumed.
+            // Committing with `Enter` ends the composition in its own edit
+            // session; the sink claims the key while it composes.
             plan.pass_to_host = false;
         }
         self.apply(&plan);
@@ -636,16 +611,12 @@ fn an_at_sign_commits_the_active_word_with_the_symbol() {
         sink.document, "আমি@",
         "the word stays committed and the symbol follows it"
     );
-    assert_eq!(
-        sink.injected, "@",
-        "the neutral symbol uses the Unicode key-event path"
-    );
     assert_eq!(sink.composition_units, 0, "the composition ended");
     assert!(!sink.session.is_composing());
 }
 
 #[test]
-fn a_standalone_at_sign_uses_the_injected_symbol_path() {
+fn a_standalone_at_sign_uses_a_transient_composition() {
     let mut sink = Sink::new();
     for vk in [0x41, 0x4D, 0x41, 0x52] {
         assert!(sink.press(vk));
@@ -658,7 +629,6 @@ fn a_standalone_at_sign_uses_the_injected_symbol_path() {
     };
     assert!(sink.press_symbol(0x32, '@', shifted));
     assert_eq!(sink.document, "আমার @");
-    assert_eq!(sink.injected, "@");
     assert_eq!(sink.composition_units, 0);
 }
 

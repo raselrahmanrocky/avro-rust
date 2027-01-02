@@ -1,6 +1,7 @@
-//! The unified `Avro Keyboard.exe` entry point: Top Bar host, dedicated typing
-//! hook thread, lazy Settings dialog, in-process Layout Viewer and TSF
-//! registration helper in one binary.
+//! The unified `Avro Keyboard.exe` entry point: Top Bar host, the
+//! preference-selected typing backend (TSF only, low-level hook only, or Auto
+//! with the hook as fallback), lazy Settings dialog, in-process Layout Viewer
+//! and TSF registration helper in one binary.
 //!
 //! ```text
 //! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard
@@ -8,8 +9,9 @@
 //! cargo run -p avro-ui --features topbar,settings --bin avro-keyboard -- --layout-viewer bijoy-layout
 //! ```
 //!
-//! With no arguments the Top Bar host runs with the system tray, the hook
-//! engine thread and the lazy "Customize Avro Keyboard" dialog. A later launch
+//! With no arguments the Top Bar host runs with the system tray, the input
+//! backend the saved preference selects and the lazy "Customize Avro Keyboard"
+//! dialog. A later launch
 //! of `--settings [page]` or `--layout-viewer [layout]` forwards the request to
 //! the running host instead of starting another process; if no host is running
 //! the same request is handled inside the new host. Neither flag starts a child
@@ -77,8 +79,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     run_host(&args).map_err(Into::into)
 }
 
-/// The Top Bar host: one bar window, tray icon, dedicated hook thread and lazy
-/// Settings dialog.
+/// The Top Bar host: one bar window, tray icon, the preference-selected input
+/// backend and lazy Settings dialog.
 fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     let lifecycle = LifecycleGuard::install();
@@ -123,18 +125,25 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
         }
     }
 
-    // Register only the language-bar profiles the user enabled. The same
-    // pass removes profiles left behind by an earlier crash.
-    let _ = avro_ui::tsf_lifecycle::reconcile_profiles(&startup.enabled_profiles);
+    // Reconcile the TSF profiles according to the saved input-engine
+    // preference: hook-only removes them in favour of the native US keyboard,
+    // TSF-only force-enables the Bangla profile, and Auto follows the enabled
+    // set. The same pass removes profiles left behind by an earlier crash.
+    let _ = avro_ui::tsf_lifecycle::reconcile_for_preference(
+        startup.engine_preference(),
+        &startup.enabled_profiles,
+    );
 
     // The Settings window is not created here. The shell creates it on demand
     // when a menu or hotkey asks for it, and frees it again after closing.
     let shell = avro_ui::shell::Shell::new(&controller, path.clone())?;
 
-    // The hook engine runs on its own thread. Install the candidate UI host
-    // (which only posts into this bounded bridge) and register the UI-side
-    // handlers before spawning it, so no early event can be lost. The popup
-    // window, fonts and renderer are not created until the first suggestion.
+    // The hook engine, when the preference asks for it, runs on its own thread.
+    // Install the candidate UI host (which only posts into this bounded bridge)
+    // and register the UI-side handlers before spawning it, so no early event
+    // can be lost and a later preference change to Auto/hook-only can start the
+    // hook safely. The popup window, fonts and renderer are not created until
+    // the first suggestion.
     #[cfg(windows)]
     let hook_candidates = {
         let (sender, receiver) =
@@ -152,8 +161,11 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
         pump_forwarded_commands();
         host
     };
+    // Start the low-level hook only when the preference needs it. The
+    // candidate host above is installed first, and TSF-only leaves the hook
+    // completely uninstalled.
     #[cfg(windows)]
-    let hook = avro_hook::windows::spawn();
+    let _ = avro_ui::input_engine::sync_hook(startup.engine_preference());
 
     // `--open-settings [page]` opens the Settings dialog at startup.
     if let Some(page) = open_settings_page(args) {
@@ -229,7 +241,7 @@ fn run_host(args: &[String]) -> Result<(), slint::PlatformError> {
     drop(lifecycle);
     drop(tray);
     #[cfg(windows)]
-    drop(hook);
+    avro_ui::input_engine::shutdown_hook();
     #[cfg(windows)]
     {
         // The hook thread has stopped posting by now. Destroy the popup and
@@ -821,9 +833,11 @@ fn restore_tsf_profiles_after_cancelled_shutdown() {
     let config = avro_ui::topbar::settings_file()
         .as_deref()
         .map(avro_ui::settings_file::load)
-        .unwrap_or_default()
-        .enabled_profiles;
-    let _ = avro_ui::tsf_lifecycle::reconcile_profiles(&config);
+        .unwrap_or_default();
+    let _ = avro_ui::tsf_lifecycle::reconcile_for_preference(
+        config.engine_preference(),
+        &config.enabled_profiles,
+    );
 }
 
 #[cfg(windows)]
