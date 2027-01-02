@@ -1,5 +1,5 @@
 //! The "Customize Avro Keyboard" dialog (`ui/settings_fluent_light.slint`) and
-//! the 37 options it edits.
+//! the 40 options it edits.
 //!
 //! [`crate::settings_file`] reads and writes the options as data. This module is
 //! the bridge: [`apply`] copies an [`AvroSettingsState`] into the window,
@@ -84,6 +84,9 @@ pub fn apply(ui: &SettingsWindow, options: &AvroSettingsState) {
     settings.set_enable_auto_vowel_forming(options.enable_auto_vowel_forming);
     settings.set_auto_fix_chandra_position(options.auto_fix_chandra_position);
     settings.set_enable_bangla_in_numpad(options.enable_bangla_in_numpad);
+    settings.set_enable_tsf_inline_composition(options.enable_tsf_inline_composition);
+    settings.set_enable_fixed_word_prediction(options.enable_fixed_word_prediction);
+    settings.set_auto_commit_on_space(options.auto_commit_on_space);
     settings.set_output_as_ansi(options.output_as_ansi);
     // The ANSI encoding list is discovered from the local mapping folders at
     // runtime (R-D63): the file stems found on disk, or a single `Default`
@@ -144,6 +147,9 @@ pub fn collect(ui: &SettingsWindow) -> AvroSettingsState {
         enable_auto_vowel_forming: settings.get_enable_auto_vowel_forming(),
         auto_fix_chandra_position: settings.get_auto_fix_chandra_position(),
         enable_bangla_in_numpad: settings.get_enable_bangla_in_numpad(),
+        enable_tsf_inline_composition: settings.get_enable_tsf_inline_composition(),
+        enable_fixed_word_prediction: settings.get_enable_fixed_word_prediction(),
+        auto_commit_on_space: settings.get_auto_commit_on_space(),
         output_as_ansi: settings.get_output_as_ansi(),
         ansi_encoding: ansi_encoding_label(ui),
         mode_switch_scope_idx: clamp_choice(settings.get_mode_switch_scope_idx(), 2),

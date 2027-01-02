@@ -1290,6 +1290,22 @@ mod tests {
     }
 
     #[test]
+    fn test_old_style_reph_after_pre_base_kar() {
+        // `ি` + `স` binds as `সি`; the reph must move in front of `স` even
+        // though the kar is the last character on screen.
+        let mut engine = engine();
+        press(&mut engine, KEY_IKAR);
+        press(&mut engine, KEY_S);
+        assert_eq!(engine.buffer(), "\u{09B8}\u{09BF}");
+        press(&mut engine, KEY_REPH);
+        assert_eq!(
+            engine.buffer(),
+            "\u{09B0}\u{09CD}\u{09B8}\u{09BF}",
+            "the reph goes before the consonant while its kar stays at the end"
+        );
+    }
+
+    #[test]
     fn test_old_style_backspace_on_pending_kar() {
         let mut engine = engine();
         press(&mut engine, KEY_K);

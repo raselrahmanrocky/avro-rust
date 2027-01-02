@@ -19,10 +19,10 @@ use windows::Win32::Foundation::{E_FAIL, FALSE, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, ToUnicodeEx,
-    VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_NEXT,
-    VK_PRIOR, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardState, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+    ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN,
+    VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -52,6 +52,7 @@ use super::LANGID;
 use super::candidates;
 use super::display;
 use super::registration::category_manager;
+use crate::fixed_tsf;
 use crate::key::{self, KeyboardState};
 use crate::plan::{self, CompositionAction, RangePlan};
 use crate::profile_filter;
@@ -619,14 +620,13 @@ fn new_session(
     store: &store::Store,
     bangla_mode: bool,
     output_mode: IpcOutputMode,
-    keyboard_layout: KeyboardLayout,
 ) -> Session {
     let layout = Layout::new(LayoutId::from(PHONETIC_ID), "Avro Phonetic");
     let mut session = Session::new(layout).expect("the phonetic layout is always valid");
-    // The stored configuration drives style, flags and ANSI mappings; the
-    // active Windows profile decides the layout family and output mode.
+    // The stored configuration drives the active layout, style, flags and ANSI
+    // mappings; the active Windows profile decides the output mode.
     store.apply_to(&mut session);
-    apply_engine_state(&mut session, output_mode, keyboard_layout);
+    apply_engine_state(&mut session, output_mode);
     // Follow the shared Top Bar mode, defaulting to Bangla so an activated
     // input method starts ready to type Bengali.
     session.set_keyboard_mode(mode_from_bangla(bangla_mode));
@@ -637,29 +637,11 @@ fn new_session(
     session
 }
 
-/// Forces the session's layout family and output mode to match the active
-/// Windows profile, keeping the stored fixed layout when one is configured.
-fn apply_engine_state(
-    session: &mut Session,
-    output_mode: IpcOutputMode,
-    keyboard_layout: KeyboardLayout,
-) {
-    match keyboard_layout {
-        KeyboardLayout::Phonetic => {
-            if !session.is_phonetic() {
-                let layout = Layout::new(LayoutId::from(PHONETIC_ID), "Avro Phonetic");
-                let _ = session.set_layout(layout);
-            }
-        }
-        KeyboardLayout::Fixed => {
-            if session.is_phonetic()
-                && let Some(document) = avro_config::shipped_layout_document("probhat-modern")
-                && let Ok(layout) = avro_core::layout::load_json(document.as_bytes())
-            {
-                let _ = session.set_layout(layout);
-            }
-        }
-    }
+/// Applies the output mode from the active Windows profile.
+///
+/// The active layout comes from the shared configuration (the user's Top Bar
+/// choice), so a phonetic or fixed selection is never overwritten here.
+fn apply_engine_state(session: &mut Session, output_mode: IpcOutputMode) {
     session.set_mode(match output_mode {
         IpcOutputMode::Ansi => avro_core::OutputMode::Ansi,
         IpcOutputMode::Unicode | IpcOutputMode::English => avro_core::OutputMode::Unicode,
@@ -1896,7 +1878,7 @@ impl EventSink {
                 context.applied_version = version;
             }
             if reload || dirty {
-                apply_engine_state(&mut context.session, output_mode, keyboard_layout);
+                apply_engine_state(&mut context.session, output_mode);
             }
             context.session.set_keyboard_mode(mode);
         }
@@ -2124,6 +2106,333 @@ impl EventSink {
         Some(TRUE)
     }
 
+    /// Handles one key of a fixed layout while inline composition is enabled.
+    ///
+    /// The word being typed lives in a TSF composition, so the host draws the
+    /// preedit and the candidate card anchors to its range. The engine still
+    /// decides every replacement; the shapes it emits drive [`plan`], exactly
+    /// like the phonetic path. The first word key starts the composition,
+    /// following keys update it, Backspace erases inside it, Space and
+    /// punctuation finish it, and a chosen candidate replaces it in one edit.
+    ///
+    /// Answers whether the key was consumed. The document edits happen through
+    /// short synchronous TSF edit sessions before that answer is returned.
+    #[allow(clippy::too_many_arguments)]
+    fn fixed_inline_key(
+        &self,
+        context: &ITfContext,
+        id: usize,
+        tid: u32,
+        mut session: Session,
+        composition: u32,
+        vk: u32,
+        scan: u32,
+        bytes: &[u8; 256],
+        keyboard: KeyboardState,
+        modifiers: u32,
+        auto_commit_on_space: bool,
+    ) -> Result<BOOL> {
+        let list_shown = self.list_shown(id);
+        let plain = !keyboard.ctrl && !keyboard.alt && !keyboard.win;
+
+        // The open candidate card owns its navigation and its commit keys while
+        // it is on screen, exactly as it does for the phonetic engine.
+        if list_shown && plain {
+            if vk == VK_UP.0 as u32 {
+                self.move_in_list(context, id, tid, -1);
+                return Ok(TRUE);
+            }
+            if vk == VK_DOWN.0 as u32 {
+                self.move_in_list(context, id, tid, 1);
+                return Ok(TRUE);
+            }
+            if vk == VK_NEXT.0 as u32 || vk == VK_PRIOR.0 as u32 {
+                let delta = if vk == VK_NEXT.0 as u32 { 1 } else { -1 };
+                if let Some(index) = lock(&self.state).candidates.page(delta) {
+                    self.select_row(context, id, tid, index);
+                }
+                return Ok(TRUE);
+            }
+            if vk == VK_RETURN.0 as u32 && self.commit_candidate(context, id, tid) {
+                // Enter still sends the message or starts the next line. The
+                // candidate commit ended the composition synchronously, and the
+                // key is replayed once the host has processed that end.
+                arm_replay(&self.state, vk, keyboard);
+                return Ok(TRUE);
+            }
+            if vk == VK_SPACE.0 as u32
+                && auto_commit_on_space
+                && self.highlighted_space_word(id).is_some()
+            {
+                return Ok(BOOL::from(
+                    self.commit_candidate_row(context, id, tid, None, " "),
+                ));
+            }
+            if let Some(slot) = crate::key::candidate_index(vk, keyboard) {
+                let row = lock(&self.state).candidates.global_for_slot(slot);
+                if let Some(row) = row
+                    && self.commit_candidate_row(context, id, tid, Some(row), "")
+                {
+                    return Ok(TRUE);
+                }
+            }
+        }
+
+        if composition > 0 {
+            // Navigation, Tab, Enter and plain-Ctrl shortcuts finish the word
+            // before the host sees them. The test phase already committed the
+            // ones it claimed and replays them after the composition ends.
+            if let Some(boundary) = key::composition_boundary(vk, keyboard) {
+                match boundary {
+                    key::CompositionBoundary::CommitAndPass => {
+                        commit_fixed_composition(
+                            &self.state,
+                            context,
+                            id,
+                            tid,
+                            session,
+                            vk,
+                            keyboard,
+                        );
+                        return Ok(TRUE);
+                    }
+                    key::CompositionBoundary::Cancel => {
+                        cancel_composition(&self.state, context, id, tid, session, composition);
+                        return Ok(TRUE);
+                    }
+                }
+            }
+            if vk == VK_SPACE.0 as u32 {
+                match fixed_tsf::space_action(auto_commit_on_space, composition) {
+                    fixed_tsf::SpaceAction::Commit(plan) => {
+                        if !request_plan(&self.state, context, tid, plan) {
+                            lock(&self.state).reset_context(id);
+                            return Ok(TRUE);
+                        }
+                        session.reset();
+                        store_context_session(&self.state, id, session, None);
+                        clear_candidates(&self.state);
+                        return Ok(TRUE);
+                    }
+                    fixed_tsf::SpaceAction::EndAndPass => {
+                        commit_fixed_composition(
+                            &self.state,
+                            context,
+                            id,
+                            tid,
+                            session,
+                            vk,
+                            keyboard,
+                        );
+                        return Ok(TRUE);
+                    }
+                }
+            }
+            if vk == VK_BACK.0 as u32 {
+                // The engine removes the last grapheme cluster of its word and
+                // reports the units to erase inside the composition. When the
+                // word becomes empty, the Update action ends the composition.
+                let edit = session.key(key::event(vk, None, keyboard, Phase::Down));
+                let plan = match fixed_tsf::word_plan(&edit, composition) {
+                    Ok(plan) => plan,
+                    Err(_) => {
+                        lock(&self.state).reset_context(id);
+                        return Ok(TRUE);
+                    }
+                };
+                if !request_plan(&self.state, context, tid, plan) {
+                    lock(&self.state).reset_context(id);
+                    return Ok(TRUE);
+                }
+                store_context_session(&self.state, id, session, None);
+                self.refresh_candidates(context, id, tid);
+                return Ok(TRUE);
+            }
+            if vk == VK_ESCAPE.0 as u32 {
+                // `escape_answer` normally finalizes Escape before this branch;
+                // keep the composition from leaking if the host called OnKeyDown
+                // on its own.
+                session.reset();
+                if request_plan(&self.state, context, tid, fixed_tsf::end_plan()) {
+                    store_context_session(&self.state, id, session, None);
+                } else {
+                    lock(&self.state).reset_context(id);
+                }
+                clear_candidates(&self.state);
+                return Ok(TRUE);
+            }
+            if fixed_boundary_key(vk, keyboard) || is_plain_ctrl_chord(keyboard) {
+                // A caret key or an unclaimed Ctrl shortcut ends the word and
+                // belongs to the host. Ending the composition synchronously
+                // leaves the host its caret before it processes the key.
+                session.reset();
+                if request_plan(&self.state, context, tid, fixed_tsf::end_plan()) {
+                    store_context_session(&self.state, id, session, None);
+                } else {
+                    lock(&self.state).reset_context(id);
+                }
+                clear_candidates(&self.state);
+                return Ok(FALSE);
+            }
+            if is_modifier_key(vk) || is_unassigned_key(vk) {
+                return Ok(FALSE);
+            }
+            if !shortcut_allowed(vk, modifiers) {
+                return Ok(FALSE);
+            }
+            let symbol_key = key::is_symbol_key(vk, keyboard);
+            let mut character = produced(vk, scan, bytes);
+            if symbol_key && character.is_none() {
+                character = key::fallback_character(vk, keyboard);
+            }
+            if is_dead_key_position(vk, keyboard) && character.is_none() {
+                if symbol_key {
+                    // A dead punctuation key has no character to append; end the
+                    // composition and consume the key rather than leak it raw.
+                    session.reset();
+                    if request_plan(&self.state, context, tid, fixed_tsf::end_plan()) {
+                        store_context_session(&self.state, id, session, None);
+                    } else {
+                        lock(&self.state).reset_context(id);
+                    }
+                    clear_candidates(&self.state);
+                    return Ok(TRUE);
+                }
+                return Ok(FALSE);
+            }
+            let event = key::event(vk, character, keyboard, Phase::Down);
+            let edit = session.key(event);
+            let symbol_text = if edit.insert.is_empty() {
+                character.map(|ch| ch.to_string())
+            } else {
+                Some(edit.insert.clone())
+            };
+            // A fixed layout can map a punctuation key to a Bengali kar (Probhat
+            // brackets type `ে`/`ো`) or to ASCII punctuation. Only output that
+            // belongs to a Bengali word extends the composition; everything else
+            // finalizes the word and is appended in the same edit.
+            let punctuation =
+                symbol_key && !symbol_text.as_deref().is_some_and(fixed_tsf::is_word_text);
+            if punctuation {
+                let text = symbol_text.unwrap_or_default();
+                let plan = fixed_tsf::punctuation_plan(&text, composition);
+                if !request_plan(&self.state, context, tid, plan) {
+                    lock(&self.state).reset_context(id);
+                    return Ok(TRUE);
+                }
+                // The engine may have appended the punctuation to its word
+                // buffer; the fixed word is over, so forget it for the next one.
+                session.reset();
+                store_context_session(&self.state, id, session, None);
+                clear_candidates(&self.state);
+                return Ok(TRUE);
+            }
+            let plan = match fixed_tsf::word_plan(&edit, composition) {
+                Ok(plan) => plan,
+                Err(_) => {
+                    lock(&self.state).reset_context(id);
+                    return Ok(TRUE);
+                }
+            };
+            let pass_to_host = plan.pass_to_host;
+            if !request_plan(&self.state, context, tid, plan) {
+                lock(&self.state).reset_context(id);
+                return Ok(TRUE);
+            }
+            store_context_session(&self.state, id, session, None);
+            self.refresh_candidates(context, id, tid);
+            return Ok(BOOL::from(!pass_to_host));
+        }
+
+        // No composition is open: only a key that starts a Bengali word is ours.
+        // Space, Enter, Backspace, Escape, caret keys and plain Ctrl shortcuts
+        // still belong to the host.
+        if is_plain_ctrl_chord(keyboard) {
+            if !is_modifier_key(vk) && !is_unassigned_key(vk) {
+                self.dismiss_fixed_for_key(id, vk, keyboard);
+            }
+            return Ok(FALSE);
+        }
+        if is_modifier_key(vk) || is_unassigned_key(vk) {
+            return Ok(FALSE);
+        }
+        if vk == VK_SPACE.0 as u32
+            || vk == VK_RETURN.0 as u32
+            || vk == VK_BACK.0 as u32
+            || vk == VK_ESCAPE.0 as u32
+            || fixed_boundary_key(vk, keyboard)
+        {
+            self.dismiss_fixed_for_key(id, vk, keyboard);
+            return Ok(FALSE);
+        }
+        if !shortcut_allowed(vk, modifiers) {
+            return Ok(FALSE);
+        }
+        let symbol_key = key::is_symbol_key(vk, keyboard);
+        let mut character = produced(vk, scan, bytes);
+        if symbol_key && character.is_none() {
+            character = key::fallback_character(vk, keyboard);
+        }
+        if is_dead_key_position(vk, keyboard) && character.is_none() {
+            if symbol_key {
+                return Ok(TRUE);
+            }
+            return Ok(FALSE);
+        }
+        let event = key::event(vk, character, keyboard, Phase::Down);
+        let edit = session.key(event);
+        let text = if edit.insert.is_empty() {
+            character.map(|ch| ch.to_string())
+        } else {
+            Some(edit.insert.clone())
+        };
+        let punctuation = symbol_key && !text.as_deref().is_some_and(fixed_tsf::is_word_text);
+        if punctuation {
+            // Standalone punctuation outside a word is not part of a
+            // composition: write it in a short transient range so Word keeps
+            // the Bengali run's font slot, and forget the engine's word buffer.
+            let text = text.unwrap_or_default();
+            session.reset();
+            store_context_session(&self.state, id, session, None);
+            self.clear_candidates();
+            if !text.is_empty() {
+                if is_neutral_ascii_symbol(&text) {
+                    if !send_unicode_text(&text) {
+                        let _ = request_plan(&self.state, context, tid, transient_plan(text));
+                    }
+                } else {
+                    let _ = request_plan(&self.state, context, tid, transient_plan(text));
+                }
+            }
+            return Ok(TRUE);
+        }
+        if edit.is_noop() {
+            let pass_to_host = !edit.swallow;
+            store_context_session(&self.state, id, session, None);
+            return Ok(BOOL::from(!pass_to_host));
+        }
+        let plan = match fixed_tsf::word_plan(&edit, 0) {
+            Ok(plan) => plan,
+            Err(_) => {
+                lock(&self.state).reset_context(id);
+                return Ok(TRUE);
+            }
+        };
+        if plan.composition == CompositionAction::None && plan.erase == 0 && plan.insert.is_empty()
+        {
+            store_context_session(&self.state, id, session, None);
+            return Ok(BOOL::from(!plan.pass_to_host));
+        }
+        let pass_to_host = plan.pass_to_host;
+        if !request_plan(&self.state, context, tid, plan) {
+            lock(&self.state).reset_context(id);
+            return Ok(TRUE);
+        }
+        store_context_session(&self.state, id, session, None);
+        self.refresh_candidates(context, id, tid);
+        Ok(BOOL::from(!pass_to_host))
+    }
+
     /// Rebuilds the list after an edit and keeps the popup under the caret.
     ///
     /// The anchor is probed before the state lock is taken: the probe is an
@@ -2133,7 +2442,13 @@ impl EventSink {
             let state = lock(&self.state);
             let context = state.contexts.get(&id);
             let tables = state.store.tables();
+            let prediction = state.store.fixed_tsf_options().enable_word_prediction;
             let suggestion = context.and_then(|context| {
+                // Fixed layouts offer real-time word prediction only while the
+                // user keeps that option on; the phonetic engine is unaffected.
+                if !context.session.is_phonetic() && !prediction {
+                    return None;
+                }
                 // The phonetic engine keeps its list in the composition. A fixed
                 // layout has no composition: its typed Bengali word lives in
                 // the engine buffer, so the list is built while that is non-empty.
@@ -2241,6 +2556,8 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         if !foreground.as_bool() || is_windows_desktop_focused() {
             self.abandon();
+        } else {
+            self.reload_config_if_changed();
         }
         Ok(())
     }
@@ -2279,7 +2596,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             return Ok(FALSE);
         };
 
-        let (id, tid, candidate, composition) = {
+        let (id, tid, candidate, composition, fixed_tsf) = {
             let state = lock(&self.state);
             if !state.active
                 || !avro_profile_is_active(&state)
@@ -2300,10 +2617,74 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 state.tid,
                 context_state.session.clone(),
                 context_state.composition_units,
+                state.store.fixed_tsf_options(),
             )
         };
+        let fixed_inline =
+            fixed_tsf.inline_active(candidate.mode() == avro_core::OutputMode::Unicode);
 
         if !candidate.is_phonetic() {
+            // While a fixed-layout composition is open the test phase follows
+            // the composition contract: boundaries are claimed and committed
+            // here (or cancelled in OnKeyDown), Space/Backspace are ours, and
+            // navigation keys stay with the host.
+            if fixed_inline && composition > 0 {
+                if let Some(boundary) = key::composition_boundary(vk, keyboard) {
+                    match boundary {
+                        key::CompositionBoundary::CommitAndPass => {
+                            commit_fixed_composition(
+                                &self.state,
+                                &context,
+                                id,
+                                tid,
+                                candidate,
+                                vk,
+                                keyboard,
+                            );
+                            return Ok(TRUE);
+                        }
+                        key::CompositionBoundary::Cancel => return Ok(TRUE),
+                    }
+                }
+                if is_modifier_key(vk) || is_unassigned_key(vk) {
+                    return Ok(FALSE);
+                }
+                let list_shown = self.list_shown(id);
+                let plain = !keyboard.ctrl && !keyboard.alt && !keyboard.win;
+                if list_shown
+                    && plain
+                    && matches!(
+                        vk,
+                        v if v == VK_UP.0 as u32
+                            || v == VK_DOWN.0 as u32
+                            || v == VK_NEXT.0 as u32
+                            || v == VK_PRIOR.0 as u32
+                            || v == VK_RETURN.0 as u32
+                    )
+                {
+                    return Ok(TRUE);
+                }
+                if vk == VK_SPACE.0 as u32 || vk == VK_BACK.0 as u32 {
+                    // Space finalizes the word and Backspace erases inside it;
+                    // both are handled by the down phase.
+                    return Ok(TRUE);
+                }
+                if vk == VK_ESCAPE.0 as u32 || fixed_boundary_key(vk, keyboard) {
+                    // Escape is finalized by `escape_answer` in OnKeyDown; a
+                    // caret key or Tab-with-modifier ends the word there and
+                    // still belongs to the host.
+                    return Ok(FALSE);
+                }
+                if is_plain_ctrl_chord(keyboard) {
+                    // Plain Ctrl shortcuts other than the ones
+                    // `composition_boundary` names finish the word in OnKeyDown
+                    // and still reach the application.
+                    return Ok(FALSE);
+                }
+                let modifiers =
+                    modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
+                return Ok(BOOL::from(fixed_test_claims_key(vk, modifiers, keyboard)));
+            }
             if is_modifier_key(vk) || is_unassigned_key(vk) {
                 return Ok(FALSE);
             }
@@ -2491,9 +2872,28 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         }
         self.reload_config_if_changed();
         let scan = (lparam.0 as u32 >> 16) & 0xff;
-        let Some((bytes, keyboard)) = read_keyboard() else {
+        let Some((mut bytes, mut keyboard)) = read_keyboard() else {
             return Ok(FALSE);
         };
+        let (is_bangla, ignore_caps_lock) = {
+            let state = lock(&self.state);
+            (state.bangla_mode, state.store.ignore_caps_lock())
+        };
+        keyboard = key::mode_state(keyboard, is_bangla, ignore_caps_lock);
+        if is_bangla && ignore_caps_lock {
+            // Bangla typing with "ignore Caps Lock" uses only Shift for the
+            // key layer. Clear Caps Lock and set Shift from the physical key
+            // state handed to ToUnicodeEx, so the translated character follows
+            // Shift alone.
+            let shift = physical_shift_down();
+            bytes[VK_CAPITAL.0 as usize] &= !0x01;
+            if shift {
+                bytes[VK_SHIFT.0 as usize] |= 0x80;
+            } else {
+                bytes[VK_SHIFT.0 as usize] &= !0x80;
+            }
+            keyboard.shift = shift;
+        }
         let modifiers = modifier_bits(keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.win);
         // Keep the shortcut outside the IME even if a host calls OnKeyDown
         // without the matching OnTestKeyDown decision.
@@ -2505,7 +2905,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
         }
 
         let id = context_id(&context);
-        let (mut candidate, mut composition, tid, pending_punctuation) = {
+        let (mut candidate, mut composition, tid, pending_punctuation, fixed_tsf) = {
             let mut state = lock(&self.state);
             if !state.active
                 || !avro_profile_is_active(&state)
@@ -2530,12 +2930,11 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
             let bangla_mode = state.bangla_mode;
             let target_mode = mode_from_bangla(bangla_mode);
             let output_mode = state.output_mode;
-            let keyboard_layout = state.keyboard_layout;
             let engine_dirty = state.engine_dirty;
             let store = Arc::clone(&state.store);
             let context_state = state.contexts.entry(id).or_insert_with(|| ContextState {
                 context: Apartment(context.clone()),
-                session: new_session(&learned, &store, bangla_mode, output_mode, keyboard_layout),
+                session: new_session(&learned, &store, bangla_mode, output_mode),
                 applied_version: version,
                 composition: None,
                 composition_units: 0,
@@ -2553,7 +2952,7 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.applied_version = version;
             }
             if engine_dirty || context_state.applied_version != version {
-                apply_engine_state(&mut context_state.session, output_mode, keyboard_layout);
+                apply_engine_state(&mut context_state.session, output_mode);
             }
             context_state.session.set_keyboard_mode(target_mode);
             (
@@ -2561,11 +2960,31 @@ impl ITfKeyEventSink_Impl for EventSink_Impl {
                 context_state.composition_units,
                 tid,
                 context_state.pending_punctuation,
+                state.store.fixed_tsf_options(),
             )
         };
 
         let list_shown = self.list_shown(id);
         if !candidate.is_phonetic() {
+            // Inline TSF composition for fixed layouts: the word lives in an
+            // `ITfComposition`, the card anchors to it, and the same plans the
+            // phonetic path uses start, update, commit and clear the preedit.
+            // Disabled (or in ANSI mode) the direct fixed path below still runs.
+            if fixed_tsf.inline_active(candidate.mode() == avro_core::OutputMode::Unicode) {
+                return self.fixed_inline_key(
+                    &context,
+                    id,
+                    tid,
+                    candidate,
+                    composition,
+                    vk,
+                    scan,
+                    &bytes,
+                    keyboard,
+                    modifiers,
+                    fixed_tsf.auto_commit_on_space,
+                );
+            }
             // A plain Ctrl chord is a Windows/application shortcut. Pass it
             // through untouched: never translate it, never inject it, never
             // claim it. Only Ctrl+Backspace forgets the fixed word and card;
@@ -3231,6 +3650,7 @@ impl ITfThreadMgrEventSink_Impl for EventSink_Impl {
         if left {
             self.abandon();
         }
+        self.reload_config_if_changed();
         query_ui_state(&self.state);
         Ok(())
     }
@@ -3687,6 +4107,36 @@ fn commit_composition(
     true
 }
 
+/// Ends a fixed-layout inline composition at a boundary key and replays the key
+/// once the host has processed the end.
+///
+/// The fixed engine forgets its word at the boundary, while the composition's
+/// visible text stays in the document as committed text. The key that asked for
+/// the boundary (Enter, Tab, a Ctrl shortcut, ...) still belongs to the host, so
+/// it is armed for replay exactly like the phonetic path: the host keeps its
+/// insertion point at the composition start until it processes the end, and a
+/// key delivered before that would land in front of the committed word.
+fn commit_fixed_composition(
+    state: &Arc<Mutex<State>>,
+    context: &ITfContext,
+    id: usize,
+    tid: u32,
+    mut session: Session,
+    vk: u32,
+    keyboard: KeyboardState,
+) -> bool {
+    session.reset();
+    if !request_plan(state, context, tid, fixed_tsf::end_plan()) {
+        let mut state = lock(state);
+        state.reset_context(id);
+        return false;
+    }
+    store_context_session(state, id, session, None);
+    clear_candidates(state);
+    arm_replay(state, vk, keyboard);
+    true
+}
+
 /// How long the shell waits before it sends a key back to the host.
 ///
 /// The host finishes the key event that ended the composition first; only then
@@ -4042,29 +4492,45 @@ fn commit_candidate_text(
     context: &ITfContext,
     suffix: &str,
 ) -> bool {
-    let (erase, insert, fixed, open) = {
+    let (erase, insert, inject, fixed, open) = {
         let state = lock(state);
         let Some(context_state) = state.contexts.get(&id) else {
             return false;
         };
         let session = context_state.session.clone();
         if !session.is_phonetic() {
-            // A fixed layout typed its word straight into the document, so the
-            // row replaces the rendered word the engine holds rather than a
-            // composition. With no word there is nothing to replace.
-            let Some(prefix) = session.fixed_word().filter(|word| !word.is_empty()) else {
-                return false;
-            };
-            let erase = units(&rendered(&session, &prefix));
-            let mut insert = rendered(&session, &text);
-            insert.push_str(suffix);
-            (erase, insert, true, false)
+            if context_state.composition.is_some() {
+                // Inline TSF composition: the typed word is the composition
+                // itself, so the chosen row replaces that range and ends the
+                // composition in the same edit session. With no inline
+                // composition the fixed layout writes straight into the
+                // document and the row replaces the rendered engine word.
+                let shown = displayed_word(context_state);
+                let erase = committed_word_units(shown.as_deref(), context_state.composition_units);
+                let mut insert = rendered(&session, &text);
+                insert.push_str(suffix);
+                (erase, insert, false, true, true)
+            } else {
+                let Some(prefix) = session.fixed_word().filter(|word| !word.is_empty()) else {
+                    return false;
+                };
+                let erase = units(&rendered(&session, &prefix));
+                let mut insert = rendered(&session, &text);
+                insert.push_str(suffix);
+                (erase, insert, true, true, false)
+            }
         } else {
             let shown = displayed_word(context_state);
             let erase = committed_word_units(shown.as_deref(), context_state.composition_units);
             let mut insert = rendered(&session, &text);
             insert.push_str(suffix);
-            (erase, insert, false, context_state.composition.is_some())
+            (
+                erase,
+                insert,
+                false,
+                false,
+                context_state.composition.is_some(),
+            )
         }
     };
     // Without an open composition there is nothing for the row to replace; a
@@ -4072,7 +4538,7 @@ fn commit_candidate_text(
     if erase == 0 || (!fixed && !open) {
         return false;
     }
-    let applied = if fixed {
+    let applied = if inject {
         inject_fixed_edit(erase, &insert)
     } else {
         // A Bijoy session stores its words as Bijoy bytes, so the chosen row is
@@ -4768,6 +5234,15 @@ fn restore_dead_key(vk: u32, scan: u32, bytes: &[u8; 256]) {
     let mut buffer = [0u16; 8];
     // SAFETY: the state array is 256 bytes and the buffer is writable.
     let _ = unsafe { ToUnicodeEx(vk, scan, bytes, &mut buffer, 0, Some(layout)) };
+}
+
+/// Whether the physical Shift key is down.
+///
+/// Bangla typing with "ignore Caps Lock" must derive the key layer from Shift
+/// alone, never from Caps Lock.
+fn physical_shift_down() -> bool {
+    // SAFETY: query only; no handles or buffers are touched.
+    (unsafe { GetKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000) != 0
 }
 
 fn read_keyboard() -> Option<([u8; 256], KeyboardState)> {

@@ -761,12 +761,17 @@ export global Settings {
     in-out property <bool> type-jo-nukta-shift-j: true;
     in-out property <bool> type-dot-with-pipe: false;
 
-    // Fixed Layouts (5)
+    // Fixed Layouts (8)
     in-out property <int> fixed-typing-style: 0;
     in-out property <bool> enable-old-style-reph: true;
     in-out property <bool> enable-auto-vowel-forming: true;
     in-out property <bool> auto-fix-chandra-position: true;
     in-out property <bool> enable-bangla-in-numpad: true;
+    // TSF & Typing Assistance: the composition display, word prediction and
+    // Space-to-commit switches for fixed layouts.
+    in-out property <bool> enable-tsf-inline-composition: true;
+    in-out property <bool> enable-fixed-word-prediction: true;
+    in-out property <bool> auto-commit-on-space: true;
 
     // Global Output (9)
     in-out property <bool> output-as-ansi: false;
@@ -1021,8 +1026,19 @@ export component SettingsWindow inherits Window {
 
                 ScrollView {
                     horizontal-stretch: 1;
+                    // Long pages need a little extra scroll room: with wrapped
+                    // text the last row can extend past the height the scroll
+                    // content reports, which left the final buttons or settings
+                    // cut off above the footer even at the bottom of the page.
+                    // Add a 14 px cushion only when the page is taller than the
+                    // viewport so short pages still do not scroll at all. The
+                    // Input Engine page adds its own page-local cushion for its
+                    // wrapped backend note.
+                    viewport-height: content.preferred-height > self.height
+                        ? content.preferred-height + 14px
+                        : self.height;
 
-                    VerticalLayout {
+                    content := VerticalLayout {
                         padding-top: 4px;
                         padding-right: 18px;
                         padding-bottom: 6px;
@@ -1139,6 +1155,7 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
+
                         }
 
                         // =====================================================
@@ -1425,16 +1442,24 @@ export component SettingsWindow inherits Window {
                                 }
                             }
 
-                            if Settings.input-backend-mode == 1: Muted {
-                                text: "TSF natively manages Windows Language Bar integration.";
-                            }
-
-                            if Settings.input-backend-mode == 0: Muted {
-                                text: "TSF takes priority; the legacy locale hack is inactive while TSF is attached to the foreground window.";
-                            }
-
-                            if Settings.input-backend-mode == 2: Bold {
-                                text: "Warning: This is a legacy configuration and known to cause problem with latest editions of Windows. Change this only if you are sure about your action.";
+                            // One label whose text and emphasis follow the
+                            // selected backend. Keeping it always present (instead
+                            // of three conditional children) keeps the scroll
+                            // content height stable when the mode changes; a
+                            // conditional child inside a scroll layout can leave
+                            // the parent's height stale and clip the last rows.
+                            Text {
+                                text: Settings.input-backend-mode == 1
+                                    ? "TSF natively manages Windows Language Bar integration."
+                                    : (Settings.input-backend-mode == 2
+                                    ? "Warning: This is a legacy configuration and known to cause problem with latest editions of Windows. Change this only if you are sure about your action."
+                                    : "TSF takes priority; the legacy locale hack is inactive while TSF is attached to the foreground window.");
+                                font-size: Settings.input-backend-mode == 2 ? 12px : 11.5px;
+                                font-weight: Settings.input-backend-mode == 2 ? 700 : 400;
+                                color: Settings.input-backend-mode == 2
+                                    ? AppTheme.text-primary
+                                    : AppTheme.text-secondary;
+                                vertical-alignment: center;
                                 wrap: word-wrap;
                             }
 
@@ -1474,6 +1499,16 @@ export component SettingsWindow inherits Window {
                                         root.install-locale();
                                     }
                                 }
+                            }
+
+                            // This page's wrapped backend note is measured
+                            // before its final width is known, so the layout
+                            // reports a few pixels less than the last row needs.
+                            // A page-local cushion lets the install button clear
+                            // the footer while the shared +14 px viewport slack
+                            // stays right for the other pages.
+                            Rectangle {
+                                height: 24px;
                             }
                         }
 
@@ -1712,6 +1747,65 @@ export component SettingsWindow inherits Window {
                                 FluentCheck {
                                     text: "Enable Bangla in Number Pad";
                                     checked <=> Settings.enable-bangla-in-numpad;
+                                }
+                            }
+
+                            FluentGroupBox {
+                                title: "TSF & Typing Assistance";
+
+                                VerticalLayout {
+                                    spacing: 8px;
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+
+                                        FluentCheck {
+                                            text: "Enable TSF Inline Composition for Fixed Layouts";
+                                            checked <=> Settings.enable-tsf-inline-composition;
+                                        }
+
+                                        VerticalLayout {
+                                            padding-left: 19px;
+
+                                            Muted {
+                                                text: "Displays active composition string with underline in TSF-aware applications";
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+
+                                        FluentCheck {
+                                            text: "Enable Real-Time Word Prediction / Candidate Suggestions";
+                                            checked <=> Settings.enable-fixed-word-prediction;
+                                        }
+
+                                        VerticalLayout {
+                                            padding-left: 19px;
+
+                                            Muted {
+                                                text: "Shows candidate suggestions while typing in Fixed Layouts";
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+
+                                        FluentCheck {
+                                            text: "Commit composition automatically on Space";
+                                            checked <=> Settings.auto-commit-on-space;
+                                        }
+
+                                        VerticalLayout {
+                                            padding-left: 19px;
+
+                                            Muted {
+                                                text: "Commits the active composition when Space is pressed";
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

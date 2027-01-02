@@ -13,9 +13,11 @@
 //! A plan that would erase past an open composition is an error rather than a
 //! silent clamp. The contract says the engine's erases are within the
 //! composition; letting the range reach past it would delete text the user
-//! already committed, which is worse than a visible failure. A fixed layout has
-//! no composition, so its edit is planned by [`plan_fixed`] and applied by the
-//! shell to the selection range.
+//! already committed, which is worse than a visible failure. A fixed layout
+//! uses the same composition plans when its TSF inline composition is enabled;
+//! its direct, composition-free edit (inline composition disabled or ANSI
+//! output) is planned by [`plan_fixed`] and applied by the shell to the
+//! selection range.
 
 use std::fmt;
 
@@ -159,11 +161,12 @@ pub fn plan(edit: &Edit, composition: u32) -> Result<RangePlan, PlanError> {
 
 /// Turns a fixed layout edit into a range plan with no composition at all.
 ///
-/// A fixed layout types straight into the document: its edits are immediate
-/// insertions and stateful replacements (`erase` units before the caret, then
-/// `insert`). The shell applies them to the selection range with
-/// `ITfRange::ShiftStart`, falling back to the host when the range refuses to
-/// move back. The erase is not bounded by a composition because a fixed layout
+/// This is the direct path used when a fixed layout's TSF inline composition is
+/// disabled or the output is ANSI: the layout types straight into the document,
+/// with immediate insertions and stateful replacements (`erase` units before
+/// the caret, then `insert`). The shell applies them to the selection range
+/// with `ITfRange::ShiftStart`, falling back to the host when the range refuses
+/// to move back. The erase is not bounded by a composition because this path
 /// keeps none.
 #[must_use]
 pub fn plan_fixed(edit: &Edit) -> RangePlan {

@@ -59,8 +59,8 @@ const FRAME_COLOUR: [u8; 4] = [0x5a, 0x5a, 0x5a, 0xff];
 const GAP_COLOUR: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
 
 /// The command line's grammar, printed when it is not understood.
-const USAGE: &str =
-    "usage: settings_shot [--out <path-or-directory>] [--tab <0..6|all>] [--scale <1.0>]";
+const USAGE: &str = "usage: settings_shot [--out <path-or-directory>] [--tab <0..6|all>] \
+    [--scale <1.0>] [--scroll-y <pixels>]";
 
 /// A Slint platform whose only window is the buffer the renderer writes into.
 struct InMemoryPlatform {
@@ -109,6 +109,8 @@ struct Options {
     pages: Pages,
     /// How many physical pixels one logical pixel becomes.
     scale: f32,
+    /// How far down the page is scrolled before the picture is taken.
+    scroll_y: f32,
 }
 
 impl Options {
@@ -117,16 +119,32 @@ impl Options {
         let mut out = PathBuf::from("target/settings-shot/settings.png");
         let mut pages = Pages::All;
         let mut scale = 1.0;
+        let mut scroll_y = 0.0;
         while let Some(flag) = args.next() {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
             match flag.as_str() {
                 "--out" => out = PathBuf::from(value),
                 "--tab" => pages = Pages::parse(&value)?,
                 "--scale" => scale = parse_scale(&value)?,
+                "--scroll-y" => {
+                    scroll_y = value
+                        .parse::<f32>()
+                        .map_err(|_| format!("--scroll-y needs a number, not {value}"))?;
+                    if !scroll_y.is_finite() || scroll_y < 0.0 {
+                        return Err(format!(
+                            "--scroll-y needs a non-negative number, not {value}"
+                        ));
+                    }
+                }
                 unknown => return Err(format!("unknown flag {unknown}")),
             }
         }
-        Ok(Self { out, pages, scale })
+        Ok(Self {
+            out,
+            pages,
+            scale,
+            scroll_y,
+        })
     }
 
     /// The pages this run renders, in the sidebar's order.
@@ -154,7 +172,7 @@ impl Options {
 
         let mut panels = Vec::new();
         for tab in self.tabs() {
-            let panel = render_page(&ui, &window, tab)?;
+            let panel = render_page(&ui, &window, tab, self.scroll_y)?;
             write_and_report(&directory.join(format!("{stem}-tab{tab}.png")), &panel)?;
             panels.push(panel);
         }
@@ -207,6 +225,7 @@ fn render_page(
     ui: &SettingsWindow,
     window: &MinimalSoftwareWindow,
     tab: i32,
+    scroll_y: f32,
 ) -> Result<Pixmap, Box<dyn std::error::Error>> {
     ui.set_active_tab(tab);
     ui.window().request_redraw();
@@ -218,6 +237,22 @@ fn render_page(
     });
     if !drew {
         return Err("the software renderer did not redraw after request_redraw()".into());
+    }
+    if scroll_y > 0.0 {
+        // The first draw resolves the layout; a wheel event inside the content
+        // column then scrolls the page the way a user's wheel would.
+        window.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(420.0, 200.0),
+            delta_x: 0.0,
+            delta_y: -scroll_y,
+        });
+        window.request_redraw();
+        let drew = window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, stride);
+        });
+        if !drew {
+            return Err("the software renderer did not redraw after scrolling".into());
+        }
     }
     pixels_to_pixmap(&pixels, size.width, size.height)
 }

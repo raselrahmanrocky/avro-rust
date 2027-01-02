@@ -21,6 +21,7 @@ const HASANTA: char = '\u{09CD}';
 const ZWNJ: char = '\u{200C}';
 const CHANDRABINDU: char = '\u{0981}';
 const RA: char = '\u{09B0}';
+const REPH: &str = "\u{09B0}\u{09CD}";
 const AA_KAAR: char = '\u{09BE}';
 const E_KAAR: char = '\u{09C7}';
 const OI_KAAR: char = '\u{09C8}';
@@ -127,6 +128,11 @@ pub struct StudioFixedEngine {
     converter: avro_ansi::delphi::Converter,
     buffer: String,
     pending_pre_vowel: Option<char>,
+    /// Whether the key currently being processed is the dedicated reph key.
+    /// A literal `র` followed by a separate hasanta key must stay where it was
+    /// typed, so only a key that resolves to the complete reph sequence may
+    /// trigger syllable reordering.
+    reph_key: bool,
     link_armed: bool,
     hasanta_state: HasantaState,
     history: Vec<KeyHistoryEntry>,
@@ -159,6 +165,7 @@ impl StudioFixedEngine {
             ),
             buffer: String::new(),
             pending_pre_vowel: None,
+            reph_key: false,
             link_armed: false,
             hasanta_state: HasantaState::Normal,
             history: Vec::new(),
@@ -223,6 +230,7 @@ impl StudioFixedEngine {
         self.converter.reset();
         self.buffer.clear();
         self.pending_pre_vowel = None;
+        self.reph_key = false;
         self.link_armed = false;
         self.hasanta_state = HasantaState::Normal;
         self.history.clear();
@@ -433,6 +441,15 @@ impl StudioFixedEngine {
     /// into ZWNJ so the conjunct does not merge with the next consonant.
     fn press_hasanta_key(&mut self, key_code: &str) -> String {
         if self.hasanta_state == HasantaState::Hasanta && self.buffer.ends_with(HASANTA) {
+            if self.pending_pre_vowel.is_some() {
+                // A second hasanta while a pre-base kar is still waiting for
+                // the conjunct's final consonant would break that cluster.
+                // Swallow the extra press and keep the kar armed (the same
+                // rule the old-style reference applies); an ordinary double
+                // hasanta without a pending kar still writes ZWNJ below.
+                self.link_armed = false;
+                return self.simulator_text();
+            }
             let before_len = self.buffer.chars().count();
             self.buffer.push(ZWNJ);
             self.history.push(KeyHistoryEntry {
@@ -741,6 +758,7 @@ impl StudioFixedEngine {
             converter: self.converter.clone(),
             buffer: assembled,
             pending_pre_vowel: None,
+            reph_key: false,
             link_armed: false,
             hasanta_state: HasantaState::Normal,
             history: Vec::new(),
@@ -841,10 +859,22 @@ impl StudioFixedEngine {
         if text.is_empty() {
             return;
         }
+        if text == REPH {
+            self.reph_key = true;
+            // The reph belongs after a complete syllable. A pre-base kar still
+            // waiting in memory (old style after a consonant) is committed at
+            // the caret before the reph, so the inserted reph can then find
+            // that syllable's base consonant.
+            if let Some(vowel) = self.pending_pre_vowel.take() {
+                self.buffer.push(vowel);
+            }
+        }
 
-        // Old style is strictly forward-only: every pre-base kar waits at the
-        // caret for the consonant that follows it and never reorders the text
-        // already typed (no ORIGINAL_SHIFT, no conjunct reordering).
+        // Old style is forward-only for ordinary syllables: every pre-base kar
+        // waits at the caret for the consonant that follows it and never moves
+        // back over an already typed letter. The only reordering is a conjunct
+        // that keeps growing across a hasanta, where the kar moves behind the
+        // new consonant so the cluster stays a valid Unicode conjunct.
         if self.strict_pre_kar() {
             for ch in text.chars() {
                 if self.studio.behaviors.pre_base_vowel_reordering && is_pre_base_vowel(ch) {
@@ -852,12 +882,29 @@ impl StudioFixedEngine {
                     continue;
                 }
                 let held = self.pending_pre_vowel.take();
-                self.buffer.push(ch);
                 if let Some(vowel) = held {
-                    // A consonant, its hasanta, or a following conjunct takes
-                    // the kar forward: the kar is stored after it, which is the
-                    // logical (visual) order an 8-bit font renders.
-                    self.buffer.push(vowel);
+                    if ch == HASANTA {
+                        // A hasanta keeps the cluster open: the kar stays
+                        // pending behind the visible hasanta instead of being
+                        // wedged between the consonant and `্`. The next
+                        // consonant in the chain claims it at the end.
+                        self.buffer.push(ch);
+                        self.pending_pre_vowel = Some(vowel);
+                    } else {
+                        // A consonant takes the kar forward: the kar is stored
+                        // after it, which is the logical (visual) order an
+                        // 8-bit font renders (`ক` + `ি` -> `কি`).
+                        self.buffer.push(ch);
+                        self.buffer.push(vowel);
+                    }
+                } else {
+                    self.buffer.push(ch);
+                }
+                if self.studio.behaviors.pre_base_vowel_reordering
+                    && is_bengali_consonant(ch)
+                    && !self.reph_key
+                {
+                    self.shift_pre_base_vowel_across_conjunct();
                 }
             }
             return;
@@ -898,7 +945,11 @@ impl StudioFixedEngine {
                     self.buffer.push(ch);
                     self.pending_pre_vowel = None;
                 }
-            } else if self.studio.behaviors.pre_base_vowel_reordering && is_bengali_consonant(ch) {
+            }
+            if self.studio.behaviors.pre_base_vowel_reordering
+                && is_bengali_consonant(ch)
+                && !self.reph_key
+            {
                 self.shift_pre_base_vowel_across_conjunct();
             }
         }
@@ -909,18 +960,24 @@ impl StudioFixedEngine {
         let len = chars.len();
         if len >= 4 {
             let last = chars[len - 1];
-            let hasanta = chars[len - 2];
-            let vowel = chars[len - 3];
             let previous = chars[len - 4];
-            if is_bengali_consonant(last)
-                && hasanta == HASANTA
-                && is_pre_base_vowel(vowel)
-                && is_bengali_consonant(previous)
-            {
-                chars[len - 3] = HASANTA;
-                chars[len - 2] = last;
-                chars[len - 1] = vowel;
-                self.buffer = chars.into_iter().collect();
+            if is_bengali_consonant(last) && is_bengali_consonant(previous) {
+                if chars[len - 2] == HASANTA && is_pre_base_vowel(chars[len - 3]) {
+                    // `C` + kar + hasanta + `C`: move the kar behind the new
+                    // consonant, so `ি` + `ষ` + `্` + `ক` becomes `ষ্কি`.
+                    let vowel = chars[len - 3];
+                    chars[len - 3] = HASANTA;
+                    chars[len - 2] = last;
+                    chars[len - 1] = vowel;
+                    self.buffer = chars.into_iter().collect();
+                } else if chars[len - 3] == HASANTA && is_pre_base_vowel(chars[len - 2]) {
+                    // Normal order `C` + hasanta + kar + `C` (old style keeps
+                    // the kar at the caret until the cluster finishes): bring
+                    // the new consonant in front of the kar, so `ক` + `্` +
+                    // `ষ` + `ি` stays the valid conjunct `ক্ষি`.
+                    chars.swap(len - 2, len - 1);
+                    self.buffer = chars.into_iter().collect();
+                }
             }
         }
     }
@@ -953,9 +1010,28 @@ impl StudioFixedEngine {
                 .iter()
                 .map(|entry| entry.emitted_len_chars)
                 .sum();
-            let keep_len = self.buffer.chars().count().saturating_sub(chars_to_remove);
-            self.buffer = self.buffer.chars().take(keep_len).collect();
-            self.buffer.push_str(&seq.output);
+            // A pre-base kar typed before a sequence-matched conjunct is
+            // emitted together with the first consonant of the sequence, so it
+            // sits at the end of the buffer after the hasanta/consonant swap
+            // (for example `ে` + `ক` + `্` + `ষ` -> `ক্ষে`). The sequence rule
+            // only stands for the consonant cluster; carry the trailing
+            // pre-base kar over the replacement instead of erasing it with the
+            // consonants the rule consumed.
+            let chars: Vec<char> = self.buffer.chars().collect();
+            let total = chars.len();
+            let protected = chars
+                .iter()
+                .rev()
+                .take_while(|ch| is_pre_base_vowel(**ch))
+                .count();
+            let removable = chars_to_remove
+                .saturating_sub(protected)
+                .min(total.saturating_sub(protected));
+            let keep_prefix = total.saturating_sub(protected + removable);
+            let mut rebuilt: String = chars[..keep_prefix].iter().collect();
+            rebuilt.push_str(&seq.output);
+            rebuilt.extend(chars[total - protected..].iter());
+            self.buffer = rebuilt;
             let start = self.history.len() - seq_len;
             self.history.drain(start..);
             self.history.push(KeyHistoryEntry {
@@ -1002,27 +1078,10 @@ impl StudioFixedEngine {
             self.buffer.push('\u{0986}');
         }
 
-        if self.studio.behaviors.reph_rule {
-            let mut chars: Vec<char> = self.buffer.chars().collect();
-            let len = chars.len();
-            if len >= 3 && chars[len - 2] == RA && chars[len - 1] == HASANTA {
-                let mut cluster_start = len - 2;
-                if cluster_start > 0 && is_bengali_consonant(chars[cluster_start - 1]) {
-                    cluster_start -= 1;
-                    while cluster_start >= 2
-                        && chars[cluster_start - 1] == HASANTA
-                        && is_bengali_consonant(chars[cluster_start - 2])
-                    {
-                        cluster_start -= 2;
-                    }
-                    chars.pop();
-                    chars.pop();
-                    chars.insert(cluster_start, HASANTA);
-                    chars.insert(cluster_start, RA);
-                    self.buffer = chars.into_iter().collect();
-                }
-            }
+        if self.studio.behaviors.reph_rule && self.reph_key {
+            self.reorder_reph_to_syllable_front();
         }
+        self.reph_key = false;
 
         if self.studio.behaviors.chandrabindu_fix {
             let mut chars: Vec<char> = self.buffer.chars().collect();
@@ -1032,6 +1091,40 @@ impl StudioFixedEngine {
                 self.buffer = chars.into_iter().collect();
             }
         }
+    }
+
+    /// Moves a trailing Reph (`র` + hasanta) to the front of its syllable.
+    ///
+    /// The Reph key appends the canonical `র্` sequence to whatever the user
+    /// has typed. Bengali writes a reph before the consonant it governs, even
+    /// when that consonant already carries a dependent vowel sign or a modifier
+    /// (`ষি` + `র্` becomes `র্ষি`, not `ষির্`). Walk backward over the trailing
+    /// vowel signs and modifiers to the base consonant, extend left across the
+    /// rest of the conjunct chain (`স্ক`), and insert the reph at that cluster
+    /// start while leaving the vowel signs and modifiers at the end.
+    ///
+    /// A Reph at a word start, after an independent vowel, or after a bare
+    /// hasanta has no consonant cluster to move in front of, so it stays at the
+    /// end of the text.
+    fn reorder_reph_to_syllable_front(&mut self) {
+        let mut chars: Vec<char> = self.buffer.chars().collect();
+        let len = chars.len();
+        if len < 2 || chars[len - 2] != RA || chars[len - 1] != HASANTA {
+            return;
+        }
+        let tail_start = len - 2;
+        let mut base_end = tail_start;
+        while base_end > 0 && is_reph_trailing_mark(chars[base_end - 1]) {
+            base_end -= 1;
+        }
+        if base_end == 0 || !is_bengali_consonant(chars[base_end - 1]) {
+            return;
+        }
+        let cluster_start = conjunct_cluster_start(&chars, base_end - 1);
+        chars.truncate(tail_start);
+        chars.insert(cluster_start, HASANTA);
+        chars.insert(cluster_start, RA);
+        self.buffer = chars.into_iter().collect();
     }
 
     fn handle_backspace(&mut self) {
@@ -1350,6 +1443,26 @@ fn is_vowel_sign_or_mark(ch: char) -> bool {
         ch,
         '\u{09BE}'..='\u{09CC}' | '\u{09D7}' | '\u{0982}' | '\u{0983}'
     )
+}
+
+/// A mark that may sit between the final consonant of a syllable and a reph
+/// typed after it: a dependent vowel sign, chandrabindu, anusvara, visarga or
+/// nukta. The reph is placed before the consonant that owns these marks.
+fn is_reph_trailing_mark(ch: char) -> bool {
+    is_vowel_sign_or_mark(ch) || matches!(ch, CHANDRABINDU | '\u{09BC}')
+}
+
+/// The index where the consonant cluster ending at `start` begins.
+///
+/// A single consonant is its own cluster. For a conjunct (`স্ক`, `ক্ষ্ম`) every
+/// immediately preceding `hasanta + consonant` pair belongs to the same
+/// cluster, so a reph goes before the first consonant of the whole chain. An
+/// explicit ZWNJ/ZWJ is a deliberate break, so the walk stops there.
+fn conjunct_cluster_start(chars: &[char], mut start: usize) -> usize {
+    while start >= 2 && chars[start - 1] == HASANTA && is_bengali_consonant(chars[start - 2]) {
+        start -= 2;
+    }
+    start
 }
 
 fn is_ignorable_modifier_key(vk: u32) -> bool {

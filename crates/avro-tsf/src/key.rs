@@ -64,6 +64,23 @@ pub fn character(produced: Option<char>) -> Option<char> {
     produced.filter(|ch| !ch.is_control())
 }
 
+/// The modifier state the engine should see for the active typing mode.
+///
+/// In Bangla mode with `ignore_caps_lock` set, Caps Lock is removed before the
+/// engine sees the state, so only the physical Shift key chooses the layer.
+/// English mode keeps the normal Caps Lock behaviour.
+#[must_use]
+pub fn mode_state(state: KeyboardState, is_bangla: bool, ignore_caps_lock: bool) -> KeyboardState {
+    if is_bangla && ignore_caps_lock {
+        KeyboardState {
+            caps_lock: false,
+            ..state
+        }
+    } else {
+        state
+    }
+}
+
 /// Normalises one win32 key observation into an engine event.
 ///
 /// `vk` is passed through as Win32 reports it: the engine's key constants are

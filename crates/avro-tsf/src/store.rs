@@ -201,6 +201,27 @@ impl Store {
             .clone()
     }
 
+    /// Whether Bangla typing should ignore the Caps Lock toggle.
+    #[must_use]
+    pub fn ignore_caps_lock(&self) -> bool {
+        self.inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .config
+            .fixed_layouts
+            .ignore_caps_lock
+    }
+
+    /// The fixed-layout TSF inline composition and prediction options.
+    #[must_use]
+    pub fn fixed_tsf_options(&self) -> crate::fixed_tsf::FixedTsfOptions {
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        crate::fixed_tsf::FixedTsfOptions::from_config(&inner.config.fixed_layouts)
+    }
+
     /// The configuration version, used to notice a live settings change.
     #[must_use]
     pub fn config_version(&self) -> u64 {

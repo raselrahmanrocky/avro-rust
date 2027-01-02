@@ -539,6 +539,14 @@ pub struct FixedLayoutsConfig {
     pub jo_nukta_shift_j: bool,
     /// Shift+backslash types a dot with a pipe.
     pub dot_with_pipe: bool,
+    /// Show the active composition string with an underline in TSF-aware
+    /// applications while typing in fixed layouts.
+    pub tsf_inline_composition: bool,
+    /// Show real-time word-prediction / candidate suggestions while typing in
+    /// fixed layouts.
+    pub enable_word_prediction: bool,
+    /// Commit the composition automatically when Space is pressed.
+    pub auto_commit_on_space: bool,
 }
 
 impl Default for FixedLayoutsConfig {
@@ -555,6 +563,9 @@ impl Default for FixedLayoutsConfig {
             ignore_caps_lock: true,
             jo_nukta_shift_j: true,
             dot_with_pipe: false,
+            tsf_inline_composition: true,
+            enable_word_prediction: true,
+            auto_commit_on_space: true,
         }
     }
 }
@@ -1118,6 +1129,9 @@ impl AvroConfig {
             ignore_caps_lock: mapped.fixed_layouts.ignore_caps_lock,
             jo_nukta_shift_j: mapped.fixed_layouts.jo_nukta_shift_j,
             dot_with_pipe: mapped.fixed_layouts.dot_with_pipe,
+            tsf_inline_composition: mapped.fixed_layouts.tsf_inline_composition,
+            enable_word_prediction: mapped.fixed_layouts.enable_word_prediction,
+            auto_commit_on_space: mapped.fixed_layouts.auto_commit_on_space,
             ..self.fixed_layouts.clone()
         };
         let output = OutputConfig {
@@ -1360,6 +1374,18 @@ impl AvroConfig {
                     defaults.fixed_layouts.jo_nukta_shift_j,
                 ),
                 dot_with_pipe: boolean("type_dot_with_pipe", defaults.fixed_layouts.dot_with_pipe),
+                tsf_inline_composition: boolean(
+                    "enable_tsf_inline_composition",
+                    defaults.fixed_layouts.tsf_inline_composition,
+                ),
+                enable_word_prediction: boolean(
+                    "enable_fixed_word_prediction",
+                    defaults.fixed_layouts.enable_word_prediction,
+                ),
+                auto_commit_on_space: boolean(
+                    "auto_commit_on_space",
+                    defaults.fixed_layouts.auto_commit_on_space,
+                ),
             },
             output: OutputConfig {
                 output_mode: if boolean("output_as_ansi", false) {
@@ -1527,6 +1553,18 @@ impl AvroConfig {
             json!(self.fixed_layouts.numpad_bangla),
         );
         dialog.insert(
+            "enable_tsf_inline_composition".into(),
+            json!(self.fixed_layouts.tsf_inline_composition),
+        );
+        dialog.insert(
+            "enable_fixed_word_prediction".into(),
+            json!(self.fixed_layouts.enable_word_prediction),
+        );
+        dialog.insert(
+            "auto_commit_on_space".into(),
+            json!(self.fixed_layouts.auto_commit_on_space),
+        );
+        dialog.insert(
             "output_as_ansi".into(),
             json!(self.output.output_mode == OutputMode::Ansi),
         );
@@ -1627,6 +1665,9 @@ mod tests {
         };
         config.fixed_layouts.typing_style = FixedTypingStyle::FullOldStyle;
         config.fixed_layouts.custom_layout_path = Some(r"C:\layouts\mine.json".to_owned());
+        config.fixed_layouts.tsf_inline_composition = false;
+        config.fixed_layouts.enable_word_prediction = false;
+        config.fixed_layouts.auto_commit_on_space = false;
         config.phonetic.suggestion_mode = SuggestionMode::ClassicOnly;
         config.locale.mode_switch_scope = ModeSwitchScope::PerApplication;
         let json = config.to_json().expect("serializes");
@@ -1729,7 +1770,7 @@ mod tests {
         let config = AvroConfig::default();
         let dialog = config.to_dialog_value();
         let object = dialog.as_object().expect("an object");
-        assert_eq!(object.len(), 37, "the dialog carries one key per option");
+        assert_eq!(object.len(), 40, "the dialog carries one key per option");
         assert_eq!(
             object["enabled_profiles"],
             json!({"phonetic": true, "fixed": true, "ansi": true})
@@ -1756,11 +1797,59 @@ mod tests {
         changed.phonetic.auto_correct = false;
         changed.fixed_layouts.typing_style = FixedTypingStyle::FullOldStyle;
         changed.fixed_layouts.jo_nukta_shift_j = false;
+        changed.fixed_layouts.tsf_inline_composition = false;
+        changed.fixed_layouts.enable_word_prediction = false;
+        changed.fixed_layouts.auto_commit_on_space = false;
         changed.output.output_mode = OutputMode::Ansi;
         changed.output.warn_on_ansi_switch = true;
         changed.output.ctrl_alt_b_ansi = true;
         let back = AvroConfig::from_dialog_value(&changed.to_dialog_value());
         assert_eq!(back, changed);
+    }
+
+    #[test]
+    fn fixed_layout_typing_assistance_defaults_on_and_round_trips() {
+        let defaults = FixedLayoutsConfig::default();
+        assert!(defaults.tsf_inline_composition);
+        assert!(defaults.enable_word_prediction);
+        assert!(defaults.auto_commit_on_space);
+
+        // A dialog that does not name the options keeps them on.
+        let migrated = AvroConfig::from_settings_value(&json!({
+            "dialog": {"fixed_typing_style": 1}
+        }))
+        .expect("migrates");
+        assert!(migrated.fixed_layouts.tsf_inline_composition);
+        assert!(migrated.fixed_layouts.enable_word_prediction);
+        assert!(migrated.fixed_layouts.auto_commit_on_space);
+
+        // The dialog writes the three keys and reads them back.
+        let mut config = AvroConfig::default();
+        config.fixed_layouts.tsf_inline_composition = false;
+        config.fixed_layouts.enable_word_prediction = false;
+        config.fixed_layouts.auto_commit_on_space = false;
+        let dialog = config.to_dialog_value();
+        assert_eq!(dialog["enable_tsf_inline_composition"], json!(false));
+        assert_eq!(dialog["enable_fixed_word_prediction"], json!(false));
+        assert_eq!(dialog["auto_commit_on_space"], json!(false));
+        assert_eq!(AvroConfig::from_dialog_value(&dialog), config);
+
+        // The typed settings round-trip them too.
+        let serialized = config.to_json().expect("serializes");
+        assert_eq!(AvroConfig::from_json(&serialized).expect("parses"), config);
+    }
+
+    #[test]
+    fn apply_dialog_updates_the_fixed_layout_typing_assistance_options() {
+        let mut config = AvroConfig::default();
+        config.apply_dialog(&json!({
+            "enable_tsf_inline_composition": false,
+            "enable_fixed_word_prediction": false,
+            "auto_commit_on_space": false
+        }));
+        assert!(!config.fixed_layouts.tsf_inline_composition);
+        assert!(!config.fixed_layouts.enable_word_prediction);
+        assert!(!config.fixed_layouts.auto_commit_on_space);
     }
 
     #[test]

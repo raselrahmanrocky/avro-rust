@@ -12,6 +12,7 @@
 //! `ITfEditSession` that applies a plan to a document range. All platform code
 //! and all `unsafe` blocks live in those two modules.
 
+pub mod fixed_tsf;
 pub mod key;
 pub mod plan;
 #[cfg(windows)]

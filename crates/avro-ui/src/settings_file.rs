@@ -1,9 +1,9 @@
-//! The 37 options the "Customize Avro Keyboard" dialog edits, in the shell's
+//! The 40 options the "Customize Avro Keyboard" dialog edits, in the shell's
 //! settings file.
 //!
 //! The options live in `%APPDATA%\Avro\settings.json`, under the `dialog` key,
 //! beside the Top Bar's own `topbar` key, the typed `config` object and the
-//! card's `theme`. A save replaces `dialog` with the 37 current fields and
+//! card's `theme`. A save replaces `dialog` with the 40 current fields and
 //! merges them into the typed `config` object (which also carries fields the
 //! dialog does not expose, such as the fixed-layout id and fonts), bumps the
 //! config version and publishes it through [`avro_ipc`] so TSF sessions and the
@@ -31,7 +31,7 @@ const ANSI_ENCODING_KEY: &str = "ansi_encoding";
 const UI_MODE_KEY: &str = "ui_mode";
 
 /// The number of options in [`AvroSettingsState`].
-pub const FIELD_COUNT: usize = 37;
+pub const FIELD_COUNT: usize = 40;
 
 /// The top-level key holding the typed configuration object.
 const CONFIG_KEY: &str = "config";
@@ -114,6 +114,13 @@ pub struct AvroSettingsState {
     /// Whether the number pad types Bangla digits.
     #[serde(alias = "bangla_number_pad")]
     pub enable_bangla_in_numpad: bool,
+    /// Whether TSF shows the active composition string with an underline while
+    /// typing in fixed layouts.
+    pub enable_tsf_inline_composition: bool,
+    /// Whether fixed layouts show real-time word-prediction suggestions.
+    pub enable_fixed_word_prediction: bool,
+    /// Whether pressing Space commits the fixed-layout composition.
+    pub auto_commit_on_space: bool,
 
     /// Whether output is ANSI rather than Unicode.
     pub output_as_ansi: bool,
@@ -174,6 +181,9 @@ impl Default for AvroSettingsState {
             enable_auto_vowel_forming: true,
             auto_fix_chandra_position: true,
             enable_bangla_in_numpad: true,
+            enable_tsf_inline_composition: true,
+            enable_fixed_word_prediction: true,
+            auto_commit_on_space: true,
             output_as_ansi: false,
             ansi_encoding: default_ansi_encoding(),
             mode_switch_scope_idx: 0,
@@ -683,6 +693,24 @@ fn state_from(dialog: Option<&Map<String, Value>>) -> AvroSettingsState {
         "enable_bangla_in_numpad",
         &["enable_bangla_in_numpad", "bangla_number_pad"],
     );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_tsf_inline_composition",
+        &["enable_tsf_inline_composition"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "enable_fixed_word_prediction",
+        &["enable_fixed_word_prediction"],
+    );
+    copy_bool(
+        dialog,
+        &mut fields,
+        "auto_commit_on_space",
+        &["auto_commit_on_space"],
+    );
 
     copy_bool(dialog, &mut fields, "output_as_ansi", &["output_as_ansi"]);
     // The selected ANSI encoding travels with the dialog (the Tools menu and
@@ -933,6 +961,9 @@ pub(crate) mod tests {
             enable_auto_vowel_forming: false,
             auto_fix_chandra_position: false,
             enable_bangla_in_numpad: false,
+            enable_tsf_inline_composition: false,
+            enable_fixed_word_prediction: false,
+            auto_commit_on_space: false,
             output_as_ansi: true,
             ansi_encoding: String::from("V6 (BanglaPedia-Lekhoni)"),
             mode_switch_scope_idx: 1,
@@ -984,12 +1015,12 @@ pub(crate) mod tests {
         let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let config = &value[CONFIG_KEY];
         assert!(config["config_version"].as_u64().unwrap() > 4);
-        assert_eq!(
-            config["general"]["input_backend_mode"],
-            "force_low_level_hook"
-        );
+        assert_eq!(config["general"]["input_backend_mode"], "hook_only");
         assert_eq!(config["general"]["start_with_windows"], false);
         assert_eq!(config["fixed_layouts"]["layout_id"], "Bijoy Layout");
+        assert_eq!(config["fixed_layouts"]["tsf_inline_composition"], false);
+        assert_eq!(config["fixed_layouts"]["enable_word_prediction"], false);
+        assert_eq!(config["fixed_layouts"]["auto_commit_on_space"], false);
         assert_eq!(
             config["interface"]["candidate_font_family"],
             "Noto Sans Bengali"
@@ -1017,7 +1048,12 @@ pub(crate) mod tests {
                 "general": {"input_backend_mode": "force_tsf"},
                 "locale": {"mode_switch_scope": "per_application"},
                 "enabled_profiles": {"fixed": false},
-                "phonetic": {"suggestion_mode": "classic_only"}
+                "phonetic": {"suggestion_mode": "classic_only"},
+                "fixed_layouts": {
+                    "tsf_inline_composition": false,
+                    "enable_word_prediction": false,
+                    "auto_commit_on_space": false
+                }
             }}"#,
         )
         .unwrap();
@@ -1028,6 +1064,9 @@ pub(crate) mod tests {
         assert!(!loaded.enabled_profiles.fixed);
         assert!(loaded.enabled_profiles.ansi);
         assert_eq!(loaded.phonetic_suggestion_mode, 2);
+        assert!(!loaded.enable_tsf_inline_composition);
+        assert!(!loaded.enable_fixed_word_prediction);
+        assert!(!loaded.auto_commit_on_space);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1086,6 +1125,9 @@ pub(crate) mod tests {
         assert!(defaults.enable_auto_vowel_forming);
         assert!(defaults.auto_fix_chandra_position);
         assert!(defaults.enable_bangla_in_numpad);
+        assert!(defaults.enable_tsf_inline_composition);
+        assert!(defaults.enable_fixed_word_prediction);
+        assert!(defaults.auto_commit_on_space);
         assert!(!defaults.output_as_ansi);
         assert_eq!(defaults.mode_switch_scope_idx, 0);
         assert!(defaults.enabled_profiles.phonetic);

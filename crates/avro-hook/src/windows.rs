@@ -1808,6 +1808,45 @@ mod tests {
     }
 
     #[test]
+    fn test_fixed_layout_reph_and_prekar_conjunct_through_hook_runtime() {
+        let _host = HOST_LOCK.lock().unwrap();
+
+        // ব + া + ি + ষ + Reph + ক, through the hook runtime's shared session.
+        let (mut runtime, _recorded) = typed_fixed_runtime(fixed_session());
+        for (vk, shift) in [
+            (b'H' as u32, false),
+            (b'F' as u32, false),
+            (b'D' as u32, false),
+            (b'N' as u32, true),
+            (b'A' as u32, true),
+            (b'J' as u32, false),
+        ] {
+            type_fixed(&mut runtime, vk, shift);
+        }
+        assert_eq!(
+            runtime.session.fixed_word().as_deref(),
+            Some("বার্ষিক"),
+            "the hook runtime sees the reph before the kar-bearing syllable"
+        );
+
+        // ি + ষ + ্ + ক through the hook runtime.
+        let (mut runtime, _recorded) = typed_fixed_runtime(fixed_session());
+        for (vk, shift) in [
+            (b'D' as u32, false),
+            (b'N' as u32, true),
+            (b'G' as u32, false),
+            (b'J' as u32, false),
+        ] {
+            type_fixed(&mut runtime, vk, shift);
+        }
+        assert_eq!(
+            runtime.session.fixed_word().as_deref(),
+            Some("ষ্কি"),
+            "the hook runtime keeps the conjunct and places the kar after it"
+        );
+    }
+
+    #[test]
     fn test_fixed_layout_arrow_keys_pass_through_the_hook() {
         for vk in [0x25, 0x27, 0x26, 0x28, 0x09, 0x1B, 0x2E, 0x24, 0x23] {
             assert!(is_fixed_passthrough_key(vk), "{vk:#x}");
