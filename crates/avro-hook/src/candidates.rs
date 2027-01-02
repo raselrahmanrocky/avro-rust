@@ -7,6 +7,7 @@
 //! how the rendered word the screen shows is updated after an engine edit.
 
 use avro_core::{Edit, Modifiers};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Rows shown on one page of the candidate card.
 pub const PAGE_SIZE: usize = 6;
@@ -98,6 +99,13 @@ pub fn number_slot(vk: u32, modifiers: Modifiers) -> Option<usize> {
 #[must_use]
 pub fn utf16_units(text: &str) -> u32 {
     u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// A string's length in grapheme clusters, the deletion unit host text engines
+/// (such as Adobe Illustrator's) use for one Backspace.
+#[must_use]
+pub fn grapheme_clusters(text: &str) -> u32 {
+    u32::try_from(text.graphemes(true).count()).unwrap_or(u32::MAX)
 }
 
 /// Applies an engine edit to the rendered word the screen currently shows.

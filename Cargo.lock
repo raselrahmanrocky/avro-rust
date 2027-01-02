@@ -442,6 +442,7 @@ dependencies = [
  "avro-ipc",
  "serde_json",
  "smallvec",
+ "unicode-segmentation",
  "windows 0.101.0",
 ]
 

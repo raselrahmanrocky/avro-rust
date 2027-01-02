@@ -11,6 +11,7 @@
 //! pairs become the two units Windows expects.
 
 use avro_core::Edit;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The virtual-key code for Backspace.
 pub const VK_BACK: u16 = 0x08;
@@ -77,6 +78,79 @@ pub fn plan(edit: &Edit) -> HookPlan {
         units: edit.insert.encode_utf16().collect(),
         pass_to_host: !edit.swallow,
     }
+}
+
+/// Turns one fixed-layout edit into a hook plan bounded by the text the hook
+/// has actually typed into the document for the active word.
+///
+/// A fixed-layout engine diffs its own word buffer. That buffer is the hook's
+/// transient composition: only the characters the hook has injected for the
+/// current word may be corrected. `displayed` is exactly that on-screen word,
+/// in the hook's own output encoding. The engine's erase is in UTF-16 units,
+/// but host text engines such as Adobe Illustrator delete one grapheme cluster
+/// per Backspace, so a code-unit count cannot be sent verbatim: a pre-base kar
+/// or reph rewrite that cuts inside a cluster would make the host delete the
+/// whole cluster and eat committed text. The plan is therefore rebuilt as a
+/// grapheme-cluster replacement of the affected tail. The second half of the
+/// answer is `true` when the engine asked to erase more units than the
+/// transient buffer holds: the caller must drop the word state after applying
+/// the clamped plan so a later key can never reach back into text the
+/// application already committed.
+#[must_use]
+pub fn plan_fixed(displayed: &str, edit: &Edit) -> (HookPlan, bool) {
+    let available = u32::try_from(displayed.encode_utf16().count()).unwrap_or(u32::MAX);
+    let desync = edit.erase > available;
+    let clamped_erase = edit.erase.min(available);
+
+    // The word the engine intends to leave on screen, in code units.
+    let mut target = displayed.to_string();
+    if clamped_erase > 0 {
+        let total = target.encode_utf16().count();
+        let keep = total.saturating_sub(clamped_erase as usize);
+        let mut seen = 0usize;
+        let mut cut = 0usize;
+        for (index, ch) in target.char_indices() {
+            let width = ch.len_utf16();
+            if seen + width > keep {
+                break;
+            }
+            seen += width;
+            cut = index + ch.len_utf8();
+        }
+        target.truncate(cut);
+    }
+    target.push_str(&edit.insert);
+
+    // An append or a host-owned key needs no backspace. A correction is
+    // expressed as whole grapheme clusters so a cluster-deleting host removes
+    // exactly the affected clusters and re-types their replacement.
+    let (backspaces, insert) = if edit.erase == 0 {
+        (0, edit.insert.clone())
+    } else {
+        let before_clusters: Vec<&str> = displayed.graphemes(true).collect();
+        let target_clusters: Vec<&str> = target.graphemes(true).collect();
+        let mut common = 0usize;
+        for (old, new) in before_clusters.iter().zip(target_clusters.iter()) {
+            if old == new {
+                common += 1;
+            } else {
+                break;
+            }
+        }
+        let backspaces =
+            u32::try_from(before_clusters.len().saturating_sub(common)).unwrap_or(u32::MAX);
+        let insert: String = target_clusters[common..].concat();
+        (backspaces, insert)
+    };
+
+    (
+        HookPlan {
+            backspaces,
+            units: insert.encode_utf16().collect(),
+            pass_to_host: !edit.swallow,
+        },
+        desync,
+    )
 }
 
 /// The hook composes the edit's erase and insert in the same order TSF does,
@@ -176,5 +250,45 @@ mod tests {
         let edit = Edit::replace(2, "ক");
         let plan = plan(&edit);
         assert_eq!(plan.backspaces, 2);
+    }
+
+    #[test]
+    fn a_fixed_plan_corrects_only_the_uncommitted_word_on_screen() {
+        // `বাি` -> `বাষি`: the engine asks for 1 unit, the word holds 3, but
+        // the host deletes one cluster, so the whole cluster is replaced.
+        let (plan, desync) = plan_fixed("বাি", &Edit::replace(1, "ষি"));
+        assert!(!desync);
+        assert_eq!(plan.backspaces, 1);
+        assert_eq!(plan.units, "বাষি".encode_utf16().collect::<Vec<_>>());
+        // `বাষি` -> `বার্ষি`: the engine asks for 2 units; only the trailing
+        // cluster is replaced.
+        let (plan, desync) = plan_fixed("বাষি", &Edit::replace(2, "র্ষি"));
+        assert!(!desync);
+        assert_eq!(plan.backspaces, 1);
+        assert_eq!(plan.units, "র্ষি".encode_utf16().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_fixed_plan_never_erases_before_the_word_without_a_buffer() {
+        // No on-screen word: the engine's correction cannot belong to the
+        // active word, so no backspace may reach committed text.
+        let (plan, desync) = plan_fixed("", &Edit::replace(2, "ক"));
+        assert!(desync, "the engine lost its transient buffer");
+        assert_eq!(plan.backspaces, 0);
+        assert_eq!(plan.units, vec![0x0995]);
+
+        // A partial buffer is only erased to its own length.
+        let (plan, desync) = plan_fixed("বা", &Edit::replace(5, "ক"));
+        assert!(desync);
+        assert_eq!(plan.backspaces, 1);
+    }
+
+    #[test]
+    fn a_fixed_plan_replaces_the_affected_cluster() {
+        // The whole on-screen cluster is replaced when the erase cuts into it.
+        let (plan, desync) = plan_fixed("বাি", &Edit::replace(3, "ক"));
+        assert!(!desync);
+        assert_eq!(plan.backspaces, 1);
+        assert_eq!(plan.units, "ক".encode_utf16().collect::<Vec<_>>());
     }
 }

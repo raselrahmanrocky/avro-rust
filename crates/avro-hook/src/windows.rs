@@ -62,7 +62,7 @@ use windows::core::{PCWSTR, w};
 use crate::arbitration::{self, Decision, Environment};
 use crate::candidates::{self, CardTheme};
 use crate::key::{self, HookKey, INJECTED_TAG, KeyboardState};
-use crate::plan::{Command, HookPlan, plan};
+use crate::plan::{Command, HookPlan, plan, plan_fixed};
 use crate::store::HookStore;
 
 /// The TSF DLL module name as it appears in a process's module list.
@@ -398,7 +398,7 @@ impl Runtime {
         let target = rendered_word(&self.session, &text);
         if target != self.displayed {
             let hook_plan = HookPlan {
-                backspaces: candidates::utf16_units(&self.displayed),
+                backspaces: candidates::grapheme_clusters(&self.displayed),
                 units: target.encode_utf16().collect(),
                 pass_to_host: false,
             };
@@ -770,21 +770,59 @@ impl Runtime {
                 .session
                 .fixed_word()
                 .is_some_and(|word| !word.is_empty());
+        let phonetic = self.session.is_phonetic();
+        let before = self.displayed.clone();
         let edit = self.session.key(event);
-        let hook_plan = plan(&edit);
-        if self.session.is_composing() {
-            candidates::apply_display_edit(&mut self.displayed, &edit);
-        } else if !self.session.is_phonetic() {
-            // A fixed layout writes straight to the document, so the displayed
-            // word is the engine buffer after the edit rather than a composition.
-            self.displayed = self
-                .session
-                .fixed_word()
-                .filter(|word| !word.is_empty())
-                .map(|word| rendered_word(&self.session, &word))
-                .unwrap_or_default();
+        let mut desync = false;
+        let hook_plan = if phonetic {
+            plan(&edit)
         } else {
+            // A fixed layout types straight into the document. It has no host
+            // composition, so `displayed` is the hook's transient word buffer:
+            // the exact text it injected since the last word boundary. Clamp
+            // the engine's erase to that buffer so a pre-base kar or reph
+            // rewrite can never backspace into already-committed text.
+            let (plan, out_of_sync) = plan_fixed(&before, &edit);
+            desync = out_of_sync;
+            plan
+        };
+        if phonetic {
+            if self.session.is_composing() {
+                candidates::apply_display_edit(&mut self.displayed, &edit);
+            } else {
+                self.displayed.clear();
+            }
+        } else if edit.is_noop() && !edit.swallow {
+            // A fixed-layout key the engine does not translate (punctuation,
+            // Space, Enter, an unbound key) belongs to the host. End the
+            // transient word here so its buffer and the document stay in step
+            // and the next key starts from an empty boundary.
+            self.session.reset();
             self.displayed.clear();
+            self.clear_candidates();
+        } else if desync {
+            // The engine asked to erase more than the transient word holds.
+            // Send only the clamped correction and drop the word state so a
+            // later key can never reach back into committed text.
+            self.displayed.clear();
+            self.session.reset();
+            self.clear_candidates();
+        } else {
+            // The document now shows the engine's intended word. Track that
+            // exact word (in code units) instead of replaying a code-unit edit
+            // with cluster-sized backspaces.
+            let available = u32::try_from(before.encode_utf16().count()).unwrap_or(u32::MAX);
+            let clamped_erase = edit.erase.min(available);
+            let mut target = before.clone();
+            candidates::apply_display_edit(
+                &mut target,
+                &avro_core::Edit {
+                    erase: clamped_erase,
+                    insert: edit.insert.clone(),
+                    ..edit.clone()
+                },
+            );
+            self.displayed = target;
         }
         if hook_plan.replaces_text() {
             inject(&hook_plan.commands());
@@ -834,7 +872,7 @@ fn candidate_commit_plan(
         return None;
     }
     Some(HookPlan {
-        backspaces: candidates::utf16_units(displayed),
+        backspaces: candidates::grapheme_clusters(displayed),
         units: insert.encode_utf16().collect(),
         pass_to_host: false,
     })
@@ -2013,6 +2051,92 @@ mod tests {
     }
 
     #[test]
+    fn fixed_prekar_and_reph_edits_stay_inside_the_uncommitted_word() {
+        // Simulate the document the hook builds: "ক " is already committed,
+        // the fixed word is the hook's transient buffer. Every backspace must
+        // stay inside that buffer and never reach the committed prefix.
+        let committed = "ক ";
+        let mut session = fixed_session();
+        let mut displayed = String::new();
+        let tokens: [(u32, bool); 6] = [
+            (b'H' as u32, false),
+            (b'F' as u32, false),
+            (b'D' as u32, false),
+            (b'N' as u32, true),
+            (b'A' as u32, true),
+            (b'J' as u32, false),
+        ];
+        for (vk, shift) in tokens {
+            let key = HookKey {
+                vk,
+                scan: 0,
+                flags: 0,
+                extra_info: 0,
+            };
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::default()
+            };
+            let edit = session.key(key::event(key, None, modifiers));
+            let before = displayed.clone();
+            let (hook_plan, desync) = plan_fixed(&before, &edit);
+            assert!(!desync, "the buffer is in step with the engine");
+            assert!(
+                hook_plan.backspaces <= candidates::grapheme_clusters(&before),
+                "vk {vk:#x}: backspaces {} exceed the uncommitted word {before:?}",
+                hook_plan.backspaces
+            );
+            // The hook tracks the engine's intended word in code units.
+            let available = u32::try_from(before.encode_utf16().count()).unwrap_or(u32::MAX);
+            let clamped_erase = edit.erase.min(available);
+            let mut target = before.clone();
+            candidates::apply_display_edit(
+                &mut target,
+                &avro_core::Edit {
+                    erase: clamped_erase,
+                    insert: edit.insert.clone(),
+                    ..edit.clone()
+                },
+            );
+            displayed = target;
+            assert!(
+                format!("{committed}{displayed}").starts_with(committed),
+                "vk {vk:#x}: committed prefix stays intact"
+            );
+        }
+        assert_eq!(displayed, "বার্ষিক");
+        assert_eq!(format!("{committed}{displayed}"), "ক বার্ষিক");
+    }
+
+    #[test]
+    fn a_host_owned_fixed_key_ends_the_transient_word() {
+        // A key the fixed engine does not translate (here the OEM 102 key,
+        // which this layout does not map) is a word boundary: it returns a
+        // passing no-op, so the hook resets its transient buffer instead of
+        // letting the next edit diff across the boundary.
+        let mut session = fixed_session();
+        let _ = session.key(avro_core::KeyEvent::key(
+            b'J' as u32,
+            avro_core::Phase::Down,
+        ));
+        assert_eq!(session.fixed_word().as_deref(), Some("ক"));
+        let unbound = session.key(avro_core::KeyEvent::key(0xE2, avro_core::Phase::Down));
+        assert!(
+            unbound.is_noop() && !unbound.swallow,
+            "an unbound key belongs to the host"
+        );
+        // The hook's boundary branch resets the session; a following key then
+        // starts a fresh word with no erase.
+        session.reset();
+        let next = session.key(avro_core::KeyEvent::key(
+            b'J' as u32,
+            avro_core::Phase::Down,
+        ));
+        assert_eq!(next.erase, 0);
+        assert_eq!(next.insert, "ক");
+    }
+
+    #[test]
     fn test_fixed_layout_arrow_keys_pass_through_the_hook() {
         for vk in [0x25, 0x27, 0x26, 0x28, 0x09, 0x1B, 0x2E, 0x24, 0x23] {
             assert!(is_fixed_passthrough_key(vk), "{vk:#x}");
@@ -2501,8 +2625,8 @@ mod tests {
                 .expect("committing a different word replaces the document text");
             assert_eq!(
                 plan.backspaces,
-                candidates::utf16_units(&displayed),
-                "{mode:?}: the eraser covers every unit of the shown prefix"
+                candidates::grapheme_clusters(&displayed),
+                "{mode:?}: the eraser covers every cluster of the shown prefix"
             );
             let expected_insert = rendered_word(&runtime.session, candidate);
             assert_eq!(
